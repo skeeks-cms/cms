@@ -580,6 +580,8 @@ class AdminCmsDealController extends BackendModelStandartController
         //ArrayHelper::remove($actions, 'delete');
         ArrayHelper::remove($actions, 'delete-multi');
 
+        // «Доступны сотруднику»: the services the chosen employee sees (administrator only).
+        $actions['index'] = \skeeks\cms\crm\WorkerVisibilityFilter::apply($actions['index']);
 
         return $actions;
     }
