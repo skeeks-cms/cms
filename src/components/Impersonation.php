@@ -101,7 +101,8 @@ class Impersonation extends Component implements BootstrapInterface
     private static $_ready;
 
     /**
-     * Whether the feature can work on this site: the session registry and both tables.
+     * Whether new links can be issued and used on this site: the session registry,
+     * the link table and the journal column. An existing login is recognised without it.
      */
     public function isReady(): bool
     {
@@ -140,12 +141,16 @@ class Impersonation extends Component implements BootstrapInterface
      */
     public function currentSession(): ?CmsUserSession
     {
-        if (!Yii::$app->has('user') || Yii::$app->user->isGuest || !$this->isReady()) {
+        // Recognising a login on behalf depends only on its registry record, never on isReady():
+        // a login that exists keeps its bar, limits and rechecks whatever else the site lacks
+        // (code updated before a later migration, a table missing for new links).
+        $user = Yii::$app->has('user') ? Yii::$app->user : null;
+        if (!$user instanceof SessionUser || $user->isGuest) {
             return null;
         }
-        $row = Yii::$app->user->getCurrentSession();
+        $row = $user->getCurrentSession();
 
-        return $row && $row->impersonator_id ? $row : null;
+        return $row && $row->hasAttribute('impersonator_id') && $row->getAttribute('impersonator_id') ? $row : null;
     }
 
     public function isActive(): bool
