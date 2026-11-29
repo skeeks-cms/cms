@@ -64,6 +64,7 @@ class AdminUserController extends BackendModelStandartController
 {
     use \skeeks\cms\controllers\traits\ClientTransferActions;
     use \skeeks\cms\controllers\traits\CrmDuplicateCheckActions;
+    use \skeeks\cms\controllers\traits\ImpersonateActions;
 
     public function init()
     {
@@ -933,6 +934,8 @@ class AdminUserController extends BackendModelStandartController
             'crm-access-add' => $this->clientAccessAddAction(),
             'duplicate-check' => $this->duplicateCheckAction(),
             'duplicate-request' => $this->duplicateRequestAction(),
+            // «Войти как…» (components\Impersonation): an item of «⋯» in the client card.
+            'impersonate' => $this->impersonateAction(),
         ],
             // Bulk actions of the access over the marked rows or «для всех» (crm\CrmBulkAccessAction).
             \skeeks\cms\crm\CrmClientGrid::bulkActions(\skeeks\cms\models\CmsCrmAccessRequest::RECORD_CLIENT));

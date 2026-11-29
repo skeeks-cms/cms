@@ -516,6 +516,39 @@ class CmsLog extends ActiveRecord
      */
     public function entry(): CmsLogEntry
     {
+        $entry = $this->typeEntry();
+        // «Войти как пользователь»: the real author of what was done in such a login.
+        $impersonator = is_array($this->data) ? ($this->data['impersonated_by'] ?? null) : null;
+        if (is_array($impersonator) && !empty($impersonator['name']) && $this->log_type !== \skeeks\cms\components\Impersonation::LOG_TYPE) {
+            $entry->badges[] = CmsLogEntry::badge('Администратор '.$impersonator['name'].' от имени пользователя',
+                'Сделано при входе администратора под пользователем', CmsLogEntry::TONE_WARNING);
+        }
+
+        return $entry;
+    }
+
+    /**
+     * Marks an entry written in an impersonated login with its administrator
+     * (components\Impersonation): data.impersonated_by = {id, name}.
+     */
+    public function beforeSave($insert)
+    {
+        if ($insert && \Yii::$app->has('impersonation') && \Yii::$app->has('user', true) && \Yii::$app->user instanceof \skeeks\cms\web\SessionUser) {
+            $row = \Yii::$app->impersonation->currentSession();
+            // Only array data (or none) is extended; an already encoded value stays as it is.
+            if ($row && (is_array($this->data) || $this->data === null || $this->data === '')) {
+                $admin = CmsUser::findOne((int)$row->impersonator_id);
+                $data = is_array($this->data) ? $this->data : [];
+                $data['impersonated_by'] = ['id' => (int)$row->impersonator_id, 'name' => $admin ? (string)$admin->shortDisplayName : ''];
+                $this->data = $data;
+            }
+        }
+
+        return parent::beforeSave($insert);
+    }
+
+    protected function typeEntry(): CmsLogEntry
+    {
         $renderer = \Yii::$app->skeeks->getLogRenderer($this->log_type);
         if ($renderer instanceof CmsLogEntryRendererInterface) {
             return $renderer->entry($this);

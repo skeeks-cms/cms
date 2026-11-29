@@ -341,6 +341,21 @@ class CrmCardActionsWidget extends Widget
         foreach ($items as $id => $item) {
             $menu .= $widget->renderMenuItems('header-'.$id, $item);
         }
+        // «Войти как…» of a client (components\Impersonation): the last item before «Удалить».
+        if ($record instanceof \skeeks\cms\models\CmsUser && \Yii::$app->has('impersonation') && \Yii::$app->impersonation->canIssueFor($record)) {
+            $impersonate = Json::encode([
+                'isOpenNewWindow' => true,
+                'size'            => 'small',
+                'url'             => (string)\skeeks\cms\backend\helpers\BackendUrlHelper::createByParams(['/cms/admin-user/impersonate', 'pk' => $record->id])
+                    ->enableEmptyLayout()->enableNoActions()->enableNoModelActions()->url,
+            ]);
+            $menu .= Html::a($widget->icon('eye').Html::tag('span', 'Войти как…'), '#', [
+                'class'   => 'sx-crm-actions__menu-item',
+                'role'    => 'menuitem',
+                'title'   => 'Посмотреть интерфейс глазами клиента',
+                'onclick' => 'new sx.classes.backend.widgets.Action('.$impersonate.').go(); return false;',
+            ]);
+        }
         // skeeks/cms-backend with BackendModelHeader::deleteActionData() (the delete action of the header).
         $delete = method_exists(\skeeks\cms\backend\widgets\BackendModelHeader::class, 'deleteActionData')
             ? \skeeks\cms\backend\widgets\BackendModelHeader::deleteActionData($controller) : null;

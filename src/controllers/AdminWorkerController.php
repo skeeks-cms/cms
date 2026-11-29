@@ -60,6 +60,8 @@ use yii\web\Response;
  */
 class AdminWorkerController extends BackendModelStandartController
 {
+    use \skeeks\cms\controllers\traits\ImpersonateActions;
+
     public function init()
     {
         $this->name = "Сотрудники";
@@ -594,6 +596,9 @@ class AdminWorkerController extends BackendModelStandartController
             ],
 
             // «Передать всех клиентов» (owner's decision 29.10.2026, п. 13а): also the dismissal of an employee with clients.
+            // «Войти как…» (components\Impersonation): the button next to «Изменить пароль».
+            'impersonate' => $this->impersonateAction(),
+
             'crm-transfer-clients' => [
                 'class'          => BackendModelAction::class,
                 'isVisible'      => false,

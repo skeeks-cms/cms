@@ -206,6 +206,9 @@ return [
 
                     \skeeks\cms\rbac\CmsManager::PERMISSION_ROLE_ADMIN_ACCESS,
 
+                    // «Войти как пользователь» (components\Impersonation).
+                    \skeeks\cms\components\Impersonation::PERMISSION,
+
 
                     "cms/admin-tree",
                     "cms/admin-tree/index",
@@ -261,6 +264,10 @@ return [
         [
             'name'        => \skeeks\cms\rbac\CmsManager::PERMISSION_ROLE_ADMIN_ACCESS,
             'description' => ['skeeks/cms', 'Возможности администратора'],
+        ],
+        [
+            'name'        => \skeeks\cms\components\Impersonation::PERMISSION,
+            'description' => ['skeeks/cms', 'Вход под другим пользователем (без смены пароля)'],
         ],
 
         [

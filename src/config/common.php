@@ -17,6 +17,8 @@ return [
 
     'components' => [
         'userSessions' => ['class' => \skeeks\cms\components\UserSessions::class],
+        // «Войти как пользователь»: one-time links of an administrator, the bar, limits and journal.
+        'impersonation' => ['class' => \skeeks\cms\components\Impersonation::class],
         'jobRegistry' => [
             'types' => [
                 'cms.flush-cache' => [

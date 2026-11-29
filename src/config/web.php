@@ -10,7 +10,7 @@
  * @since 1.0.0
  */
 $config = [
-    'bootstrap' => ['cms', 'upaBackend', 'localFonts'],
+    'bootstrap' => ['cms', 'upaBackend', 'localFonts', 'impersonation'],
 
     'components' => [
 

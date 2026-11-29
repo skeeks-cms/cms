@@ -15,7 +15,8 @@ class UserSessions extends \yii\base\Component
     /** Optional presentation labels supplied by integrations, never auth factors. */
     public $userAgentLabels = [];
 
-    public function create($identity, int $duration, int $idleTimeout = 0): array
+    /** @param array $attributes extra columns of the record (impersonator_id of «Войти как пользователь») */
+    public function create($identity, int $duration, int $idleTimeout = 0, array $attributes = []): array
     {
         $lifetime = min($this->maxLifetime, max(1, $duration));
         $idleTimeout = max(0, min($lifetime, $idleTimeout));
@@ -30,7 +31,7 @@ class UserSessions extends \yii\base\Component
             'expires_at' => time() + ($idleTimeout ?: $lifetime),
             'absolute_expires_at' => time() + $lifetime,
             'idle_timeout' => $idleTimeout,
-        ], false);
+        ] + $attributes, false);
         $row->save(false);
         return [$row, $secret];
     }

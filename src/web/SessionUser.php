@@ -13,6 +13,10 @@ class SessionUser extends \yii\web\User
     public $sessionLifetime;
     public $sessionIdleTimeout = 0;
     private $restoringSecret;
+    /** @var array|null ['impersonator_id' => int, 'lifetime' => int] while loginImpersonated() runs */
+    private $impersonating;
+    /** @var array|null [key, CmsUserSession|null] memo of getCurrentSession() for this request */
+    private $currentSessionMemo;
     private const SESSION_KEY = '__skeeks_login_secret';
 
     public function init()
@@ -50,9 +54,38 @@ class SessionUser extends \yii\web\User
     public function getCurrentSession(): ?CmsUserSession
     {
         $identity = $this->getIdentity();
-        return $this->trackSessions && $this->enableSession && $identity
-            ? Yii::$app->userSessions->resolve(Yii::$app->session->get(self::SESSION_KEY), $identity)
-            : null;
+        if (!$this->trackSessions || !$this->enableSession || !$identity) {
+            return null;
+        }
+        $secret = Yii::$app->session->get(self::SESSION_KEY);
+        $key = $identity->getId().':'.hash('sha256', (string)$secret);
+        if ($this->currentSessionMemo === null || $this->currentSessionMemo[0] !== $key) {
+            $this->currentSessionMemo = [$key, Yii::$app->userSessions->resolve($secret, $identity)];
+        }
+
+        return $this->currentSessionMemo[1];
+    }
+
+    /**
+     * «Войти как пользователь» (components\Impersonation): a login of $identity
+     * on behalf of the administrator $impersonatorId — a registry record marked
+     * with impersonator_id, a fixed short lifetime, no remember-me cookie.
+     * Requires the session registry: there is no unmarked fallback.
+     */
+    public function loginImpersonated($identity, int $impersonatorId, int $lifetime): ?CmsUserSession
+    {
+        if (!$this->trackSessions || !$this->enableSession) {
+            throw new \yii\base\InvalidCallException('Impersonation requires the session registry (trackSessions).');
+        }
+        $this->impersonating = ['impersonator_id' => $impersonatorId, 'lifetime' => max(60, $lifetime)];
+        try {
+            $ok = $this->login($identity, 0);
+        } finally {
+            $this->impersonating = null;
+        }
+        $row = $ok ? $this->getCurrentSession() : null;
+
+        return $row && (int)$row->impersonator_id === $impersonatorId ? $row : null;
     }
 
     public function switchIdentity($identity, $duration = 0)
@@ -77,9 +110,14 @@ class SessionUser extends \yii\web\User
             if ($row) { Yii::$app->userSessions->revoke((int)$row->cms_user_id, (int)$row->id); }
         }
         $session->remove(self::SESSION_KEY);
+        $this->currentSessionMemo = null;
         if ($identity) {
             if ($this->restoringSecret) {
                 $secret = $this->restoringSecret;
+            } elseif ($this->impersonating) {
+                // A short login on behalf of an administrator: its own lifetime, no idle extension.
+                [, $secret] = Yii::$app->userSessions->create($identity, $this->impersonating['lifetime'], 0,
+                    ['impersonator_id' => $this->impersonating['impersonator_id']]);
             } else {
                 // Remember-me must not shorten an otherwise valid PHP session.
                 // Yii still enforces authTimeout independently as its idle timeout.

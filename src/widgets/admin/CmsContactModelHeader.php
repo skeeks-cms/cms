@@ -39,6 +39,9 @@ class CmsContactModelHeader extends BackendModelHeader
     /** @var bool Render the change-password action. */
     public $canChangePassword = true;
 
+    /** @var string|null Route of «Войти как…» (components\Impersonation); null hides the button. */
+    public $impersonateRoute;
+
     /** @var string|null Optional route for the compact primary edit action. */
     public $editRoute;
 
@@ -172,6 +175,13 @@ class CmsContactModelHeader extends BackendModelHeader
                 '/cms/admin-user/change-password',
                 'Изменить пароль',
                 'key'
+            );
+        }
+        if ($this->impersonateRoute) {
+            $result .= $this->renderBackendActionButton(
+                $this->impersonateRoute,
+                'Войти как этот пользователь',
+                'eye'
             );
         }
 
