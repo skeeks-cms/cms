@@ -38,12 +38,18 @@ class WorkerVisibilityFilter
             && \Yii::$app->user->can(CmsManager::PERMISSION_ROLE_ADMIN_ACCESS);
     }
 
+    /** The employees who may be chosen: active ones (a deactivated employee may keep is_worker). */
+    public static function workersQuery()
+    {
+        return CmsUser::find()->isWorker()->andWhere([CmsUser::tableName().'.is_active' => 1]);
+    }
+
     /** An active employee by id, null for anybody else. */
     public static function worker($id): ?CmsUser
     {
         $id = (int)$id;
 
-        return $id > 0 ? CmsUser::find()->isWorker()->andWhere([CmsUser::tableName().'.id' => $id])->one() : null;
+        return $id > 0 ? self::workersQuery()->andWhere([CmsUser::tableName().'.id' => $id])->one() : null;
     }
 
     /** {@see apply()} to the `index` of the actions of a controller, when it has one. */
@@ -77,16 +83,19 @@ class WorkerVisibilityFilter
         $model = &$index['filters']['filtersModel'];
         $model['attributeDefines'][] = self::ATTRIBUTE;
         $model['attributeLabels'][self::ATTRIBUTE] = self::LABEL;
-        $model['rules'][] = [self::ATTRIBUTE, 'integer', 'min' => 1];
+        // Any integer passes: 0 or an unknown id must give an empty list, not drop the filter.
+        $model['rules'][] = [self::ATTRIBUTE, 'integer'];
         $model['fields'][self::ATTRIBUTE] = [
             'class' => SelectField::class,
             'label' => self::LABEL,
-            'items' => ArrayHelper::map(CmsUser::find()->isWorker()->all(), 'id', 'asText'),
+            'items' => ArrayHelper::map(self::workersQuery()->all(), 'id', 'asText'),
             'on apply' => static function (QueryFiltersEvent $e) use ($scope) {
-                if (!self::isAllowed() || !$e->field->value) {
+                $value = $e->field->value;
+                // Not chosen — no filter; any other value (0, an unknown id) — an employee or nothing.
+                if (!self::isAllowed() || $value === null || $value === '' || $value === []) {
                     return;
                 }
-                $worker = self::worker($e->field->value);
+                $worker = self::worker($value);
                 if (!$worker) {
                     $e->dataProvider->query->andWhere('0=1');
                     return;
