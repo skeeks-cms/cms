@@ -61,7 +61,7 @@ class ImpersonateController extends Controller
     {
         $this->noCache();
         if (!Yii::$app->user->isGuest) {
-            Yii::$app->user->logout();
+            Yii::$app->impersonation->endLogin();
         }
 
         return $this->render('index', ['error' => null, 'current' => null, 'ready' => true, 'exited' => true]);

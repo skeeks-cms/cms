@@ -10,7 +10,9 @@ use yii\web\ForbiddenHttpException;
 /**
  * «Войти как…» in the client and employee cards (components\Impersonation):
  * a small window that issues a one-time link and shows it once with
- * «Скопировать». Visible only to who may log in as this user.
+ * «Скопировать». The button is shown only to who may log in as this user
+ * (Impersonation::canIssueFor()); the window itself opens for any holder of
+ * the permission and explains a refusal, which goes to the journal.
  */
 trait ImpersonateActions
 {
@@ -24,7 +26,8 @@ trait ImpersonateActions
             'size'           => BackendAction::SIZE_SMALL,
             'callback'       => [$this, 'impersonate'],
             'accessCallback' => function () {
-                return $this->model && \Yii::$app->has('impersonation') && \Yii::$app->impersonation->canIssueFor($this->model);
+                return $this->model && \Yii::$app->has('impersonation') && \Yii::$app->impersonation->isReady()
+                    && \Yii::$app->user->can(Impersonation::PERMISSION);
             },
         ];
     }
@@ -35,7 +38,11 @@ trait ImpersonateActions
         $impersonation = \Yii::$app->impersonation;
         $url = null;
         $error = null;
-        if (\Yii::$app->request->isPost) {
+        $admin = \Yii::$app->user->identity;
+        if ($impersonation->isActive() || !$impersonation->canImpersonate($admin, $this->model, $error)) {
+            $error = $error ?: 'Выпуск ссылки недоступен при входе от имени пользователя.';
+            $impersonation->logRefusal($admin, $this->model, 'Отказ в выпуске ссылки: '.$error, ['reason' => $error]);
+        } elseif (\Yii::$app->request->isPost) {
             try {
                 [, $url] = $impersonation->issue($this->model);
             } catch (ForbiddenHttpException $e) {

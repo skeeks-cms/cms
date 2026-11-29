@@ -518,9 +518,14 @@ class CmsLog extends ActiveRecord
     {
         $entry = $this->typeEntry();
         // «Войти как пользователь»: the real author of what was done in such a login.
-        $impersonator = is_array($this->data) ? ($this->data['impersonated_by'] ?? null) : null;
-        if (is_array($impersonator) && !empty($impersonator['name']) && $this->log_type !== \skeeks\cms\components\Impersonation::LOG_TYPE) {
-            $entry->badges[] = CmsLogEntry::badge('Администратор '.$impersonator['name'].' от имени пользователя',
+        $impersonatorId = $this->hasAttribute('impersonated_by') ? (int)$this->getAttribute('impersonated_by') : 0;
+        if ($impersonatorId && $this->log_type !== \skeeks\cms\components\Impersonation::LOG_TYPE) {
+            static $names = [];
+            if (!array_key_exists($impersonatorId, $names)) {
+                $admin = CmsUser::findOne($impersonatorId);
+                $names[$impersonatorId] = $admin ? (string)$admin->shortDisplayName : 'id '.$impersonatorId;
+            }
+            $entry->badges[] = CmsLogEntry::badge('Администратор '.$names[$impersonatorId].' от имени пользователя',
                 'Сделано при входе администратора под пользователем', CmsLogEntry::TONE_WARNING);
         }
 
@@ -529,18 +534,15 @@ class CmsLog extends ActiveRecord
 
     /**
      * Marks an entry written in an impersonated login with its administrator
-     * (components\Impersonation): data.impersonated_by = {id, name}.
+     * (components\Impersonation): the column impersonated_by; data is not touched.
      */
     public function beforeSave($insert)
     {
-        if ($insert && \Yii::$app->has('impersonation') && \Yii::$app->has('user', true) && \Yii::$app->user instanceof \skeeks\cms\web\SessionUser) {
+        if ($insert && $this->hasAttribute('impersonated_by') && \Yii::$app->has('impersonation')
+            && \Yii::$app->has('user', true) && \Yii::$app->user instanceof \skeeks\cms\web\SessionUser) {
             $row = \Yii::$app->impersonation->currentSession();
-            // Only array data (or none) is extended; an already encoded value stays as it is.
-            if ($row && (is_array($this->data) || $this->data === null || $this->data === '')) {
-                $admin = CmsUser::findOne((int)$row->impersonator_id);
-                $data = is_array($this->data) ? $this->data : [];
-                $data['impersonated_by'] = ['id' => (int)$row->impersonator_id, 'name' => $admin ? (string)$admin->shortDisplayName : ''];
-                $this->data = $data;
+            if ($row) {
+                $this->setAttribute('impersonated_by', (int)$row->impersonator_id);
             }
         }
 

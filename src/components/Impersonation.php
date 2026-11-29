@@ -78,8 +78,15 @@ class Impersonation extends Component implements BootstrapInterface
         'cms/admin-profile/revoke-*',
         'cms/oauth/authorize',
         'cms/oauth/register',
+        'authclient/*',
         '*/two-factor*',
         '*/2fa*',
+    ];
+
+    /** @var string[] models of linked external accounts (social profiles): no new link, change or removal */
+    public $authClientClasses = [
+        'skeeks\cms\authclient\models\UserAuthClient',
+        'skeeks\cms\models\UserAuthClient',
     ];
 
     /** @var string[] attributes of the impersonated user that may not be changed */
@@ -105,13 +112,24 @@ class Impersonation extends Component implements BootstrapInterface
         if (!$user instanceof SessionUser || !$user->trackSessions || !$user->enableSession) {
             return self::$_ready = false;
         }
+        $db = Yii::$app->db;
+        $cache = Yii::$app->has('cache') ? Yii::$app->getCache() : null;
+        $key = [__METHOD__, $db->dsn, $db->tablePrefix];
+        // A positive answer is cached for a day (as SessionUser does): no schema reads on every page.
+        if ($cache && $cache->get($key)) {
+            return self::$_ready = true;
+        }
         try {
-            $db = Yii::$app->db;
-            $sessions = $db->getTableSchema(CmsUserSession::tableName());
+            $sessions = $db->getTableSchema(CmsUserSession::tableName(), true);
+            $logs = $db->getTableSchema(CmsLog::tableName(), true);
             self::$_ready = $sessions !== null && isset($sessions->columns['impersonator_id'])
-                && $db->getTableSchema(CmsUserImpersonation::tableName()) !== null;
+                && $logs !== null && isset($logs->columns['impersonated_by'])
+                && $db->getTableSchema(CmsUserImpersonation::tableName(), true) !== null;
         } catch (\Throwable $e) {
             self::$_ready = false;
+        }
+        if (self::$_ready && $cache) {
+            $cache->set($key, true, 86400);
         }
 
         return self::$_ready;
@@ -122,7 +140,7 @@ class Impersonation extends Component implements BootstrapInterface
      */
     public function currentSession(): ?CmsUserSession
     {
-        if (!$this->isReady() || Yii::$app->user->isGuest) {
+        if (!Yii::$app->has('user') || Yii::$app->user->isGuest || !$this->isReady()) {
             return null;
         }
         $row = Yii::$app->user->getCurrentSession();
@@ -183,14 +201,48 @@ class Impersonation extends Component implements BootstrapInterface
             $reason = 'Нельзя войти под администратором.';
             return false;
         }
-        // Not above own rights: every permission of the user must be the administrator's too.
-        $extra = array_diff(array_keys($am->getPermissionsByUser($target->id)), array_keys($am->getPermissionsByUser($admin->id)));
+        // Not above own rights: every role and permission the user holds — assigned directly or
+        // through roles — must be in the administrator's own set too.
+        $extra = array_diff($this->itemsOf((int)$target->id), $this->itemsOf((int)$admin->id));
         if ($extra) {
             $reason = 'У пользователя есть права, которых нет у вас.';
             return false;
         }
 
         return true;
+    }
+
+    /**
+     * All RBAC items (roles and permissions) of a user: the assignments, the
+     * default roles and every descendant. getPermissionsByUser() is not enough:
+     * it leaves out a directly assigned permission and every role.
+     *
+     * Items with a rule are compared by name: a rule (an author or an «own»
+     * rule, the client's deal areas) narrows the item to the user's own
+     * records, and seeing exactly those is what the login on behalf is for.
+     *
+     * @return string[]
+     */
+    protected function itemsOf(int $userId): array
+    {
+        $am = Yii::$app->authManager;
+        $queue = (array)$am->defaultRoles;
+        foreach ($am->getAssignments($userId) as $key => $assignment) {
+            $queue[] = is_object($assignment) ? (string)$assignment->roleName : (is_string($assignment) ? $assignment : (string)$key);
+        }
+        $items = [];
+        while ($queue) {
+            $name = (string)array_pop($queue);
+            if ($name === '' || isset($items[$name])) {
+                continue;
+            }
+            $items[$name] = true;
+            foreach (array_keys($am->getChildren($name)) as $child) {
+                $queue[] = $child;
+            }
+        }
+
+        return array_keys($items);
     }
 
     /**
@@ -219,25 +271,34 @@ class Impersonation extends Component implements BootstrapInterface
         $admin = Yii::$app->user->identity;
         if ($this->isActive() || !$this->canImpersonate($admin, $target, $reason)) {
             $reason = $reason ?: 'Выпуск ссылки недоступен при входе от имени пользователя.';
-            $this->log(self::EVENT_DENY, $admin, $target, 'Отказ в выпуске ссылки: '.$reason, ['reason' => $reason]);
+            $this->logRefusal($admin, $target, 'Отказ в выпуске ссылки: '.$reason, ['reason' => $reason]);
             throw new ForbiddenHttpException($reason);
         }
 
         $token = Yii::$app->security->generateRandomString(48);
-        $row = new CmsUserImpersonation();
-        $row->setAttributes([
-            'token_hash'     => hash('sha256', $token),
-            'admin_user_id'  => (int)$admin->id,
-            'target_user_id' => (int)$target->id,
-            'created_at'     => time(),
-            'expires_at'     => time() + (int)$this->linkLifetime,
-            'created_ip'     => $this->ip(),
-        ], false);
-        $row->save(false);
-
-        $this->log(self::EVENT_ISSUE, $admin, $target,
-            'Выпущена ссылка входа под пользователем (действует '.round($this->linkLifetime / 60).' мин., один раз)',
-            ['impersonation_id' => (int)$row->id]);
+        // The link exists only together with its journal entry.
+        $transaction = CmsUserImpersonation::getDb()->beginTransaction();
+        try {
+            $row = new CmsUserImpersonation();
+            $row->setAttributes([
+                'token_hash'     => hash('sha256', $token),
+                'admin_user_id'  => (int)$admin->id,
+                'target_user_id' => (int)$target->id,
+                'created_at'     => time(),
+                'expires_at'     => time() + (int)$this->linkLifetime,
+                'created_ip'     => $this->ip(),
+            ], false);
+            if (!$row->save(false) || !$this->log(self::EVENT_ISSUE, $admin, $target,
+                    'Выпущена ссылка входа под пользователем (действует '.round($this->linkLifetime / 60).' мин., один раз)',
+                    ['impersonation_id' => (int)$row->id])) {
+                throw new \RuntimeException('The impersonation link or its journal entry was not saved.');
+            }
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            Yii::error('Impersonation issue: '.$e->getMessage(), __METHOD__);
+            throw new ForbiddenHttpException('Не удалось выпустить ссылку: запись в журнал не сохранилась.');
+        }
 
         // The token travels in the fragment: never in server logs, referrers or link previews.
         return [$row, Url::to(['/cms/impersonate/index'], true).'#'.$token];
@@ -250,6 +311,9 @@ class Impersonation extends Component implements BootstrapInterface
      */
     public function consume(string $token): CmsUser
     {
+        if (!$this->isReady()) {
+            throw new ForbiddenHttpException('Вход под пользователем недоступен на этом сайте.');
+        }
         $token = trim($token);
         $row = $token !== '' && strlen($token) <= 128 ? CmsUserImpersonation::findOne(['token_hash' => hash('sha256', $token)]) : null;
         if (!$row) {
@@ -259,22 +323,25 @@ class Impersonation extends Component implements BootstrapInterface
         $admin = $row->adminUser;
         $target = $row->targetUser;
         $deny = function (string $reason) use ($admin, $target, $row) {
-            $this->log(self::EVENT_DENY, $admin, $target, 'Отказ во входе: '.$reason, ['reason' => $reason, 'impersonation_id' => (int)$row->id], (int)$row->admin_user_id);
+            $this->logRefusal($admin, $target, 'Отказ во входе: '.$reason, ['reason' => $reason, 'impersonation_id' => (int)$row->id], (int)$row->admin_user_id);
             throw new ForbiddenHttpException('Вход не выполнен: '.$reason);
         };
 
         if ($row->used_at) {
             $deny('ссылка уже использована.');
         }
-        if ((int)$row->expires_at < time()) {
+        if ((int)$row->expires_at <= time()) {
             $deny('срок ссылки истёк.');
         }
         if (!$this->canImpersonate($admin, $target, $reason)) {
             $deny(mb_strtolower(mb_substr($reason, 0, 1)).mb_substr($reason, 1));
         }
-        // One use: only the request that marks the link wins.
-        if (CmsUserImpersonation::updateAll(['used_at' => time(), 'used_ip' => $this->ip()], ['id' => $row->id, 'used_at' => null]) !== 1) {
-            $deny('ссылка уже использована.');
+        // One use and the time limit in the same write: only the request that marks a live link wins.
+        $now = time();
+        if (CmsUserImpersonation::updateAll(['used_at' => $now, 'used_ip' => $this->ip()],
+                ['and', ['id' => $row->id, 'used_at' => null], ['>', 'expires_at', $now]]) !== 1) {
+            $row->refresh();
+            $deny($row->used_at ? 'ссылка уже использована.' : 'срок ссылки истёк.');
         }
 
         $session = Yii::$app->user->loginImpersonated($target, (int)$admin->id, (int)$this->sessionLifetime);
@@ -283,8 +350,12 @@ class Impersonation extends Component implements BootstrapInterface
         }
         CmsUserImpersonation::updateAll(['cms_user_session_id' => (int)$session->id], ['id' => $row->id]);
 
-        $this->log(self::EVENT_LOGIN, $admin, $target, 'Вход под пользователем по ссылке администратора',
-            ['impersonation_id' => (int)$row->id, 'session_id' => (int)$session->id], (int)$admin->id);
+        // No journal entry — no login.
+        if (!$this->log(self::EVENT_LOGIN, $admin, $target, 'Вход под пользователем по ссылке администратора',
+            ['impersonation_id' => (int)$row->id, 'session_id' => (int)$session->id], (int)$admin->id)) {
+            $this->endLogin();
+            throw new ForbiddenHttpException('Вход не выполнен: запись в журнал не сохранилась.');
+        }
 
         return $target;
     }
@@ -319,7 +390,7 @@ class Impersonation extends Component implements BootstrapInterface
     /**
      * Writes an event to the CMS journal: who, as whom, when, IP.
      */
-    public function log(string $event, $admin, $target, string $comment, array $data = [], ?int $authorId = null): void
+    public function log(string $event, $admin, $target, string $comment, array $data = [], ?int $authorId = null): bool
     {
         try {
             $log = new CmsLog();
@@ -340,15 +411,50 @@ class Impersonation extends Component implements BootstrapInterface
                 'ip'          => $this->ip(),
             ], $data);
             if (!$log->save(false)) {
-                return;
+                return false;
             }
             // The journal names the administrator as the author, not the user of the login.
             $authorId = $authorId ?? ($admin ? (int)$admin->id : null);
             if ($authorId) {
                 CmsLog::updateAll(['created_by' => $authorId, 'updated_by' => $authorId], ['id' => $log->id]);
             }
+
+            return true;
         } catch (\Throwable $e) {
             Yii::error('Impersonation journal: '.$e->getMessage(), __METHOD__);
+            return false;
+        }
+    }
+
+    /**
+     * A refusal: written once a minute per the same text, so a page that keeps
+     * redirecting to a denied one, or a repeated click, cannot flood the journal.
+     */
+    public function logRefusal($admin, $target, string $comment, array $data = [], ?int $authorId = null): void
+    {
+        $session = Yii::$app->has('session') ? Yii::$app->session : null;
+        if ($session) {
+            $key = '__skeeks_impersonation_deny';
+            $hash = md5(($target ? $target->id : '').$comment.json_encode($data));
+            $last = (array)$session->get($key, []);
+            if (($last[$hash] ?? 0) > time() - 60) {
+                return;
+            }
+            $last = array_filter($last, static fn($at) => $at > time() - 60);
+            $last[$hash] = time();
+            $session->set($key, $last);
+        }
+        $this->log(self::EVENT_DENY, $admin, $target, $comment, $data, $authorId);
+    }
+
+    /**
+     * Ends the current login even when a beforeLogout handler vetoes it.
+     */
+    public function endLogin(): void
+    {
+        $user = Yii::$app->user;
+        if (!$user->logout() && !$user->isGuest) {
+            $user->switchIdentity(null);
         }
     }
 
@@ -360,6 +466,8 @@ class Impersonation extends Component implements BootstrapInterface
             if (!isset($skeeks->logRenderers[self::LOG_TYPE])) {
                 $skeeks->logRenderers[self::LOG_TYPE] = \skeeks\cms\log\ImpersonationLogRenderer::class;
             }
+            // The client card feed shows who logged in as the client (IP only to who has the permission).
+            $skeeks->setActivityLogTypes([self::LOG_TYPE]);
         }
         if (!$app instanceof \yii\web\Application) {
             return;
@@ -403,6 +511,19 @@ class Impersonation extends Component implements BootstrapInterface
                 });
             }
         }
+        // A linked social profile (skeeks/cms-authclient, user_id) is a way to sign in that would outlive the login.
+        foreach ($this->authClientClasses as $class) {
+            if (!class_exists($class)) {
+                continue;
+            }
+            foreach ([BaseActiveRecord::EVENT_BEFORE_INSERT, BaseActiveRecord::EVENT_BEFORE_UPDATE, BaseActiveRecord::EVENT_BEFORE_DELETE] as $name) {
+                Event::on($class, $name, function (ModelEvent $event) {
+                    if ($this->currentSession()) {
+                        $this->denyWrite($event, 'привязка внешней учётной записи');
+                    }
+                });
+            }
+        }
     }
 
     protected function beforeAction($event): void
@@ -418,7 +539,8 @@ class Impersonation extends Component implements BootstrapInterface
         $route = $event->action->uniqueId;
         foreach ($this->deniedRoutes as $pattern) {
             if (fnmatch($pattern, $route)) {
-                $this->logDeny($row, 'Отказ: действие недоступно при входе от имени пользователя', ['route' => $route]);
+                $this->logRefusal(CmsUser::findOne((int)$row->impersonator_id), Yii::$app->user->identity,
+                    'Отказ: действие недоступно при входе от имени пользователя', ['route' => $route], (int)$row->impersonator_id);
                 throw new ForbiddenHttpException('Это действие недоступно при входе от имени пользователя.');
             }
         }
@@ -442,7 +564,7 @@ class Impersonation extends Component implements BootstrapInterface
             return;
         }
         $this->log(self::EVENT_DENY, $admin, $target, 'Вход под пользователем завершён: '.$reason, ['reason' => $reason], (int)$row->impersonator_id);
-        Yii::$app->user->logout();
+        $this->endLogin();
     }
 
     protected function guardUser(ModelEvent $event): void
@@ -474,28 +596,9 @@ class Impersonation extends Component implements BootstrapInterface
             return;
         }
         $event->isValid = false;
-        $this->logDeny($row, 'Отказ: '.$what.' — недоступно при входе от имени пользователя', ['what' => $what]);
+        $this->logRefusal(CmsUser::findOne((int)$row->impersonator_id), Yii::$app->user->identity,
+            'Отказ: '.$what.' — недоступно при входе от имени пользователя', ['what' => $what], (int)$row->impersonator_id);
         throw new ForbiddenHttpException('Это действие недоступно при входе от имени пользователя.');
-    }
-
-    /**
-     * A refusal inside an impersonated login. The same refusal is written once
-     * a minute: a page that keeps redirecting to a denied one cannot flood the journal.
-     */
-    protected function logDeny(CmsUserSession $row, string $comment, array $data): void
-    {
-        $session = Yii::$app->session;
-        $key = '__skeeks_impersonation_deny';
-        $hash = md5($comment.json_encode($data));
-        $last = (array)$session->get($key, []);
-        if (($last[$hash] ?? 0) > time() - 60) {
-            return;
-        }
-        $last = array_filter($last, static fn($at) => $at > time() - 60);
-        $last[$hash] = time();
-        $session->set($key, $last);
-
-        $this->log(self::EVENT_DENY, CmsUser::findOne((int)$row->impersonator_id), Yii::$app->user->identity, $comment, $data, (int)$row->impersonator_id);
     }
 
     /**

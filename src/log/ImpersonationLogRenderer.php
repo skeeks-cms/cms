@@ -37,7 +37,8 @@ class ImpersonationLogRenderer extends CmsLogEntryRenderer
         if (!empty($data['route'])) {
             $details[] = 'Действие: '.Html::encode($data['route']);
         }
-        if (!empty($data['ip'])) {
+        // The entry is in the client card feed: the address is shown only to who may log in as users.
+        if (!empty($data['ip']) && \Yii::$app->has('user') && \Yii::$app->user->can(Impersonation::PERMISSION)) {
             $details[] = 'IP: '.Html::encode($data['ip']);
         }
 
