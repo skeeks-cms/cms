@@ -14,6 +14,7 @@ use yii\helpers\ArrayHelper;
  * @property int      $created_at
  * @property int      $cms_deal_id Сделка
  * @property int      $shop_bill_id Счет
+ * @property string|null $amount Доля счёта на услугу (заполняет разноска платежей cms-shop; null — неизвестна)
  *
  * @property CmsDeal  $deal
  * @property ShopBill $bill

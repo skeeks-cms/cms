@@ -606,6 +606,15 @@ JS
             </div>
         </div>
 
+        <?php // «Оплата»: суммы разноски платежей, аванс, доли услуг (cms-shop, П4б). ?>
+        <?php if (is_file(Yii::getAlias('@skeeks/cms/shop/views/bill-allocation/_bill.php'))) : ?>
+            <?= $this->render('@skeeks/cms/shop/views/bill-allocation/_bill.php', [
+                'bill'            => $model,
+                'advanceAction'   => $controller->createAction('apply-advance'),
+                'itemDealsAction' => $controller->createAction('item-deals'),
+            ]); ?>
+        <?php endif; ?>
+
         <?php if ($model->deals) : ?>
             <div class="sx-bill-section">
                 <h3 class="sx-bill-section-title">Связи</h3>

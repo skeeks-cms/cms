@@ -162,6 +162,28 @@ class AdminCmsBillController extends BackendModelStandartController
                     return !$model->paid_at && !$model->closed_at;
                 },
             ],
+            // «Зачесть аванс клиента» и «Распределение по услугам» в карточке счёта (П4б,
+            // разноска платежей cms-shop). POST only.
+            'apply-advance' => [
+                'class'          => BackendModelAction::class,
+                'name'           => 'Зачесть аванс',
+                'isVisible'      => false,
+                'callback'       => [$this, 'applyAdvanceAction'],
+                'accessCallback' => function (BackendModelAction $action) {
+                    $model = $action->model;
+
+                    return $model && !$model->paid_at && !$model->closed_at && class_exists('\skeeks\cms\shop\payment\PaymentAllocator');
+                },
+            ],
+            'item-deals' => [
+                'class'          => BackendModelAction::class,
+                'name'           => 'Распределение по услугам',
+                'isVisible'      => false,
+                'callback'       => [$this, 'itemDealsAction'],
+                'accessCallback' => function (BackendModelAction $action) {
+                    return $action->model && !$action->model->closed_at && class_exists('\skeeks\cms\shop\payment\PaymentAllocator');
+                },
+            ],
             'index'  => [
                 'filters' => [
                     'visibleFilters' => [
@@ -557,6 +579,13 @@ JS
                                         );
                                     }
 
+                                } elseif (!$ShopBill->closed_at && $ShopBill->hasAttribute('paid_amount') && (float)$ShopBill->paid_amount > 0) {
+                                    // Частичная оплата (разноска платежей суммами, cms-shop).
+                                    $last = Html::tag(
+                                        'small',
+                                        'Оплачен частично: '.\Yii::$app->formatter->asDecimal((float)$ShopBill->paid_amount, 2).' из '.\Yii::$app->formatter->asDecimal((float)$ShopBill->amount, 2),
+                                        ['class' => 'sx-status sx-status--warning', 'title' => 'Оплачен частично']
+                                    );
                                 }
                                 if ($ShopBill->closed_at) {
 
@@ -621,7 +650,17 @@ JS
 JS
                                     );
 
-                                    return \Yii::$app->formatter->asDatetime($ShopBill->paid_at)."<br />{$ShopBill->crmPayment->asText}";
+                                    // Связи crmPayment у счёта нет: платежи — через shop_bill2payment.
+                                    $result = [\Yii::$app->formatter->asDatetime($ShopBill->paid_at)];
+                                    foreach ($ShopBill->payments as $payment) {
+                                        $result[] = Html::encode($payment->asText);
+                                    }
+
+                                    return implode('<br />', $result);
+                                }
+
+                                if (!$ShopBill->closed_at && $ShopBill->hasAttribute('paid_amount') && (float)$ShopBill->paid_amount > 0) {
+                                    return 'Частично: '.\Yii::$app->formatter->asDecimal((float)$ShopBill->paid_amount, 2);
                                 }
                             },
                         ],
@@ -1041,6 +1080,51 @@ HTML
             WHERE sdb.shop_bill_id = {$billTable}.id
                 AND sd.type IN ({$types})
                 AND sd.status <> {$canceledStatus})";
+    }
+
+    /**
+     * «Зачесть аванс клиента»: неразнесённые остатки его платежей в этот счёт.
+     */
+    public function applyAdvanceAction(BackendModelAction $action)
+    {
+        /** @var ShopBill $model */
+        $model = $action->model;
+        if (\Yii::$app->request->isPost) {
+            $key = preg_replace('/[^a-zA-Z0-9_.-]/', '', (string)\Yii::$app->request->post('op_key'));
+            try {
+                $result = (new \skeeks\cms\shop\payment\PaymentAllocator())->applyAdvance($model, 'bill-advance:'.$model->id.':'.$key);
+                \Yii::$app->session->setFlash('success', !empty($result['repeated']) ? 'Аванс уже зачтён.' : 'Аванс клиента зачтён в счёт.');
+            } catch (\yii\base\Exception $e) {
+                \Yii::$app->session->setFlash('error', $e->getMessage());
+            }
+        }
+
+        return $this->redirect(Url::to(['view', $this->requestPkParamName => $model->id]));
+    }
+
+    /**
+     * «Распределение по услугам»: к какой услуге относится строка счёта. Деньги
+     * счёта не меняются, пересчитываются только доли услуг.
+     */
+    public function itemDealsAction(BackendModelAction $action)
+    {
+        /** @var ShopBill $model */
+        $model = $action->model;
+        if (\Yii::$app->request->isPost) {
+            $dealIds = ArrayHelper::getColumn($model->deals, 'id');
+            $items = ArrayHelper::index($model->billItems, 'id');
+            foreach ((array)\Yii::$app->request->post('item_deals', []) as $itemId => $dealId) {
+                $dealId = (int)$dealId ?: null;
+                if (!isset($items[$itemId]) || ($dealId && !in_array($dealId, $dealIds))) {
+                    continue;
+                }
+                $items[$itemId]->updateAttributes(['cms_deal_id' => $dealId]);
+            }
+            (new \skeeks\cms\shop\payment\PaymentAllocator())->refreshDealShares($model);
+            \Yii::$app->session->setFlash('success', 'Распределение по услугам сохранено.');
+        }
+
+        return $this->redirect(Url::to(['view', $this->requestPkParamName => $model->id]));
     }
 
     public function closeBillAction(BackendModelAction $action)
