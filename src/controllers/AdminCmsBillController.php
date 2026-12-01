@@ -2622,6 +2622,9 @@ HTML;
         $prefix = "{$formName}[billItemsData][{$index}]";
         $name = Html::encode(ArrayHelper::getValue($row, 'name'));
         $productId = Html::encode(ArrayHelper::getValue($row, 'shop_product_id'));
+        // Номер строки: по нему модель сохраняет услугу строки (cms-shop, П4б), даже если
+        // строку переименовали. Новые строки (шаблон) — без номера.
+        $itemId = (int)ArrayHelper::getValue($row, 'id') ?: '';
         $price = Html::encode((float)ArrayHelper::getValue($row, 'price', 0));
         $quantity = Html::encode((float)ArrayHelper::getValue($row, 'quantity', 1));
         $discountRawValue = (string)ArrayHelper::getValue($row, 'discount_value');
@@ -2649,6 +2652,7 @@ HTML;
         return <<<HTML
 <tr>
     <td>
+        <input type="hidden" class="sx-bill-item-id" name="{$prefix}[id]" value="{$itemId}" />
         <input type="hidden" class="sx-bill-item-product-id" name="{$prefix}[shop_product_id]" value="{$productId}" />
         <input type="text" class="form-control sx-bill-item-name-input" name="{$prefix}[name]" value="{$name}" placeholder="Выберите или введите товар/услугу" autocomplete="off" />
     </td>
