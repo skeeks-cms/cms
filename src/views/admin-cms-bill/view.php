@@ -612,6 +612,7 @@ JS
                 'bill'            => $model,
                 'advanceAction'   => $controller->createAction('apply-advance'),
                 'itemDealsAction' => $controller->createAction('item-deals'),
+                'payerAction'     => $controller->createAction('set-payer'),
             ]); ?>
         <?php endif; ?>
 

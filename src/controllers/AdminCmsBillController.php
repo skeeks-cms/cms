@@ -175,6 +175,15 @@ class AdminCmsBillController extends BackendModelStandartController
                     return $model && !$model->paid_at && !$model->closed_at && class_exists('\skeeks\cms\shop\payment\PaymentAllocator');
                 },
             ],
+            'set-payer' => [
+                'class'          => BackendModelAction::class,
+                'name'           => 'Плательщик из оплаты',
+                'isVisible'      => false,
+                'callback'       => [$this, 'setPayerAction'],
+                'accessCallback' => function (BackendModelAction $action) {
+                    return $action->model && !$action->model->closed_at && class_exists('\skeeks\cms\shop\payment\PayerCheck');
+                },
+            ],
             'item-deals' => [
                 'class'          => BackendModelAction::class,
                 'name'           => 'Распределение по услугам',
@@ -195,6 +204,7 @@ class AdminCmsBillController extends BackendModelStandartController
                         'crated',
                         'paidat',
                         'documents',
+                        'payer',
                     ],
 
                     'filtersModel' => [
@@ -205,6 +215,7 @@ class AdminCmsBillController extends BackendModelStandartController
                             ['crated', 'safe'],
                             ['paid', 'safe'],
                             ['documents', 'safe'],
+                            ['payer', 'safe'],
                         ],
                         'attributeDefines' => [
                             'q',
@@ -212,6 +223,7 @@ class AdminCmsBillController extends BackendModelStandartController
                             'documents',
                             'crated',
                             'paidat',
+                            'payer',
                         ],
 
                         'fields' => [
@@ -285,6 +297,7 @@ class AdminCmsBillController extends BackendModelStandartController
                                 'items' => [
                                     'is_paid' => 'Оплачен',
                                     'not_paid' => 'Не оплачен',
+                                    'partial' => 'Оплачен частично',
                                     'closed' => 'Отменен'
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
@@ -303,10 +316,39 @@ class AdminCmsBillController extends BackendModelStandartController
                                             [ShopBill::tableName().'.paid_at' => null],
                                             [ShopBill::tableName().'.closed_at' => null],
                                         ]);
+                                    } elseif ($e->field->value == 'partial') {
+                                        $query->andWhere([
+                                            "and",
+                                            [ShopBill::tableName().'.paid_at' => null],
+                                            [ShopBill::tableName().'.closed_at' => null],
+                                            ['>', ShopBill::tableName().'.paid_amount', 0],
+                                        ]);
                                     } elseif ($e->field->value == 'closed') {
                                         $query->andWhere([
                                             "is not", ShopBill::tableName().'.closed_at', null,
                                         ]);
+                                    }
+                                },
+                            ],
+
+                            // Плательщик счёта ≠ плательщику входящей оплаты (cms-shop PayerCheck).
+                            'payer' => [
+                                'class'    => SelectField::class,
+                                'multiple' => false,
+                                'label'    => 'Плательщик',
+                                'items'    => [
+                                    'mismatch'      => 'Не совпадает с оплатой',
+                                    'mismatch_docs' => 'Не совпадает, есть документы',
+                                ],
+                                'on apply' => function (QueryFiltersEvent $e) {
+                                    /** @var ActiveQuery $query */
+                                    $query = $e->dataProvider->query;
+                                    if (!$e->field->value || !class_exists('\skeeks\cms\shop\payment\PayerCheck')) {
+                                        return;
+                                    }
+                                    $query->andWhere(\skeeks\cms\shop\payment\PayerCheck::mismatchCondition(ShopBill::tableName()));
+                                    if ($e->field->value == 'mismatch_docs') {
+                                        $query->andWhere(\skeeks\cms\shop\payment\PayerCheck::documentsCondition(ShopBill::tableName()));
                                     }
                                 },
                             ],
@@ -1094,6 +1136,31 @@ HTML
             try {
                 $result = (new \skeeks\cms\shop\payment\PaymentAllocator())->applyAdvance($model, 'bill-advance:'.$model->id.':'.$key);
                 \Yii::$app->session->setFlash('success', !empty($result['repeated']) ? 'Аванс уже зачтён.' : 'Аванс клиента зачтён в счёт.');
+            } catch (\yii\base\Exception $e) {
+                \Yii::$app->session->setFlash('error', $e->getMessage());
+            }
+        }
+
+        return $this->redirect(Url::to(['view', $this->requestPkParamName => $model->id]));
+    }
+
+    /**
+     * «Сделать плательщиком счёта» плательщика привязанной оплаты (без документов).
+     */
+    public function setPayerAction(BackendModelAction $action)
+    {
+        /** @var ShopBill $model */
+        $model = $action->model;
+        if (\Yii::$app->request->isPost) {
+            $paymentId = (int)\Yii::$app->request->post('payment_id');
+            $key = preg_replace('/[^a-zA-Z0-9_.-]/', '', (string)\Yii::$app->request->post('op_key'));
+            $payment = \skeeks\cms\shop\models\ShopPayment::findOne($paymentId);
+            try {
+                if (!$payment) {
+                    throw new \yii\base\Exception('Платёж не найден.');
+                }
+                $result = \skeeks\cms\shop\payment\PayerCheck::applyPaymentPayer($model, $payment, 'bill-payer:'.$model->id.':'.$paymentId.':'.$key);
+                \Yii::$app->session->setFlash('success', !empty($result['repeated']) ? 'Плательщик счёта уже изменён.' : 'Плательщик счёта изменён.');
             } catch (\yii\base\Exception $e) {
                 \Yii::$app->session->setFlash('error', $e->getMessage());
             }
@@ -3101,6 +3168,22 @@ HTML
                     $model->sender_contractor_id = $id;
                 }
             }
+
+            // Плательщик = тот, кто платит (cms-shop PayerCheck, решение 01.12.2026): у клиента с
+            // несколькими юрлицами по умолчанию — от последней распознанной оплаты.
+            if (class_exists('\skeeks\cms\shop\payment\PayerCheck') && count($senderData) > 1) {
+                $payerCheck = '\skeeks\cms\shop\payment\PayerCheck';
+                $recentPayers = $payerCheck::recentPayers($model->cms_company_id, $model->cms_company_id ? null : $model->cms_user_id);
+                if ($model->isNewRecord && !$model->sender_contractor_id) {
+                    if ($default = $payerCheck::defaultPayer($model->cms_company_id, $model->cms_company_id ? null : $model->cms_user_id, array_keys($senderData))) {
+                        $model->sender_contractor_id = $default->id;
+                    }
+                }
+                $senderHint = $recentPayers ? 'Последние оплаты были от '.$payerCheck::contractorName($recentPayers[0]['contractor']).'.' : null;
+                if ($warning = $payerCheck::billPayerWarning($model)) {
+                    $senderHint = '⚠ '.$warning;
+                }
+            }
         }
 
         $bankData = [];
@@ -3131,6 +3214,9 @@ HTML
                         'sender_contractor_id' => [
                             'class'        => SelectField::class,
                             'items'  => $senderData,
+                            'hint'   => $senderHint ?? null,
+                            // Подсказка о плательщике пересчитывается при смене.
+                            'elementOptions' => ['data' => ['form-reload' => 'true']],
                         ],
 
                         'receiver_contractor_id' => [

@@ -879,6 +879,8 @@ JS
                     'buyer_contractor_id' => [
                         'class' => WidgetField::class,
                         'widgetClass' => AjaxSelectModel::class,
+                        // Покупатель документа = тот, кто оплатил счёт (cms-shop PayerCheck).
+                        'hint' => $this->buyerPayerWarning($model),
                         'widgetConfig' => [
                             'options' => [
                                 'data' => ['form-reload' => 'true'],
@@ -1067,6 +1069,36 @@ JS
         return [
             'items' => $items,
         ];
+    }
+
+    /**
+     * Предупреждение у покупателя документа: счёт оплатило другое юрлицо
+     * (cms-shop PayerCheck, решение владельца 01.12.2026). Не запрет.
+     *
+     * @param ShopDocument $model
+     * @return string|null
+     */
+    protected function buyerPayerWarning(ShopDocument $model)
+    {
+        if (!class_exists('\skeeks\cms\shop\payment\PayerCheck') || !$model->buyer_contractor_id) {
+            return null;
+        }
+        $payerCheck = '\skeeks\cms\shop\payment\PayerCheck';
+        $payers = [];
+        foreach ((array)$model->bills as $bill) {
+            foreach ($bill->payments as $payment) {
+                if ($payer = $payerCheck::paymentPayer($payment)) {
+                    $payers[(int)$payer->id] = ['payer' => $payer, 'bill' => $bill];
+                }
+            }
+        }
+        if (!$payers || isset($payers[(int)$model->buyer_contractor_id])) {
+            return null;
+        }
+        $first = reset($payers);
+
+        return '⚠ Счёт №'.$first['bill']->id.' оплачен от '.$payerCheck::contractorName($first['payer'])
+            .', а покупатель в документе другой. Документ уйдёт на другое юрлицо — сначала исправьте плательщика счёта («Сделать плательщиком счёта» в карточке счёта).';
     }
 
     public function renderDocumentSpecificDataField(ShopDocument $model)
