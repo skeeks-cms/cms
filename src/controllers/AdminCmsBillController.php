@@ -316,7 +316,7 @@ class AdminCmsBillController extends BackendModelStandartController
                                             [ShopBill::tableName().'.paid_at' => null],
                                             [ShopBill::tableName().'.closed_at' => null],
                                         ]);
-                                    } elseif ($e->field->value == 'partial') {
+                                    } elseif ($e->field->value == 'partial' && (new ShopBill())->hasAttribute('paid_amount')) {
                                         $query->andWhere([
                                             "and",
                                             [ShopBill::tableName().'.paid_at' => null],
@@ -1154,7 +1154,9 @@ HTML
         if (\Yii::$app->request->isPost) {
             $paymentId = (int)\Yii::$app->request->post('payment_id');
             $key = preg_replace('/[^a-zA-Z0-9_.-]/', '', (string)\Yii::$app->request->post('op_key'));
-            $payment = \skeeks\cms\shop\models\ShopPayment::findOne($paymentId);
+            // Только платёж, видимый сотруднику.
+            $payment = \skeeks\cms\shop\models\ShopPayment::find()->forManager()
+                ->andWhere([\skeeks\cms\shop\models\ShopPayment::tableName().'.id' => $paymentId])->one();
             try {
                 if (!$payment) {
                     throw new \yii\base\Exception('Платёж не найден.');
@@ -1180,14 +1182,19 @@ HTML
         if (\Yii::$app->request->isPost) {
             $dealIds = ArrayHelper::getColumn($model->deals, 'id');
             $items = ArrayHelper::index($model->billItems, 'id');
-            foreach ((array)\Yii::$app->request->post('item_deals', []) as $itemId => $dealId) {
-                $dealId = (int)$dealId ?: null;
-                if (!isset($items[$itemId]) || ($dealId && !in_array($dealId, $dealIds))) {
-                    continue;
+            $posted = (array)\Yii::$app->request->post('item_deals', []);
+            // Услуги строк и доли услуг — одной транзакцией: при ошибке не остаются новые
+            // назначения со старыми долями.
+            ShopBill::getDb()->transaction(function () use ($model, $dealIds, $items, $posted) {
+                foreach ($posted as $itemId => $dealId) {
+                    $dealId = (int)$dealId ?: null;
+                    if (!isset($items[$itemId]) || ($dealId && !in_array($dealId, $dealIds))) {
+                        continue;
+                    }
+                    $items[$itemId]->updateAttributes(['cms_deal_id' => $dealId]);
                 }
-                $items[$itemId]->updateAttributes(['cms_deal_id' => $dealId]);
-            }
-            (new \skeeks\cms\shop\payment\PaymentAllocator())->refreshDealShares($model);
+                (new \skeeks\cms\shop\payment\PaymentAllocator())->refreshDealShares($model);
+            });
             \Yii::$app->session->setFlash('success', 'Распределение по услугам сохранено.');
         }
 
