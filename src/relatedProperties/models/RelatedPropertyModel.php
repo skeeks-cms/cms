@@ -268,7 +268,7 @@ abstract class RelatedPropertyModel extends ActiveRecord
                 //$component = \Yii::$app->cms->createRelatedHandler($this->component);
                 //print_r($this->component_settings);die;
                 $component->property = $this;
-                $component->load($this->component_settings, "");
+                $component->load($this->getComponentSettingsArray(), "");
 
                 $this->_handler = $component;
                 return $this->_handler;
@@ -284,6 +284,27 @@ abstract class RelatedPropertyModel extends ActiveRecord
         }
 
         return null;
+    }
+
+    /**
+     * Настройки обработчика массивом, в каком бы виде они ни лежали в модели.
+     *
+     * Поведение Serialize подключается раньше собственного before-save обработчика модели
+     * и к моменту _processBeforeSave уже превращает component_settings в строку.
+     * Если обработчик впервые собирается именно там, строку нужно разобрать, иначе он
+     * получит настройки по умолчанию и сбросит is_multiple и property_type.
+     *
+     * @return array
+     */
+    protected function getComponentSettingsArray()
+    {
+        $settings = $this->component_settings;
+
+        if (is_string($settings)) {
+            $settings = $settings === '' ? [] : @unserialize($settings, ['allowed_classes' => false]);
+        }
+
+        return is_array($settings) ? $settings : [];
     }
 
     /**

@@ -245,6 +245,9 @@ count limits of a field». Test: tests/upload-limits-stand.php
 ## List value ownership
 PropertyTypeList adds an ownership validator through the property's getEnums relation. It validates single and multiple selections before RelatedPropertiesModel saves/replaces rows; empty optional selections remain allowed. This is validation, not a database constraint: save(false) and SQL can bypass it. tests/property-list-ownership.php covers cross-property, missing, empty and duplicate selections.
 
+## Property handler settings on save
+Serialize turns component_settings into a string before RelatedPropertyModel::_processBeforeSave; getHandler() therefore loads settings through getComponentSettingsArray() (unserializes a string, empty/broken → []), so is_multiple and property_type survive a save that never read the handler. A handler cached earlier is still reused as is. tests/related-property-handler-settings-stand.php (RELATED_PROPERTY_STAND_TEST=local, rolled back) covers create, rename, switch and the cached path. Contract: skill references/content-properties.md.
+
 ## Main domain query cache
 
 CmsSite::getCmsSiteMainDomain keeps its ActiveQuery relation contract. For a
