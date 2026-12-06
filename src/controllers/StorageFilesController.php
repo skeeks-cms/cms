@@ -124,6 +124,12 @@ class StorageFilesController extends Controller
 
         $request = Yii::$app->getRequest();
 
+        $link = (string)\Yii::$app->request->post('link');
+        if ($link && !preg_match('~^https?://~i', $link)) {
+            $response["msg"] = "Only http(s) links are allowed";
+            return $response;
+        }
+
         if (\Yii::$app->request->post('link')) {
             $storageFile = Yii::$app->storage->upload(\Yii::$app->request->post('link'), array_merge(
                 [
