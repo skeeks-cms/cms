@@ -928,7 +928,10 @@ try {
             // Д1-4: the contracts of the client, and his own service under the administrator's contract (the contract is not named).
             $lists['cms_contract_list'] = ['cms_company_id' => $A->id, 'with_children' => 1];
             if ($leadLinks && CmsDeal::hasContractColumn()) {
-                $lists['cms_deal_get'] = ['id' => $linked['own']['service']->id];
+                // Only the contract markers: the name of his own service legitimately repeats the marker of the foreign one.
+                [$status, $out] = $tool('cms_deal_get', ['id' => $linked['own']['service']->id]);
+                $hits = $status === 'ok' ? $found($json($out), ['договор А', 'договор Б']) : [];
+                $report('MCP cms_deal_get (своя услуга под чужим договором)', 'executeTool id='.$linked['own']['service']->id, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
             }
         }
         foreach ($lists as $name => $args) {
