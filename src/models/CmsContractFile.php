@@ -71,6 +71,42 @@ class CmsContractFile extends ActiveRecord
     }
 
     /**
+     * The storage file belongs to contracts and the employee sees none of
+     * them: the generic download of the storage refuses it. A file that is
+     * not a contract's is not this rule's business (false).
+     *
+     * @param User|null $user null — the current user
+     */
+    public static function storageFileDenied(int $storageFileId, $user = null): bool
+    {
+        if ($storageFileId <= 0 || !CmsContract::ready()) {
+            return false;
+        }
+        $contractIds = static::find()->select('cms_contract_id')->andWhere(['storage_file_id' => $storageFileId])->column();
+        if (!$contractIds) {
+            return false;
+        }
+
+        return !CmsContract::find()->forManager($user)->andWhere([CmsContract::tableName().'.id' => $contractIds])->exists();
+    }
+
+    /**
+     * A file of a contract is removed only in the form of the contract (its
+     * rule keeps the last confirmation of the signatures): the storage
+     * section, a bulk action or other code do not remove it. The model
+     * removes the link first, so its own removals pass.
+     *
+     * @param \yii\base\ModelEvent $event StorageFile::EVENT_BEFORE_STORAGE_DELETE
+     */
+    public static function onStorageFileDelete($event): void
+    {
+        $file = $event->sender;
+        if ($file && $file->id && CmsContract::ready() && static::find()->andWhere(['storage_file_id' => (int)$file->id])->exists()) {
+            throw new \yii\base\UserException('Файл прикреплён к договору: удалить его можно только в форме договора.');
+        }
+    }
+
+    /**
      * @return \yii\db\ActiveQuery
      */
     public function getContract()

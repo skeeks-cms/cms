@@ -77,6 +77,7 @@ class ContractActionForm extends Model
                 'when' => $is(ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY, ContractService::ACTION_REFUSE, ContractService::ACTION_TERMINATE),
                 'whenClient' => $never],
             [['date', 'ends_at', 'storage_file_id'], 'integer'],
+            [['storage_file_id'], 'validateStorageFile', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['method'], 'required', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['method'], 'in', 'range' => array_keys(CmsContractSend::methods())],
             [['edo_operator', 'edo_external_id', 'recipient'], 'string', 'max' => 255],
@@ -96,6 +97,14 @@ class ContractActionForm extends Model
         $reason = $this->contract ? ContractService::instance()->denyReason((string)$this->action, $this->contract) : 'Договор не найден.';
         if ($reason !== null) {
             $this->addError('date', $reason);
+        }
+    }
+
+    /** «Какой файл отправлен» — only a file of this contract. */
+    public function validateStorageFile($attribute)
+    {
+        if ($this->contract && !$this->contract->ownsStorageFile((int)$this->{$attribute})) {
+            $this->addError($attribute, CmsContract::FOREIGN_FILE_ERROR);
         }
     }
 

@@ -155,7 +155,9 @@ class m261210_100000__create_tables__cms_contract extends Migration
         $this->createIndexIfMissing('cms_contract_file__contract_role', $file, ['cms_contract_id', 'role']);
         $authorKeys('cms_contract_file', $file);
         $this->addForeignKeyIfMissing('cms_contract_file__cms_contract_id', $file, 'cms_contract_id', $contract, 'id', 'CASCADE', 'CASCADE');
-        $this->addForeignKeyIfMissing('cms_contract_file__storage_file_id', $file, 'storage_file_id', '{{%cms_storage_file}}', 'id', 'CASCADE', 'CASCADE');
+        // RESTRICT: the link row is the confirmation of the signatures, a file removed through the storage must not take it away
+        // (the model removes the link first). A database where the key was created as CASCADE is corrected by m261210_140000.
+        $this->addForeignKeyIfMissing('cms_contract_file__storage_file_id', $file, 'storage_file_id', '{{%cms_storage_file}}', 'id', 'RESTRICT', 'CASCADE');
 
         // The history of sendings.
         $send = '{{%cms_contract_send}}';

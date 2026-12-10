@@ -600,14 +600,29 @@ class CmsDeal extends ActiveRecord
      * the employee may choose (availableContracts()) — only when the link
      * changes, so a colleague can still edit a service linked by someone else.
      */
+    /** One answer for a contract an employee may not choose, whatever the reason. */
+    const CONTRACT_UNAVAILABLE_ERROR = 'Этот договор недоступен: выберите договор из списка.';
+
     public function validateContract($attribute)
     {
         if (!$this->cms_contract_id) {
             return;
         }
+        // Availability first: an employee gets one answer for a contract that does not exist, is hidden,
+        // belongs to another client or is a child document — the texts below would tell which ids exist.
+        // An administrator sees every contract, so he gets the exact reason.
+        $worker = \skeeks\cms\crm\CrmAccess::actingWorker();
+        $changed = $this->isNewRecord || (int)$this->getOldAttribute('cms_contract_id') !== (int)$this->cms_contract_id;
+        $limited = $worker && !\skeeks\cms\crm\CrmAccess::instance()->isAdmin($worker);
+        if ($changed && $limited
+            && !$this->availableContracts()->andWhere([CmsContract::tableName().'.id' => (int)$this->cms_contract_id])->exists()) {
+            $this->addError($attribute, self::CONTRACT_UNAVAILABLE_ERROR);
+
+            return;
+        }
         $contract = CmsContract::findOne((int)$this->cms_contract_id);
         if (!$contract) {
-            $this->addError($attribute, 'Договор не найден.');
+            $this->addError($attribute, $limited ? self::CONTRACT_UNAVAILABLE_ERROR : 'Договор не найден.');
 
             return;
         }
@@ -623,11 +638,10 @@ class CmsDeal extends ActiveRecord
                 return;
             }
         }
-        $changed = $this->isNewRecord || (int)$this->getOldAttribute('cms_contract_id') !== (int)$this->cms_contract_id;
-        if ($changed && \skeeks\cms\crm\CrmAccess::actingWorker()
+        if ($changed && $worker
             && !$this->availableContracts()->andWhere([CmsContract::tableName().'.id' => (int)$contract->id])->exists()) {
             // A hidden contract is not named.
-            $this->addError($attribute, 'Этот договор недоступен: выберите договор из списка.');
+            $this->addError($attribute, self::CONTRACT_UNAVAILABLE_ERROR);
         }
     }
 

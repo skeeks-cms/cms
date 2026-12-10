@@ -435,6 +435,10 @@ JS
          * @var StorageFile $file
          */
         $file = $this->model;
+        // A file of a contract follows the access to the contract: it has its own download in the contract card.
+        if (\skeeks\cms\models\CmsContractFile::storageFileDenied((int)$file->id)) {
+            throw new \yii\web\NotFoundHttpException('Файл не найден или у вас нет к нему доступа.');
+        }
         $file->src;
 
 

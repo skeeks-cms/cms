@@ -120,9 +120,11 @@ class ContractService
             if ($files) {
                 $send->storage_file_id = (int)$files[0]->storage_file_id;
             } elseif (!empty($data['storage_file_id'])) {
-                // Only a file of this contract.
-                $owned = CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$contract->id, 'storage_file_id' => (int)$data['storage_file_id']])->exists();
-                $send->storage_file_id = $owned ? (int)$data['storage_file_id'] : null;
+                // Only a file of this contract: another one is a refusal, not a sending silently written without its file.
+                if (!$contract->ownsStorageFile((int)$data['storage_file_id'])) {
+                    throw new ContractException(CmsContract::FOREIGN_FILE_ERROR);
+                }
+                $send->storage_file_id = (int)$data['storage_file_id'];
             }
             if (!$send->save()) {
                 throw new ContractException(implode(' ', $send->getFirstErrors()) ?: 'Отправка не сохранена.');
@@ -166,6 +168,8 @@ class ContractService
             throw new ContractException('Укажите дату подписания.');
         }
         $this->transaction(function () use ($contract, $action, $at, $files) {
+            // Two first signatures at once: the second one waits here and sees the first.
+            $this->lockedGuard($action, $contract);
             $our = $action === self::ACTION_SIGN_OUR;
             if ($our) {
                 $contract->signed_our_at = $at;
@@ -216,6 +220,7 @@ class ContractService
             throw new ContractException($at <= 0 ? 'Укажите дату отказа.' : 'Договор бессрочный: укажите дату, до которой он действует.');
         }
         $this->transaction(function () use ($contract, $at, $side, $endsAt) {
+            $this->lockedGuard(self::ACTION_REFUSE, $contract);
             $contract->status = CmsContract::STATUS_REFUSAL;
             $contract->refusal_at = $at;
             $contract->refusal_side = $side;
@@ -236,6 +241,7 @@ class ContractService
         }
         $reason = trim($reason);
         $this->transaction(function () use ($contract, $at, $reason) {
+            $this->lockedGuard(self::ACTION_TERMINATE, $contract);
             $contract->status = CmsContract::STATUS_TERMINATED;
             $contract->terminated_at = $at;
             $contract->termination_reason = $reason !== '' ? $reason : null;
@@ -256,6 +262,7 @@ class ContractService
     {
         $this->guard(self::ACTION_REOPEN, $contract);
         $this->transaction(function () use ($contract) {
+            $this->lockedGuard(self::ACTION_REOPEN, $contract);
             $was = CmsContract::statuses()[$contract->status] ?? $contract->status;
             $contract->status = CmsContract::STATUS_DRAFT;
             foreach (['signed_our_at', 'signed_party_at', 'refusal_at', 'refusal_side', 'ends_at_planned', 'terminated_at', 'termination_reason'] as $attribute) {
@@ -271,13 +278,17 @@ class ContractService
      * An additional agreement changes the term of its contract: the given
      * dates are written to the parent (null — that date stays), the parent's
      * feed gets «срок изменён доп. соглашением №». Other terms are never
-     * merged automatically.
+     * merged automatically. The acting employee must see the parent itself:
+     * being the responsible of the agreement is not enough.
      */
     public function changeParentTerm(CmsContract $addendum, ?int $startAt, ?int $endAt): void
     {
         $parent = $addendum->parent_id ? $addendum->parent : null;
         if (!$parent || $addendum->child_kind !== CmsContract::CHILD_ADDENDUM) {
             throw new ContractException('Срок основного договора меняет только дополнительное соглашение.');
+        }
+        if (!$addendum->visibleParent()) {
+            throw new ContractException(CmsContract::PARENT_HIDDEN_ERROR);
         }
         if ($parent->status === CmsContract::STATUS_TERMINATED) {
             throw new ContractException('Основной договор расторгнут.');
@@ -398,6 +409,23 @@ class ContractService
         return $closed;
     }
 
+    /**
+     * Inside the transaction of an action: the row is locked, the object gets
+     * its current state and the rule is asked again — a request that read the
+     * contract before another one changed it acts on what is stored.
+     */
+    private function lockedGuard(string $action, CmsContract $contract): void
+    {
+        $db = CmsContract::getDb();
+        if ($db->driverName === 'mysql') {
+            $db->createCommand('SELECT id FROM '.$db->quoteTableName(CmsContract::tableName()).' WHERE id = :id FOR UPDATE', [':id' => (int)$contract->id])->queryScalar();
+        }
+        if (!$contract->refresh()) {
+            throw new ContractException('Договор не найден.');
+        }
+        $this->guard($action, $contract);
+    }
+
     private function guard(string $action, CmsContract $contract): void
     {
         if ($reason = $this->denyReason($action, $contract)) {
@@ -422,6 +450,8 @@ class ContractService
                 throw new \RuntimeException('Договор не сохранён.');
             }
         } finally {
+            // The permission is for this save only, also when it did not happen.
+            $contract->endTransition();
             if ($log) {
                 $log->no_log_fields = $before;
             }

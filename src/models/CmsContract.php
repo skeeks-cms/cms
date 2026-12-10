@@ -154,6 +154,12 @@ class CmsContract extends ActiveRecord
     /** The text of the refusal to take the last confirming file away from a signed contract. */
     const SIGN_PROOF_KEEP_ERROR = 'Договор подписан обеими сторонами: последний подтверждающий файл («Подписан обеими сторонами» или «Скан») нельзя удалить или перевести в другую роль. Сначала прикрепите другой подписанный экземпляр или скан.';
 
+    /** A sending names a file of another contract. */
+    const FOREIGN_FILE_ERROR = 'Выберите файл этого договора.';
+
+    /** An additional agreement of an employee who does not see its contract cannot change the term of that contract. */
+    const PARENT_HIDDEN_ERROR = 'Основной договор вам недоступен: изменить его срок нельзя.';
+
     /** The text of the refusal of «signed by both» without a confirmation. */
     const SIGN_PROOF_ERROR = 'Подпись обеих сторон отмечается с подтверждением: прикрепите файл «Подписан обеими сторонами» или «Скан» либо отметьте отправку через ЭДО с номером документа.';
 
@@ -177,7 +183,14 @@ class CmsContract extends ActiveRecord
     public static function ready(): bool
     {
         if (self::$_ready === null) {
-            self::$_ready = \Yii::$app->db->getTableSchema(static::tableName(), true) !== null;
+            // Every table of the migration: one interrupted before the files and the sendings is not ready.
+            self::$_ready = true;
+            foreach ([static::tableName(), CmsContractType::tableName(), CmsContractFile::tableName(), CmsContractSend::tableName()] as $table) {
+                if (\Yii::$app->db->getTableSchema($table, true) === null) {
+                    self::$_ready = false;
+                    break;
+                }
+            }
         }
 
         return self::$_ready;
@@ -204,15 +217,15 @@ class CmsContract extends ActiveRecord
                     static::contractorSnapshotAttributes(self::SNAPSHOT_OUR),
                     static::contractorSnapshotAttributes(self::SNAPSHOT_PARTY),
                     ['snapshot_at', 'status', 'sent_at', 'send_method', 'signed_our_at', 'signed_party_at', 'refusal_at', 'refusal_side',
-                        'ends_at_planned', 'terminated_at', 'termination_reason']
+                        'ends_at_planned', 'terminated_at', 'termination_reason'],
+                    // The feed is read by employees who may not see the related contract: it is never named there.
+                    ['parent_id', 'replaces_contract_id']
                 ),
                 'relation_map' => [
                     'cms_company_id' => 'company',
                     'cms_user_id' => 'user',
                     'worker_id' => 'worker',
                     'cms_contract_type_id' => 'contractType',
-                    'parent_id' => 'parent',
-                    'replaces_contract_id' => 'replacesContract',
                     'our_contractor_id' => 'ourContractor',
                     'contractor_id' => 'contractor',
                 ],
@@ -428,12 +441,91 @@ class CmsContract extends ActiveRecord
 
     // ------------------------------------------------------------- validation
 
-    /** ContractService: the next save may change the status. */
+    /**
+     * ContractService: the next save may change the status and the marks. The
+     * permission is for one save — afterSave() takes it back, and the service
+     * also does when the save did not happen (endTransition()).
+     */
     public function allowTransition(): self
     {
         $this->_transition = true;
 
         return $this;
+    }
+
+    public function endTransition(): void
+    {
+        $this->_transition = false;
+    }
+
+    /**
+     * What only ContractService writes: the marks of sending, signatures,
+     * refusal and termination and the snapshot of the requisites.
+     *
+     * @return string[]
+     */
+    public static function serviceAttributes(): array
+    {
+        return array_merge(
+            ['signed_our_at', 'signed_party_at', 'sent_at', 'send_method', 'refusal_at', 'refusal_side', 'ends_at_planned',
+                'terminated_at', 'termination_reason', 'snapshot_at'],
+            static::contractorSnapshotAttributes(self::SNAPSHOT_OUR),
+            static::contractorSnapshotAttributes(self::SNAPSHOT_PARTY)
+        );
+    }
+
+    /**
+     * A request never fills the marks, the author or the site: load() and
+     * setAttributes() skip them whatever the rules say.
+     */
+    public function safeAttributes()
+    {
+        return array_values(array_diff(parent::safeAttributes(),
+            static::serviceAttributes(), ['cms_site_id', 'created_by', 'updated_by', 'created_at', 'updated_at']));
+    }
+
+    /** The marks a save outside ContractService tries to change. */
+    protected function changedServiceAttributes(): array
+    {
+        $changed = [];
+        foreach (static::serviceAttributes() as $attribute) {
+            $value = $this->{$attribute};
+            if ($this->isNewRecord ? ($value !== null && $value !== '') : $this->isAttributeChanged($attribute, false)) {
+                $changed[] = $attribute;
+            }
+        }
+
+        return $changed;
+    }
+
+    public function validateServiceAttributes($attribute)
+    {
+        if (!$this->_transition && $this->changedServiceAttributes()) {
+            $this->addError($attribute, 'Отметки договора (отправка, подписи, отказ, расторжение) ставятся действиями в карточке договора.');
+        }
+    }
+
+    public function beforeSave($insert)
+    {
+        if (!parent::beforeSave($insert)) {
+            return false;
+        }
+        // A save without validation passes the rules: the marks are guarded here too.
+        if (!$this->_transition && ($changed = $this->changedServiceAttributes())) {
+            throw new \yii\base\InvalidCallException('CmsContract: '.implode(', ', $changed).' are written only by contract\\ContractService.');
+        }
+        // A contract entered as active at once is a signed one: its requisites are fixed as at a signature.
+        if ($insert && $this->status === self::STATUS_ACTIVE && !$this->snapshot_at) {
+            $this->ensureSnapshot();
+        }
+
+        return true;
+    }
+
+    public function afterSave($insert, $changedAttributes)
+    {
+        $this->_transition = false;
+        parent::afterSave($insert, $changedAttributes);
     }
 
     public function beforeValidate()
@@ -442,8 +534,14 @@ class CmsContract extends ActiveRecord
             $this->cms_site_id = (int)\Yii::$app->skeeks->site->id;
         }
         foreach (['cms_company_id', 'cms_user_id', 'worker_id', 'parent_id', 'replaces_contract_id', 'our_contractor_id', 'contractor_id',
-                     'start_at', 'end_at', 'prolong_months', 'notice_days', 'remind_days', 'contract_date', 'child_kind'] as $attribute) {
+                     'start_at', 'end_at', 'prolong_months', 'contract_date', 'child_kind'] as $attribute) {
             if ($this->{$attribute} === '' || $this->{$attribute} === '0' || $this->{$attribute} === 0) {
+                $this->{$attribute} = null;
+            }
+        }
+        // Zero days is a value («отказ — до последнего дня срока», «напомнить в последний день»); only an empty field is «not set».
+        foreach (['notice_days', 'remind_days'] as $attribute) {
+            if ($this->{$attribute} === '') {
                 $this->{$attribute} = null;
             }
         }
@@ -468,9 +566,10 @@ class CmsContract extends ActiveRecord
     public function rules()
     {
         return ArrayHelper::merge(parent::rules(), [
-            [['number', 'subject', 'comment', 'termination_reason'], 'trim'],
-            [['number', 'subject', 'comment', 'termination_reason'], 'default', 'value' => null],
+            [['number', 'subject', 'comment'], 'trim'],
+            [['number', 'subject', 'comment'], 'default', 'value' => null],
             [['cms_site_id', 'cms_contract_type_id'], 'required'],
+            [['status'], 'validateServiceAttributes', 'skipOnEmpty' => false],
             [['cms_site_id', 'cms_company_id', 'cms_user_id', 'worker_id', 'cms_contract_type_id', 'parent_id', 'replaces_contract_id',
                 'our_contractor_id', 'contractor_id', 'start_at', 'end_at'], 'integer'],
             [['is_auto_prolong'], 'boolean'],
@@ -487,6 +586,7 @@ class CmsContract extends ActiveRecord
             [['status'], 'validateStatus', 'skipOnEmpty' => false],
             [['parent_id'], 'validateParent', 'skipOnEmpty' => false],
             [['cms_contract_type_id'], 'exist', 'skipOnError' => true, 'targetClass' => CmsContractType::class, 'targetAttribute' => ['cms_contract_type_id' => 'id']],
+            [['cms_contract_type_id'], 'validateType'],
 
             // The side: exactly one, available to the acting employee (as a bill without a deal).
             [['cms_company_id'], 'validateSide', 'skipOnEmpty' => false],
@@ -502,10 +602,23 @@ class CmsContract extends ActiveRecord
             [['newFilesRole'], 'in', 'range' => array_keys(CmsContractFile::roles())],
             [['fileRoles'], 'filter', 'filter' => static fn($value) => is_array($value) ? $value : null],
             // After the files of the form are known: a file and the mark may come in one request.
-            [['signed_party_at'], 'validateSignProof', 'skipOnEmpty' => false],
+            // «!»: validated, never filled from a request (the mark itself is written by ContractService).
+            [['!signed_party_at'], 'validateSignProof', 'skipOnEmpty' => false],
             [['parentStartAt', 'parentEndAt'], 'integer'],
             [['parentEndAt'], 'validateParentTerm', 'skipOnEmpty' => false],
         ]);
+    }
+
+    /** The kind belongs to the site of the contract (a child takes the kind of its parent). */
+    public function validateType($attribute)
+    {
+        if ($this->parent_id || (!$this->isNewRecord && !$this->isAttributeChanged($attribute, false))) {
+            return;
+        }
+        $siteId = CmsContractType::find()->andWhere(['id' => (int)$this->{$attribute}])->select('cms_site_id')->scalar();
+        if ($siteId && $this->cms_site_id && (int)$siteId !== (int)$this->cms_site_id) {
+            $this->addError($attribute, 'Выберите вид договора этого сайта.');
+        }
     }
 
     public function validateStatus($attribute)
@@ -660,6 +773,11 @@ class CmsContract extends ActiveRecord
                 $this->addError($sideChanged ? $attribute : 'contractor_id', 'У договора есть приложения или соглашения: стороны не меняются.');
                 return;
             }
+            // A service is provided to the client of its contract (CmsDeal::validateContract()).
+            if ($sideChanged && CmsDeal::hasContractColumn() && $this->getDeals()->exists()) {
+                $this->addError($attribute, 'По договору оказываются услуги: сторона не меняется. Сначала уберите договор из услуг.');
+                return;
+            }
         }
         // The client must be available to the acting employee; a hidden one is never named.
         if (!$this->parent_id) {
@@ -669,7 +787,9 @@ class CmsContract extends ActiveRecord
 
     public function validateContractor($attribute)
     {
-        if ($this->parent_id || !$this->{$attribute} || (!$this->isNewRecord && !$this->isAttributeChanged($attribute, false))) {
+        // Unchanged requisites are checked again when the side changes: they belong to the previous one.
+        $sideChanged = $attribute === 'contractor_id' && ($this->isAttributeChanged('cms_company_id', false) || $this->isAttributeChanged('cms_user_id', false));
+        if ($this->parent_id || !$this->{$attribute} || (!$this->isNewRecord && !$sideChanged && !$this->isAttributeChanged($attribute, false))) {
             return;
         }
         $contractor = CmsContractor::findOne((int)$this->{$attribute});
@@ -702,6 +822,26 @@ class CmsContract extends ActiveRecord
                 : !$other->cms_company_id && (int)$other->cms_user_id === (int)$this->cms_user_id);
         if (!$same) {
             $this->addError($attribute, 'Заменить можно другой договор этой же стороны.');
+            return;
+        }
+        // One chain: a contract is replaced by one contract, and never by one it replaced itself.
+        $taken = self::find()->andWhere(['replaces_contract_id' => (int)$other->id]);
+        if (!$this->isNewRecord) {
+            $taken->andWhere(['!=', 'id', (int)$this->id]);
+        }
+        if ($taken->exists()) {
+            $this->addError($attribute, 'Этот договор уже заменён другим договором.');
+            return;
+        }
+        if (!$this->isNewRecord) {
+            $seen = [];
+            for ($cursor = $other; $cursor && $cursor->replaces_contract_id && !isset($seen[(int)$cursor->id]); $cursor = self::findOne((int)$cursor->replaces_contract_id)) {
+                $seen[(int)$cursor->id] = true;
+                if ((int)$cursor->replaces_contract_id === (int)$this->id) {
+                    $this->addError($attribute, 'Этот договор сам заменяет текущий: замена по кругу невозможна.');
+                    return;
+                }
+            }
         }
     }
 
@@ -722,6 +862,11 @@ class CmsContract extends ActiveRecord
         $parent = $this->parent_id ? self::findOne((int)$this->parent_id) : null;
         if (!$parent || $this->child_kind !== self::CHILD_ADDENDUM) {
             $this->addError($attribute, 'Срок основного договора меняет только дополнительное соглашение.');
+            return;
+        }
+        // The term of a contract is changed only by an employee who sees that contract.
+        if (!$this->visibleParent()) {
+            $this->addError($attribute, self::PARENT_HIDDEN_ERROR);
             return;
         }
         if ($parent->status === self::STATUS_TERMINATED) {
@@ -863,6 +1008,45 @@ class CmsContract extends ActiveRecord
     }
 
     /**
+     * The related contracts an employee sees (CmsContractQuery::forManager()):
+     * a card, a form and the API name only these; of the rest they tell only
+     * that it exists — no number, no id.
+     *
+     * @param User|null $user null — the current user
+     */
+    public function visibleParent($user = null): ?self
+    {
+        return $this->parent_id ? $this->visibleTo($this->getParent(), $user)->one() : null;
+    }
+
+    /** @return CmsContractQuery */
+    public function visibleChildren($user = null)
+    {
+        return $this->visibleTo($this->getChildren(), $user);
+    }
+
+    public function visibleReplaces($user = null): ?self
+    {
+        return $this->replaces_contract_id ? $this->visibleTo($this->getReplacesContract(), $user)->one() : null;
+    }
+
+    /** @return CmsContractQuery */
+    public function visibleReplacedBy($user = null)
+    {
+        return $this->visibleTo($this->getReplacedBy(), $user);
+    }
+
+    /** System work (the console, a job) has no viewer: nothing is hidden from it. */
+    private function visibleTo(CmsContractQuery $query, $user): CmsContractQuery
+    {
+        if ($user === null && (!\Yii::$app->has('user') || !(\Yii::$app->user instanceof \yii\web\User) || \Yii::$app->user->isGuest)) {
+            return $query;
+        }
+
+        return $query->forManager($user);
+    }
+
+    /**
      * @return \yii\db\ActiveQuery
      */
     public function getOurContractor()
@@ -1001,21 +1185,31 @@ class CmsContract extends ActiveRecord
         if (!$this->cms_contract_type_id) {
             return null;
         }
-        $query = self::find()->main()->select('number')
-            ->andWhere(['cms_contract_type_id' => (int)$this->cms_contract_type_id])
-            ->andWhere(['not', ['number' => null]])
-            ->andFilterWhere(['cms_site_id' => $this->cms_site_id ?: null])
-            ->andFilterWhere(['our_contractor_id' => $this->our_contractor_id ?: null])
-            ->orderBy(['id' => SORT_DESC])->limit(1);
+        $table = self::tableName();
+        $query = self::find()->main()->select($table.'.number')
+            ->andWhere([$table.'.cms_contract_type_id' => (int)$this->cms_contract_type_id])
+            ->andWhere(['not', [$table.'.number' => null]])
+            ->andFilterWhere([$table.'.cms_site_id' => $this->cms_site_id ?: null])
+            ->andFilterWhere([$table.'.our_contractor_id' => $this->our_contractor_id ?: null])
+            ->orderBy([self::tableName().'.id' => SORT_DESC])->limit(1);
+        // A hint only from the contracts the employee sees: a number of a hidden one is not shown.
+        if ($worker = CrmAccess::actingWorker()) {
+            $query->forManager($worker);
+        }
         if (!$this->isNewRecord) {
-            $query->andWhere(['!=', 'id', (int)$this->id]);
+            $query->andWhere(['!=', self::tableName().'.id', (int)$this->id]);
         }
         $number = $query->scalar();
 
         return $number === false || $number === null ? null : (string)$number;
     }
 
-    /** Another contract of the same kind and our contractor has this number: a warning, never a refusal. */
+    /**
+     * Another contract of the same kind and our contractor has this number: a
+     * warning, never a refusal. Counted over all contracts on purpose (a
+     * number must not repeat whoever sees the other one); the answer is only
+     * yes or no, so the caller has nothing of the other record to show.
+     */
     public function hasNumberDuplicate(): bool
     {
         if ($this->parent_id || trim((string)$this->number) === '' || !$this->cms_contract_type_id) {
@@ -1069,6 +1263,12 @@ class CmsContract extends ActiveRecord
         return $result + $grouped;
     }
 
+    /** The storage file is attached to this contract. */
+    public function ownsStorageFile(int $storageFileId): bool
+    {
+        return $storageFileId > 0 && CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'storage_file_id' => $storageFileId])->exists();
+    }
+
     /** @return int[] the storage file ids of a role */
     public function roleFileIds(string $role): array
     {
@@ -1110,6 +1310,10 @@ class CmsContract extends ActiveRecord
         $fileRoles = is_array($this->fileRoles) ? $this->fileRoles : [];
         $newFiles = is_array($this->newFiles) ? $this->newFiles : [];
         $this->fileRoles = $this->newFiles = null;
+        // New files first: when the storage fails, nothing has been removed yet (a replaced scan stays).
+        if ($newFiles) {
+            $this->attachFiles($newFiles, isset(CmsContractFile::roles()[$this->newFilesRole]) ? (string)$this->newFilesRole : CmsContractFile::ROLE_DRAFT);
+        }
         if ($fileRoles) {
             // Only files of this contract; an unknown role is ignored.
             foreach (CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'storage_file_id' => array_map('intval', array_keys($fileRoles))])->all() as $file) {
@@ -1126,9 +1330,6 @@ class CmsContract extends ActiveRecord
                 }
             }
             unset($this->contractFiles);
-        }
-        if ($newFiles) {
-            $this->attachFiles($newFiles, isset(CmsContractFile::roles()[$this->newFilesRole]) ? (string)$this->newFilesRole : CmsContractFile::ROLE_DRAFT);
         }
     }
 

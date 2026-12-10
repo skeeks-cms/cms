@@ -178,6 +178,9 @@ class StorageFile extends Core
     }
 
 
+    /** Before the bytes and the row of a file are removed: a \yii\base\ModelEvent, isValid = false keeps the file. */
+    const EVENT_BEFORE_STORAGE_DELETE = 'beforeStorageDelete';
+
     const TYPE_FILE = "file";
     const TYPE_IMAGE = "image";
 
@@ -188,6 +191,15 @@ class StorageFile extends Core
      */
     public function delete()
     {
+        // The owner of a file may forbid its removal (a file of a contract). Asked before the bytes are
+        // removed from the cluster: EVENT_BEFORE_DELETE comes after them. A handler sets isValid = false
+        // or throws a UserException with the reason.
+        $event = new \yii\base\ModelEvent();
+        $this->trigger(self::EVENT_BEFORE_STORAGE_DELETE, $event);
+        if (!$event->isValid) {
+            return false;
+        }
+
         //Сначала удалить файл
         try {
             $cluster = $this->cluster;

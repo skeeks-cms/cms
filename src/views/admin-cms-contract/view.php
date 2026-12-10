@@ -41,7 +41,8 @@ $button = static function (string $label, array $route, string $variant = 'secon
 $state = $model->state;
 $stateTone = CmsContract::stateTone($state);
 $isChild = (bool)$model->parent_id;
-$parent = $isChild ? $model->parent : null;
+// Related contracts (the parent, child documents, replacements) are named only when the employee sees them.
+$parent = $isChild ? $model->visibleParent() : null;
 $word = $isChild ? 'Документ' : 'Договор';
 
 // Tiles.
@@ -142,12 +143,13 @@ $stateBadge = static function (CmsContract $contract): string {
 
     return Html::tag('span', Html::encode(CmsContract::stateName($state)), ['class' => trim('sx-status '.($tone ? 'sx-status--'.$tone : ''))]);
 };
-$fileLink = static function ($storageFile): string {
+$fileLink = static function ($storageFile) use ($model): string {
     return Html::a(
         BackendIcon::render('file', ['size' => 14])
         .Html::tag('span', Html::encode((string)($storageFile->original_name ?: $storageFile->fileName)), ['class' => 'sx-contract-file__name'])
         .Html::tag('span', Html::encode(Yii::$app->formatter->asShortSize($storageFile->size)), ['class' => 'sx-contract-muted']),
-        Url::to(['/cms/admin-storage-files/download', 'pk' => $storageFile->id]),
+        // The download of the contract: it checks the access to the contract, the storage address is not shown.
+        \skeeks\cms\controllers\AdminCmsContractController::fileUrl($model, (int)$storageFile->id),
         ['class' => 'sx-contract-file', 'target' => '_blank', 'data-pjax' => 0, 'title' => 'Скачать']
     );
 };
@@ -191,6 +193,8 @@ CSS
     <section class="sx-contract-section">
         <?php if ($parent) : ?>
             <p class="sx-contract-muted">К договору: <?= $contractLink($parent); ?></p>
+        <?php elseif ($isChild) : ?>
+            <p class="sx-contract-muted">К основному договору, который вам недоступен.</p>
         <?php endif; ?>
         <div class="sx-contract-tiles">
             <div class="sx-surface sx-contract-tile">
@@ -268,7 +272,11 @@ CSS
                     <?php endforeach; ?>
                 <?php endif; ?>
             </h3>
-            <?php if ($children = $model->children) : ?>
+            <?php
+            $children = $model->visibleChildren()->all();
+            $childrenHidden = (int)$model->getChildren()->count() - count($children);
+            ?>
+            <?php if ($children) : ?>
                 <div class="sx-contract-rows">
                     <?php foreach ($children as $child) : ?>
                         <div class="sx-contract-row">
@@ -278,7 +286,10 @@ CSS
                         </div>
                     <?php endforeach; ?>
                 </div>
-            <?php else : ?>
+            <?php endif; ?>
+            <?php if ($childrenHidden > 0) : ?>
+                <?= $muted(($children ? 'И ещё документов, недоступных вам: ' : 'Приложений и соглашений, недоступных вам: ').$childrenHidden.'.'); ?>
+            <?php elseif (!$children) : ?>
                 <?= $muted('Приложений и соглашений нет.'); ?>
             <?php endif; ?>
         </section>
@@ -323,17 +334,26 @@ CSS
             </section>
         <?php endif; ?>
 
-        <?php $replacedBy = $model->replacedBy; ?>
-        <?php if ($model->replacesContract || $replacedBy) : ?>
+        <?php
+        $replaces = $model->visibleReplaces();
+        $replacedBy = $model->visibleReplacedBy()->all();
+        $replacedByHidden = (int)$model->getReplacedBy()->count() - count($replacedBy);
+        ?>
+        <?php if ($model->replaces_contract_id || $replacedBy || $replacedByHidden > 0) : ?>
             <section class="sx-contract-section">
                 <h3 class="sx-contract-section__title"><span>Замена договора</span></h3>
                 <div class="sx-contract-rows">
-                    <?php if ($model->replacesContract) : ?>
-                        <div class="sx-contract-row"><span>Заменяет: <?= $contractLink($model->replacesContract); ?></span><?= $stateBadge($model->replacesContract); ?></div>
+                    <?php if ($replaces) : ?>
+                        <div class="sx-contract-row"><span>Заменяет: <?= $contractLink($replaces); ?></span><?= $stateBadge($replaces); ?></div>
+                    <?php elseif ($model->replaces_contract_id) : ?>
+                        <div class="sx-contract-row"><?= $muted('Заменяет договор, который вам недоступен.'); ?></div>
                     <?php endif; ?>
                     <?php foreach ($replacedBy as $newer) : ?>
                         <div class="sx-contract-row"><span>Заменён: <?= $contractLink($newer); ?></span><?= $stateBadge($newer); ?></div>
                     <?php endforeach; ?>
+                    <?php if ($replacedByHidden > 0) : ?>
+                        <div class="sx-contract-row"><?= $muted('Заменён договором, который вам недоступен.'); ?></div>
+                    <?php endif; ?>
                 </div>
             </section>
         <?php endif; ?>

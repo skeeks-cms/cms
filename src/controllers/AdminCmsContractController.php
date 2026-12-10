@@ -124,6 +124,14 @@ class AdminCmsContractController extends BackendModelStandartController
         // Contracts are removed one by one, by their rules.
         ArrayHelper::remove($actions, 'delete-multi');
 
+        // GET pk, file (a storage file id): a file of the contract, after the access check of the contract.
+        $actions['file'] = [
+            'class' => BackendModelAction::class,
+            'name' => 'Файл договора',
+            'isVisible' => false,
+            'callback' => [$this, 'file'],
+        ];
+
         // The actions of a record: hidden windows over ContractActionForm.
         foreach ([
             ContractService::ACTION_SENT => ['Отметить отправку', 'Отправка отмечена'],
@@ -159,6 +167,39 @@ class AdminCmsContractController extends BackendModelStandartController
         $actions['index'] = WorkerVisibilityFilter::apply($actions['index']);
 
         return $actions;
+    }
+
+    /**
+     * The address of the protected download of a contract file (the action
+     * `file`): the card, the form and the API give this one, never the
+     * permanent public address of the storage.
+     */
+    public static function fileUrl(CmsContract $contract, int $storageFileId, bool $absolute = false): string
+    {
+        return \yii\helpers\Url::to(['/cms/admin-cms-contract/file', 'pk' => (int)$contract->id, 'file' => $storageFileId], $absolute);
+    }
+
+    /**
+     * A file of the contract of `pk` (getModel() has checked the access to the
+     * contract): it must be attached to this contract or named by one of its
+     * sendings. Everything is a download; the stored type is not trusted for
+     * an inline view.
+     */
+    public function file()
+    {
+        $contract = $this->model;
+        $fileId = (int)\Yii::$app->request->get('file');
+        $owned = $contract && $fileId > 0 && ($contract->ownsStorageFile($fileId)
+                || CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$contract->id, 'storage_file_id' => $fileId])->exists());
+        $stored = $owned ? \skeeks\cms\models\CmsStorageFile::findOne($fileId) : null;
+        $path = $stored && $stored->cluster ? (string)$stored->rootSrc : '';
+        if ($path === '' || !is_readable($path)) {
+            throw new \yii\web\NotFoundHttpException('Файл не найден или у вас нет к нему доступа.');
+        }
+        \Yii::$app->response->headers->set('X-Content-Type-Options', 'nosniff');
+        \Yii::$app->response->headers->set('Cache-Control', 'private, no-store');
+
+        return \Yii::$app->response->sendFile($path, (string)($stored->downloadName ?: 'file'), ['mimeType' => 'application/octet-stream']);
     }
 
     /**
@@ -293,7 +334,7 @@ class AdminCmsContractController extends BackendModelStandartController
                 /** @var CmsContractQuery $query */
                 $query = $e->sender->dataProvider->query;
                 $query->forManager()->cmsSite();
-                $query->with(['company', 'user', 'worker', 'contractType', 'parent', 'contractor']);
+                $query->with(['company', 'user', 'worker', 'contractType', 'contractor']);
             },
             'rowOptions' => static function (CmsContract $model) {
                 $state = $model->state;
@@ -320,8 +361,9 @@ class AdminCmsContractController extends BackendModelStandartController
                             'label' => $model->asText,
                             'options' => ['class' => 'sx-collection-cell__primary', 'aria-label' => (string)$model->asText],
                         ]);
-                        $kind = $model->parent_id && $model->parent
-                            ? 'к: '.$model->parent->asText
+                        // The contract of a child document is named only to an employee who sees it.
+                        $kind = $model->parent_id
+                            ? (($parent = $model->visibleParent()) ? 'к: '.$parent->asText : 'к договору, недоступному вам')
                             : ($model->contractType ? $model->contractType->name : '');
                         $media = BackendEntityLink::widget([
                             'controllerId' => '/cms/admin-cms-contract',
@@ -579,11 +621,13 @@ class AdminCmsContractController extends BackendModelStandartController
 
         $result = [];
         if ($isChild) {
-            $parent = $model->parent;
+            // The contract of the document is named only to an employee who sees it.
+            $parent = $model->visibleParent();
             $result[] = [
                 'class' => HtmlBlock::class,
                 'content' => Html::tag('div',
-                    Html::tag('p', 'К договору: '.Html::tag('strong', Html::encode($parent ? $parent->asText : '')).'. Сторона и контрагенты — как в основном договоре.'),
+                    Html::tag('p', ($parent ? 'К договору: '.Html::tag('strong', Html::encode($parent->asText)).'.' : 'К основному договору (он вам недоступен).')
+                        .' Сторона и контрагенты — как в основном договоре.'),
                     ['class' => 'col-12'])
                     .Html::activeHiddenInput($model, 'parent_id'),
             ];
@@ -687,7 +731,7 @@ class AdminCmsContractController extends BackendModelStandartController
                 }
                 $rows .= Html::tag('div',
                     Html::a(Html::encode((string)($file->storageFile->original_name ?: $file->storageFile->fileName)),
-                        \yii\helpers\Url::to(['/cms/admin-storage-files/download', 'pk' => $file->storage_file_id]),
+                        static::fileUrl($model, (int)$file->storage_file_id),
                         ['target' => '_blank', 'data-pjax' => 0, 'class' => 'sx-contract-form-file__name'])
                     .Html::dropDownList(Html::getInputName($model, 'fileRoles').'['.(int)$file->storage_file_id.']', $file->role,
                         $roleItems + [$file->role => CmsContractFile::roleName($file->role)],

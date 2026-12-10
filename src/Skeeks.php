@@ -108,6 +108,9 @@ class Skeeks extends Component implements BootstrapInterface
             }
         }
         $this->setActivityLogTypes(\skeeks\cms\contract\ContractFeed::types());
+        // A file of a contract is not removed through the storage (the last confirmation of the signatures stays).
+        \yii\base\Event::on(\skeeks\cms\models\StorageFile::class, \skeeks\cms\models\StorageFile::EVENT_BEFORE_STORAGE_DELETE,
+            [\skeeks\cms\models\CmsContractFile::class, 'onStorageFileDelete']);
 
         // П2д: the protection of a client follows its payments (cms-shop, when installed) and services.
         $protection = static function (callable $callback) {
