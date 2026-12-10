@@ -1,0 +1,572 @@
+<?php
+/**
+ * Договоры (Д1-5): the scenarios of the independent review — access through related contracts,
+ * the marks only through ContractService, the files of a contract, replacements, the snapshot of
+ * a contract entered as active, two signatures at once. Requests of the forms go through the real
+ * controller actions (a POST of the update form, the card, the download) as an employee with a
+ * limited level, not only through validate(). The stand database, rolled back.
+ *
+ * Every section is run even when an earlier one failed: the output lists all failures.
+ *
+ * CONTRACT_REVIEW_TEST=local php tests/contract-review-stand.php
+ */
+if (getenv('CONTRACT_REVIEW_TEST') !== 'local') {
+    throw new RuntimeException('Set CONTRACT_REVIEW_TEST=local.');
+}
+$stand = require __DIR__.'/support/contract-stand.php';
+
+use skeeks\cms\contract\ContractException;
+use skeeks\cms\contract\ContractService;
+use skeeks\cms\crm\CrmAccess;
+use skeeks\cms\models\CmsContract;
+use skeeks\cms\models\CmsContractFile;
+use skeeks\cms\models\CmsContractSend;
+use skeeks\cms\models\CmsDeal;
+use skeeks\cms\models\CmsStorageFile;
+use skeeks\cms\services\TemporaryUploads;
+
+$fails = [];
+$checks = 0;
+$expect = static function (bool $condition, string $message) use (&$fails, &$checks): void {
+    $checks++;
+    echo ($condition ? 'ok    ' : 'FAIL  ').$message."\n";
+    if (!$condition) {
+        $fails[] = $message;
+    }
+};
+$section = static function (string $name, callable $work) use (&$fails): void {
+    echo "--- $name\n";
+    try {
+        $work();
+    } catch (\Throwable $e) {
+        $fails[] = $name.': '.get_class($e).': '.$e->getMessage();
+        echo 'FAIL  '.$name.' — '.get_class($e).': '.$e->getMessage().' ('.basename($e->getFile()).':'.$e->getLine().")\n";
+    }
+};
+
+/**
+ * A request to a backend action as the acting employee: the real controller, its access rules,
+ * the load of the form and the save.
+ *
+ * @return array{0: string, 1: string} the answer code («200», «404», «403») and the body
+ */
+$request = static function (string $route, array $get, ?array $post = null): array {
+    $r = Yii::$app->request;
+    $_SERVER['REQUEST_METHOD'] = $post === null ? 'GET' : 'POST';
+    $_GET = $get;
+    $_POST = $post ?? [];
+    $r->setQueryParams($get);
+    $r->setBodyParams($post ?? []);
+    $r->enableCsrfValidation = false;
+    if ($post === null) {
+        $r->headers->remove('X-Requested-With');
+    } else {
+        $r->headers->set('X-Requested-With', 'XMLHttpRequest');
+    }
+    $r->setUrl('/~sxx/'.$route.'?'.http_build_query($get));
+    Yii::$app->response->clear();
+    try {
+        $result = Yii::$app->runAction($route, $get);
+    } catch (\yii\web\NotFoundHttpException $e) {
+        return ['404', $e->getMessage()];
+    } catch (\yii\web\ForbiddenHttpException $e) {
+        return ['403', $e->getMessage()];
+    } finally {
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+    }
+    if ($result instanceof \yii\web\Response) {
+        return ['200', is_string($result->content) ? $result->content : json_encode($result->data, JSON_UNESCAPED_UNICODE)];
+    }
+
+    return ['200', is_string($result) ? $result : json_encode($result, JSON_UNESCAPED_UNICODE)];
+};
+
+$db = Yii::$app->db;
+$transaction = $db->beginTransaction();
+try {
+    $access = CrmAccess::instance();
+    $service = ContractService::instance();
+    $admin = $stand->admin;
+    $worker = $stand->worker;
+    $uniq = strtoupper(bin2hex(random_bytes(3)));
+    $row = static fn(CmsContract $contract) => CmsContract::findOne((int)$contract->id);
+    $day = CmsContract::today();
+
+    $stand->actAs($admin);
+    $full = $stand->company('полный доступ '.$uniq);
+    $deal = $stand->company('свои сделки '.$uniq);
+    $hidden = $stand->company('без доступа '.$uniq);
+    $access->grantLink('company', (int)$full->id, (int)$worker->id, CrmAccess::LEVEL_FULL);
+    $access->grantLink('company', (int)$deal->id, (int)$worker->id, CrmAccess::LEVEL_DEAL);
+    $access->resetMemo();
+
+    // The main contract of the administrator (hidden with «Свои сделки») and its addendum the employee is responsible for.
+    $main = $stand->contract(['cms_company_id' => $deal->id, 'worker_id' => $admin->id, 'number' => 'ОСН-'.$uniq, 'status' => CmsContract::STATUS_ACTIVE,
+        'start_at' => $day - 30 * 86400, 'end_at' => $day + 300 * 86400]);
+    $addendum = $stand->contract(['parent_id' => $main->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'worker_id' => $worker->id, 'number' => 'ДС-'.$uniq]);
+    $stand->actAs($worker);
+    $sees = static fn(CmsContract $contract) => CmsContract::find()->forManager()->andWhere([CmsContract::tableName().'.id' => (int)$contract->id])->exists();
+    $expect(!$sees($main) && $sees($addendum), 'заготовка: сотрудник видит своё доп. соглашение и не видит основной договор');
+
+    // ------------------------------------------------------------------ 1
+    $section('1. срок недоступного основного договора', function () use ($expect, $request, $service, $row, $main, $addendum, $admin, $worker, $stand, $day) {
+        $endBefore = (int)$main->end_at;
+        $newEnd = $day + 600 * 86400;
+
+        $model = $row($addendum);
+        $model->parentEndAt = $newEnd;
+        $expect(!$model->validate() && $model->hasErrors('parentEndAt'), 'модель: соглашение не меняет срок основного договора, недоступного сотруднику');
+
+        $refused = false;
+        try {
+            $service->changeParentTerm($row($addendum), null, $newEnd);
+        } catch (ContractException $e) {
+            $refused = true;
+        }
+        $expect($refused && (int)$row($main)->end_at === $endBefore, 'служба: changeParentTerm() отказывает и срок не меняется');
+
+        $request('cms/admin-cms-contract/update', ['pk' => (int)$addendum->id], ['CmsContract' => ['parentEndAt' => $newEnd, 'number' => $addendum->number]]);
+        $expect((int)$row($main)->end_at === $endBefore, 'форма: POST правки соглашения с parentEndAt не меняет срок чужого договора');
+
+        [, $form] = $request('cms/admin-cms-contract/update', ['pk' => (int)$addendum->id]);
+        $expect(mb_strpos($form, (string)$main->number) === false && mb_strpos($form, CmsContract::formatDay($endBefore)) === false,
+            'форма соглашения не показывает номер и срок недоступного основного договора');
+
+        $stand->actAs($admin);
+        $request('cms/admin-cms-contract/update', ['pk' => (int)$addendum->id], ['CmsContract' => ['parentEndAt' => $newEnd, 'number' => $addendum->number]]);
+        $expect((int)$row($main)->end_at === $newEnd, 'администратор той же формой срок основного договора меняет');
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 2
+    $section('2. связанные договоры в карточке', function () use ($expect, $request, $stand, $admin, $worker, $deal, $main, $addendum, $uniq) {
+        // The employee's own contract; the administrator's appendix to it, and a replacement in both directions.
+        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'СВОЙ-'.$uniq]);
+        $replaced = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'СВОЙ-СТАРЫЙ-'.$uniq]);
+        $stand->actAs($admin);
+        $foreignChild = $stand->contract(['parent_id' => $own->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'worker_id' => $admin->id, 'number' => 'ЧУЖОЕ-ПРИЛ-'.$uniq]);
+        CmsContract::updateAll(['created_by' => (int)$admin->id], ['id' => (int)$foreignChild->id]);
+        $newer = $stand->contract(['cms_company_id' => $deal->id, 'worker_id' => $admin->id, 'number' => 'ЧУЖОЙ-НОВЫЙ-'.$uniq, 'replaces_contract_id' => $replaced->id]);
+        CmsContract::updateAll(['replaces_contract_id' => (int)$main->id], ['id' => (int)$own->id]);
+        $stand->actAs($worker);
+
+        [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$addendum->id]);
+        $expect($code === '200' && mb_strpos($card, (string)$main->number) === false, 'карточка соглашения не называет недоступный основной договор');
+        $expect(mb_strpos($card, 'недоступ') !== false, 'карточка соглашения говорит, что основной договор есть и недоступен');
+
+        [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$own->id]);
+        $expect($code === '200' && mb_strpos($card, (string)$foreignChild->number) === false, 'карточка договора не называет чужое приложение');
+        $expect(mb_strpos($card, (string)$main->number) === false, 'карточка договора не называет недоступный заменяемый договор');
+        $expect(!preg_match('~admin-cms-contract/view[^"\']*pk(=|%3D)('.(int)$main->id.'|'.(int)$foreignChild->id.')(?!\d)~', $card), 'в карточке нет ссылок на скрытые договоры');
+        $expect(mb_substr_count($card, 'недоступ') >= 2, 'карточка говорит о наличии скрытого приложения и скрытого заменяемого договора');
+
+        [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$replaced->id]);
+        $expect($code === '200' && mb_strpos($card, (string)$newer->number) === false && mb_strpos($card, 'недоступ') !== false,
+            'карточка заменённого договора не называет недоступный новый договор, но говорит о замене');
+
+        $stand->actAs($admin);
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$own->id]);
+        $expect(mb_strpos($card, (string)$foreignChild->number) !== false && mb_strpos($card, (string)$main->number) !== false, 'администратор видит в карточке и приложение, и заменяемый договор');
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------- 3, 8, 21
+    $section('3. служебные отметки только через службу', function () use ($expect, $request, $service, $stand, $row, $deal, $admin, $worker, $uniq, $day) {
+        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ОТМ-'.$uniq]);
+        $otherSite = (int)\skeeks\cms\models\CmsSite::find()->andWhere(['!=', 'id', (int)$own->cms_site_id])->select('id')->scalar();
+        $marks = ['signed_party_at' => $day, 'signed_our_at' => $day, 'sent_at' => $day, 'send_method' => 'email', 'refusal_at' => $day, 'refusal_side' => 'our',
+            'ends_at_planned' => $day, 'terminated_at' => $day, 'termination_reason' => 'из формы', 'snapshot_at' => $day, 'contractor_name' => 'подмена'];
+        $foreign = $marks + ['created_by' => (int)$admin->id, 'cms_site_id' => $otherSite ?: 999999];
+
+        $model = $row($own);
+        $model->load(['CmsContract' => $foreign]);
+        $loaded = array_keys(array_filter($foreign, static fn($value, $key) => (string)$model->{$key} === (string)$value, ARRAY_FILTER_USE_BOTH));
+        $expect(!$loaded, 'load() не принимает служебные отметки, автора и сайт'.($loaded ? ' (приняты: '.implode(', ', $loaded).')' : ''));
+
+        $request('cms/admin-cms-contract/update', ['pk' => (int)$own->id], ['CmsContract' => $foreign + ['number' => $own->number, 'comment' => 'правка формы']]);
+        $after = $row($own);
+        $changed = array_keys(array_filter($foreign, static fn($value, $key) => (string)$after->{$key} === (string)$value, ARRAY_FILTER_USE_BOTH));
+        $expect(!$changed, 'форма: POST с отметками, автором и сайтом их не меняет'.($changed ? ' (изменены: '.implode(', ', $changed).')' : ''));
+        $expect((string)$after->comment === 'правка формы', 'форма: обычные поля тем же запросом сохраняются');
+
+        $model = $row($own);
+        $model->signed_party_at = $day;
+        $expect(!$model->save() && (int)$row($own)->signed_party_at === 0, 'проверяемое сохранение модели с отметкой подписи отклоняется');
+        $thrown = false;
+        try {
+            $model = $row($own);
+            $model->signed_party_at = $day;
+            $model->save(false);
+        } catch (\Throwable $e) {
+            $thrown = true;
+        }
+        $expect($thrown && (int)$row($own)->signed_party_at === 0, 'сохранение без проверки с отметкой подписи мимо службы — отказ');
+
+        // Finding 8: the permission of the service is for one save.
+        $signed = $row($own);
+        $service->signParty($signed, $day, [$stand->token('scan.pdf')]);
+        $expect((int)$row($own)->signed_party_at === $day, 'служба отметку ставит');
+        $signed->status = CmsContract::STATUS_TERMINATED;
+        $expect(!$signed->validate(['status']), 'после действия службы тот же объект не меняет статус обычным сохранением');
+        $removed = $row($own);
+        $removed->load(['CmsContract' => ['signed_party_at' => '']]);
+        $removed->save();
+        $expect((int)$row($own)->signed_party_at === $day, 'обычная правка не снимает подпись контрагента');
+    });
+
+    // ------------------------------------------------------------------ 4
+    $section('4. номер недоступного договора', function () use ($expect, $request, $stand, $admin, $worker, $hidden, $deal, $uniq) {
+        $stand->actAs($admin);
+        $secret = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $admin->id, 'number' => 'СЕКРЕТ-'.$uniq]);
+        $draft = new CmsContract(['cms_contract_type_id' => (int)$secret->cms_contract_type_id, 'cms_site_id' => (int)$secret->cms_site_id]);
+        $expect($draft->lastNumberOfType() === 'СЕКРЕТ-'.$uniq, 'администратору подсказан последний номер вида');
+        $stand->actAs($worker);
+        $draft = new CmsContract(['cms_contract_type_id' => (int)$secret->cms_contract_type_id, 'cms_site_id' => (int)$secret->cms_site_id]);
+        $expect($draft->lastNumberOfType() !== 'СЕКРЕТ-'.$uniq, 'сотруднику не подсказывается номер недоступного договора');
+        [, $form] = $request('cms/admin-cms-contract/create', ['CmsContract' => ['cms_company_id' => (int)$deal->id, 'cms_contract_type_id' => (int)$secret->cms_contract_type_id]]);
+        $expect(mb_strpos($form, 'СЕКРЕТ-'.$uniq) === false, 'форма нового договора не показывает номер недоступного договора');
+        $same = new CmsContract(['cms_contract_type_id' => (int)$secret->cms_contract_type_id, 'cms_site_id' => (int)$secret->cms_site_id,
+            'our_contractor_id' => $secret->our_contractor_id, 'cms_company_id' => (int)$deal->id, 'number' => 'СЕКРЕТ-'.$uniq]);
+        [, $form] = $request('cms/admin-cms-contract/create', ['CmsContract' => ['cms_company_id' => (int)$deal->id, 'number' => 'СЕКРЕТ-'.$uniq,
+            'cms_contract_type_id' => (int)$secret->cms_contract_type_id]]);
+        $expect($same->hasNumberDuplicate() && mb_strpos($form, $hidden->name) === false && !preg_match('~pk(=|%3D)'.(int)$secret->id.'(?!\d)~', $form),
+            'повтор номера — предупреждение без клиента и ссылки на чужой договор');
+    });
+
+    // ------------------------------------------------------------------ 5
+    $section('5. файлы договора', function () use ($expect, $request, $stand, $admin, $worker, $deal, $hidden, $uniq) {
+        $stand->actAs($admin);
+        $foreign = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $admin->id, 'number' => 'Ф-ЧУЖОЙ-'.$uniq]);
+        $foreignFile = (int)$foreign->attachFiles([$stand->token('foreign.pdf')], CmsContractFile::ROLE_DRAFT)[0]->storage_file_id;
+        $mine = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $worker->id, 'number' => 'Ф-СВОЙ-'.$uniq]);
+        $mineFile = (int)$mine->attachFiles([$stand->token('mine.pdf')], CmsContractFile::ROLE_DRAFT)[0]->storage_file_id;
+        $stand->actAs($worker);
+
+        [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$mine->id, 'file' => $mineFile]);
+        $expect($code === '200' && Yii::$app->response->stream !== null, 'файл своего договора скачивается действием договора');
+        [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$foreign->id, 'file' => $foreignFile]);
+        $expect($code === '404', 'файл чужого договора: 404');
+        [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$mine->id, 'file' => $foreignFile]);
+        $expect($code === '404', 'файл другого договора под номером своего: 404');
+        $expect(CmsContractFile::storageFileDenied($foreignFile) && !CmsContractFile::storageFileDenied($mineFile),
+            'общее скачивание хранилища: файл чужого договора закрыт, своего — нет');
+
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$mine->id]);
+        $expect(mb_strpos($card, 'admin-cms-contract/file') !== false && mb_strpos($card, 'admin-storage-files/download') === false,
+            'карточка ведёт на защищённое скачивание, а не на общий обработчик хранилища');
+        $public = (string)CmsStorageFile::findOne($mineFile)->src;
+        $expect($public !== '' && mb_strpos($card, $public) === false, 'карточка не показывает постоянный публичный адрес файла');
+
+        // The access is taken away: the employee is no longer the responsible.
+        CmsContract::updateAll(['worker_id' => (int)$admin->id, 'created_by' => (int)$admin->id], ['id' => (int)$mine->id]);
+        CrmAccess::instance()->resetMemo();
+        [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$mine->id, 'file' => $mineFile]);
+        $expect($code === '404' && CmsContractFile::storageFileDenied($mineFile), 'после отзыва доступа файл не скачивается');
+    });
+
+    // ------------------------------------------------------------------ 6
+    $section('6. подтверждение подписи не теряется', function () use ($expect, $stand, $row, $admin, $worker, $full, $uniq) {
+        $stand->actAs($admin);
+        $signed = $stand->contract(['cms_company_id' => $full->id, 'number' => 'СКАН-'.$uniq, 'status' => CmsContract::STATUS_ACTIVE]);
+        $scan = (int)$signed->attachFiles([$stand->token('scan.pdf')], CmsContractFile::ROLE_SCAN)[0]->storage_file_id;
+        $linked = static fn() => CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$signed->id, 'storage_file_id' => $scan])->exists();
+
+        // The replacement fails in the storage: the old scan must stay.
+        $model = $row($signed);
+        $token = $stand->token('new-scan.pdf');
+        $model->load(['CmsContract' => ['fileRoles' => [$scan => CmsContract::FILE_DELETE], 'newFiles' => [$token], 'newFilesRole' => CmsContractFile::ROLE_SCAN]]);
+        $valid = $model->validate();
+        @unlink((string)TemporaryUploads::path($token));
+        $failed = false;
+        try {
+            $model->save(false);
+        } catch (\Throwable $e) {
+            $failed = true;
+        }
+        $expect($valid && $failed, 'заготовка: замена скана прошла проверку, а загрузка нового файла сорвалась');
+        $expect($linked() && $row($signed)->hasSignProof(), 'сорванная замена не удаляет единственный скан');
+
+        // Through the storage: the last confirmation is not removed.
+        $refused = false;
+        try {
+            $refused = CmsStorageFile::findOne($scan)->delete() === false;
+        } catch (\Throwable $e) {
+            $refused = true;
+        }
+        $expect($refused && $linked() && CmsStorageFile::find()->andWhere(['id' => $scan])->exists() && $row($signed)->hasSignProof(),
+            'удаление файла через хранилище не снимает последнее подтверждение');
+        $rule = (string)Yii::$app->db->createCommand('SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = :name',
+            [':name' => 'cms_contract_file__storage_file_id'])->queryScalar();
+        $expect(in_array($rule, ['RESTRICT', 'NO ACTION'], true), 'внешний ключ файла договора на хранилище запрещает удаление (сейчас: '.$rule.')');
+
+        // A good replacement in one request still works.
+        $model = $row($signed);
+        $model->load(['CmsContract' => ['fileRoles' => [$scan => CmsContract::FILE_DELETE], 'newFiles' => [$stand->token('scan-2.pdf')], 'newFilesRole' => CmsContractFile::ROLE_SCAN]]);
+        $expect($model->save() && !$linked() && $row($signed)->hasSignProof(), 'исправная замена скана тем же запросом проходит');
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------- 9, 10
+    $section('9–10. смена стороны', function () use ($expect, $stand, $row, $admin, $worker, $full, $deal, $uniq) {
+        $stand->actAs($admin);
+        $partyA = $stand->contractor(['name' => 'ООО «Сторона А»'], $full);
+        $partyB = $stand->contractor(['name' => 'ООО «Сторона Б»'], $deal);
+        $draft = $stand->contract(['cms_company_id' => $full->id, 'contractor_id' => $partyA->id, 'number' => 'СТОР-'.$uniq]);
+
+        $model = $row($draft);
+        $model->cms_company_id = (int)$deal->id;
+        $expect(!$model->validate() && $model->hasErrors('contractor_id'), 'смена компании с прежним контрагентом стороны отклоняется (реквизиты чужой компании)');
+        $model->contractor_id = (int)$partyB->id;
+        $model->clearErrors();
+        $expect($model->validate(), 'смена компании вместе с её контрагентом проходит ('.json_encode($model->errors, JSON_UNESCAPED_UNICODE).')');
+
+        if (CmsDeal::hasContractColumn()) {
+            $service = new CmsDeal(['cms_company_id' => (int)$full->id, 'name' => 'Проверка договоров: услуга '.$uniq, 'description' => '',
+                'cms_deal_type_id' => (int)\skeeks\cms\models\CmsDealType::find()->select('id')->orderBy(['id' => SORT_ASC])->scalar()]);
+            $service->cms_contract_id = (int)$draft->id;
+            if (!$service->save()) {
+                throw new RuntimeException('service: '.json_encode($service->errors, JSON_UNESCAPED_UNICODE));
+            }
+            $model = $row($draft);
+            $model->cms_company_id = (int)$deal->id;
+            $model->contractor_id = (int)$partyB->id;
+            $expect(!$model->validate() && $model->hasErrors('cms_company_id'), 'черновик с привязанной услугой не переходит к другой компании');
+        }
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 11
+    $section('11. цепочки и циклы замен', function () use ($expect, $stand, $row, $admin, $worker, $full, $uniq) {
+        $stand->actAs($admin);
+        $a = $stand->contract(['cms_company_id' => $full->id, 'number' => 'ЦЕПЬ-А-'.$uniq]);
+        $b = $stand->contract(['cms_company_id' => $full->id, 'number' => 'ЦЕПЬ-Б-'.$uniq, 'replaces_contract_id' => $a->id]);
+        $c = $stand->contract(['cms_company_id' => $full->id, 'number' => 'ЦЕПЬ-В-'.$uniq, 'replaces_contract_id' => $b->id]);
+
+        $model = $row($a);
+        $model->replaces_contract_id = (int)$b->id;
+        $expect(!$model->validate(['replaces_contract_id']), 'цикл А → Б → А отклоняется');
+        $model = $row($a);
+        $model->replaces_contract_id = (int)$c->id;
+        $expect(!$model->validate(['replaces_contract_id']), 'длинный цикл А → В → Б → А отклоняется');
+        $model = $row($a);
+        $model->replaces_contract_id = (int)$a->id;
+        $expect(!$model->validate(['replaces_contract_id']), 'договор не заменяет сам себя');
+        $second = new CmsContract(['cms_company_id' => (int)$full->id, 'cms_contract_type_id' => (int)$a->cms_contract_type_id, 'replaces_contract_id' => (int)$a->id]);
+        $expect(!$second->validate(['replaces_contract_id']), 'договор, уже заменённый другим, второй раз не заменяется');
+        $tail = new CmsContract(['cms_company_id' => (int)$full->id, 'cms_contract_type_id' => (int)$a->cms_contract_type_id, 'replaces_contract_id' => (int)$c->id]);
+        $expect($tail->validate(['replaces_contract_id']), 'последний договор цепочки заменить можно ('.json_encode($tail->errors, JSON_UNESCAPED_UNICODE).')');
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 12
+    $section('12. снимок договора, внесённого действующим', function () use ($expect, $stand, $row, $admin, $worker, $full, $uniq) {
+        $stand->actAs($admin);
+        $party = $stand->contractor(['name' => 'ООО «Действующий»', 'inn' => '7701234567'], $full);
+        $model = new CmsContract();
+        $model->load(['CmsContract' => ['cms_company_id' => (int)$full->id, 'cms_contract_type_id' => (int)$stand->type()->id, 'contractor_id' => (int)$party->id,
+            'our_contractor_id' => CmsContract::defaultOurContractorId(), 'number' => 'ДЕЙСТВ-'.$uniq, 'status' => CmsContract::STATUS_ACTIVE,
+            'newFiles' => [$stand->token('old-scan.pdf')], 'newFilesRole' => CmsContractFile::ROLE_SCAN]]);
+        $saved = $model->save();
+        $stored = $saved ? $row($model) : null;
+        $expect($saved && $stored->status === CmsContract::STATUS_ACTIVE && $stored->snapshot_at && $stored->contractor_inn === '7701234567',
+            'договор, внесённый формой сразу действующим со сканом, получает снимок реквизитов'.($saved ? '' : ' — '.json_encode($model->errors, JSON_UNESCAPED_UNICODE)));
+        if ($stored) {
+            $party->inn = '7709999999';
+            $party->save(false);
+            $expect((string)$row($stored)->getPartyRequisites()['inn'] === '7701234567', 'правка контрагента не меняет реквизиты действующего договора');
+        }
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 13
+    $section('13. две первые подписи одновременно', function () use ($expect, $stand, $service, $row, $admin, $worker, $full, $uniq, $day) {
+        $stand->actAs($admin);
+        $draft = $stand->contract(['cms_company_id' => $full->id, 'number' => 'ДВЕ-'.$uniq]);
+        // Two requests read the unsigned contract before either saved.
+        $first = $row($draft);
+        $second = $row($draft);
+        $service->signOur($first, $day);
+        $refused = false;
+        try {
+            $service->signParty($second, $day);
+        } catch (ContractException $e) {
+            $refused = true;
+        }
+        $stored = $row($draft);
+        $expect($refused && $stored->signed_our_at && !$stored->signed_party_at && $stored->status === CmsContract::STATUS_DRAFT,
+            'вторая подпись по устаревшему объекту проверяется по строке базы: без подтверждения отказ');
+        $again = false;
+        try {
+            $service->signOur($row($draft), $day);
+        } catch (ContractException $e) {
+            $again = true;
+        }
+        $stale = $row($draft);
+        $stale->signed_our_at = null;
+        $stale->setOldAttribute('signed_our_at', null);
+        $repeat = false;
+        try {
+            $service->signOur($stale, $day + 86400);
+        } catch (ContractException $e) {
+            $repeat = true;
+        }
+        $expect($again && $repeat && (int)$row($draft)->signed_our_at === $day, 'повтор той же подписи по устаревшему объекту отклоняется');
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 14
+    $section('14. договор услуги: один ответ на отсутствующий и недоступный', function () use ($expect, $stand, $admin, $worker, $deal, $main, $addendum, $uniq) {
+        if (!CmsDeal::hasContractColumn()) {
+            return;
+        }
+        $stand->actAs($worker);
+        $text = static function ($contractId) use ($deal, $uniq): string {
+            $service = new CmsDeal(['cms_company_id' => (int)$deal->id, 'name' => 'Проверка договоров: услуга '.$uniq, 'cms_contract_id' => $contractId]);
+            $service->validate(['cms_contract_id']);
+
+            return (string)$service->getFirstError('cms_contract_id');
+        };
+        $missing = $text(2000000000);
+        $expect($missing !== '' && $text((int)$main->id) === $missing, 'недоступный договор клиента — тот же ответ, что на несуществующий');
+        $otherClient = (int)CmsContract::find()->andWhere(['!=', 'cms_company_id', (int)$deal->id])->andWhere(['parent_id' => null])->select('id')->orderBy(['id' => SORT_DESC])->scalar();
+        $expect(!$otherClient || $text($otherClient) === $missing, 'договор другого клиента — тот же ответ');
+    });
+
+    // ------------------------------------------------------------------ 20
+    $section('20. готовность раздела', function () use ($expect) {
+        $source = (string)file_get_contents((new ReflectionClass(CmsContract::class))->getFileName());
+        $expect(CmsContract::ready() && preg_match('~function ready\(\).*?CmsContractFile.*?CmsContractSend~s', $source) === 1,
+            'ready() проверяет и таблицы файлов и отправок, а не только договоров');
+    });
+
+    // ------------------------------------------------------------------ 21
+    $section('21. вид договора своего сайта', function () use ($expect, $stand, $admin, $worker, $full) {
+        $stand->actAs($admin);
+        $otherSite = (int)\skeeks\cms\models\CmsSite::find()->andWhere(['!=', 'id', (int)Yii::$app->skeeks->site->id])->select('id')->scalar();
+        $foreignType = $otherSite ? (int)\skeeks\cms\models\CmsContractType::find()->andWhere(['cms_site_id' => $otherSite])->select('id')->scalar() : 0;
+        if ($foreignType) {
+            $model = new CmsContract(['cms_company_id' => (int)$full->id, 'cms_contract_type_id' => $foreignType]);
+            $expect(!$model->validate(['cms_contract_type_id']), 'вид договора другого сайта не принимается');
+        } else {
+            echo "skip  на стенде нет вида договора другого сайта\n";
+        }
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 27
+    $section('27. поиск по ФИО клиента без реквизитов', function () use ($expect, $stand, $admin, $worker, $uniq) {
+        $stand->actAs($admin);
+        // A person of the stand as the client (the employee of the tests has a name).
+        $person = $worker;
+        $personal = $stand->contract(['cms_user_id' => $person->id, 'number' => 'ЛИЧН-'.$uniq]);
+        $found = static fn(string $word) => CmsContract::find()->search($word)->andWhere([CmsContract::tableName().'.id' => (int)$personal->id])->exists();
+        $expect(trim((string)$person->last_name) !== '' && $found((string)$person->last_name), 'договор клиента-человека без контрагента находится по его фамилии');
+        $expect($found(trim($person->first_name.' '.$person->last_name)) && !$found($person->last_name.' Нетакогослова'.$uniq), 'каждое слово запроса должно совпасть');
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 29
+    $section('29. файл другого договора в отправке', function () use ($expect, $stand, $service, $admin, $worker, $full, $uniq, $day) {
+        $stand->actAs($admin);
+        $one = $stand->contract(['cms_company_id' => $full->id, 'number' => 'ОТПР-1-'.$uniq]);
+        $two = $stand->contract(['cms_company_id' => $full->id, 'number' => 'ОТПР-2-'.$uniq]);
+        $foreignFile = (int)$two->attachFiles([$stand->token('two.pdf')], CmsContractFile::ROLE_DRAFT)[0]->storage_file_id;
+        $refused = false;
+        try {
+            $service->markSent($one, ['sent_at' => $day, 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => $foreignFile]);
+        } catch (ContractException $e) {
+            $refused = true;
+        }
+        $expect($refused && !CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$one->id])->exists(), 'отправка с файлом другого договора не записывается');
+        $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $one, 'action' => ContractService::ACTION_SENT]);
+        $form->setAttributes(['date' => $day, 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => $foreignFile]);
+        $expect(!$form->validate() && $form->hasErrors('storage_file_id'), 'окно «Отметить отправку»: файл другого договора — ошибка поля');
+        $stand->actAs($worker);
+    });
+
+    // ------------------------------------------------------------------ 15
+    $section('15. расписание договоров и cms-job', function () use ($expect) {
+        $agents = Yii::$app->get('cmsAgent', false);
+        if (!$agents || !class_exists(\skeeks\cms\agent\models\CmsAgentModel::class)) {
+            echo "skip  cms-agent не установлен\n";
+
+            return;
+        }
+        $command = $agents->commands['cms/contract/daily'] ?? null;
+        $jobType = is_array($command) ? ($command['jobType'] ?? null) : ($command->jobType ?? null);
+        $expect($jobType === 'cms.contract-daily', 'расписание cms/contract/daily объявлено с типом задания cms.contract-daily');
+        $schedule = static function (): \skeeks\cms\agent\models\CmsAgentModel {
+            $agent = new \skeeks\cms\agent\models\CmsAgentModel(['name' => 'cms/contract/daily', 'agent_interval' => 86400]);
+            $agent->scenario = \skeeks\cms\agent\models\CmsAgentModel::SCENARIO_CONFIG;
+
+            return $agent;
+        };
+        if (Yii::$app->has('jobs')) {
+            $agent = $schedule();
+            $agent->validate(['job_type']);
+            $expect($agent->isJobBased && !$agent->hasErrors('job_type') && Yii::$app->jobs->getRegistry()->has('cms.contract-daily'),
+                'с cms-job: расписание ставит задание зарегистрированного типа ('.json_encode($agent->getErrors('job_type'), JSON_UNESCAPED_UNICODE).')');
+        }
+        // Without the `jobs` component cms-agent refuses the schedule: it never runs the name as a console command.
+        $definition = Yii::$app->getComponents()['jobs'] ?? null;
+        $instance = Yii::$app->has('jobs', true) ? Yii::$app->get('jobs') : null;
+        Yii::$app->set('jobs', null);
+        try {
+            $agent = $schedule();
+            $agent->validate(['job_type']);
+            $expect($agent->isJobBased && mb_strpos((string)$agent->getFirstError('job_type'), 'cms-job') !== false,
+                'без cms-job: расписание с типом задания отклоняется, запуска команды вместо задания нет');
+        } finally {
+            if ($instance) {
+                Yii::$app->set('jobs', $instance);
+            } elseif ($definition) {
+                Yii::$app->set('jobs', $definition);
+            }
+        }
+        $expect(method_exists(\skeeks\cms\console\controllers\ContractController::class, 'actionDaily'),
+            'консольная команда cms/contract/daily есть — для своего расписания на установке без cms-job');
+    });
+
+    // ------------------------------------------------- department head, P1
+    $section('руководитель отдела, подчинённый, соседний отдел', function () use ($expect, $stand, $access, $admin, $worker, $hidden, $uniq) {
+        $candidates = array_map('intval', \skeeks\cms\models\CmsUser::find()->isWorker()->andWhere(['is_active' => 1])
+            ->andWhere(['not in', 'id', [(int)$admin->id, (int)$worker->id]])->select('id')->orderBy(['id' => SORT_ASC])->column());
+        $candidates = array_values(array_filter($candidates, static fn(int $id) => !$access->isAdmin($id)));
+        // The neighbour: neither the head nor a subordinate of the employee on the stand.
+        $neighbours = array_values(array_filter($candidates, static fn(int $id) => !in_array((int)$worker->id, $access->ownerIds($id), true)));
+        if (count($neighbours) < 2) {
+            echo "skip  на стенде нет двух сотрудников вне подчинения\n";
+
+            return;
+        }
+        [$headId, $neighbourId] = $neighbours;
+        $head = \skeeks\cms\models\CmsUser::findOne($headId);
+        $neighbour = \skeeks\cms\models\CmsUser::findOne($neighbourId);
+        // A department of the test with its head and the employee in it (the tree model needs a parent node: a plain row is enough here).
+        Yii::$app->db->createCommand()->insert(\skeeks\cms\models\CmsDepartment::tableName(), ['name' => 'Проверка договоров '.$uniq, 'worker_id' => $headId])->execute();
+        $departmentId = (int)Yii::$app->db->getLastInsertID();
+        Yii::$app->db->createCommand()->insert(\skeeks\cms\models\CmsDepartment2worker::tableName(), ['cms_department_id' => $departmentId, 'worker_id' => (int)$worker->id])->execute();
+        $access->resetMemo();
+
+        $stand->actAs($admin);
+        $contract = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $worker->id, 'number' => 'ОТДЕЛ-'.$uniq]);
+        $sees = static fn($user) => CmsContract::find()->forManager($user)->andWhere([CmsContract::tableName().'.id' => (int)$contract->id])->exists();
+        $expect($sees($worker), 'подчинённый видит договор, где он ответственный');
+        $expect($sees($head), 'руководитель отдела видит договор подчинённого');
+        $expect(!$sees($neighbour), 'сотрудник соседнего отдела договор не видит');
+        $stand->actAs($worker);
+    });
+
+    echo ($fails ? 'FAILED' : 'OK').' contract-review-stand: '.$checks.' checks'.($fails ? ', failures: '.count($fails) : '')."\n";
+    foreach ($fails as $fail) {
+        echo '  - '.$fail."\n";
+    }
+} catch (\Throwable $e) {
+    echo get_class($e).': '.$e->getMessage().' ('.$e->getFile().':'.$e->getLine().")\n";
+    $fails[] = 'fatal';
+} finally {
+    if ($transaction->isActive) {
+        $transaction->rollBack();
+    }
+}
+exit($fails ? 1 : 0);

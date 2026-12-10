@@ -112,6 +112,43 @@ try {
     $config = json_decode((string)(new yii\db\Query())->select('config_jsoned')->from('backend_showing')->where(['key' => $key, 'cms_site_id' => 2, 'name' => 'Истекли'])->scalar($db), true);
     $expect(($config['skeeks\\cms\\backend\\widgets\\FiltersWidget'][$key]['filterValues']['state'] ?? null) === 'expired', 'вкладка «Истекли» хранит фильтр состояния');
 
+    // Д1-5 (review 19): the rollback removes only the tabs of the migration, on every site. A public tab a person
+    // made under the same name (it has an author) stays — on a site the migration skipped and on a site it filled.
+    $db->createCommand()->batchInsert('cms_site', ['id', 'name'], [[3, 'Третий']])->execute();
+    $db->createCommand()->batchInsert('backend_showing', ['id', 'cms_site_id', 'key', 'is_default', 'name', 'priority', 'created_by'], [
+        [920001, 3, $key, 0, 'Черновики', 100, 7],   // before the migration: the site keeps its own tabs
+        [920002, 2, $key, 0, 'Истекли', 500, 7],      // after the migration, by a person
+    ])->execute();
+    $error = $harness->run($db, $showings, 'safeUp');
+    $expect($error === null && $names(3) === ['Черновики'], 'вкладки: сайт со своей именованной вкладкой миграция не трогает'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $showings, 'safeDown');
+    $left = static fn(int $site) => array_map('intval', (new yii\db\Query())->select('id')->from('backend_showing')->where(['key' => $key, 'cms_site_id' => $site])->orderBy(['id' => SORT_ASC])->column($db));
+    $expect($error === null && $left(3) === [920001], 'откат вкладок: вкладка человека на пропущенном сайте остаётся'.($error ? ' — '.$error : ''));
+    $expect($left(2) === [920002], 'откат вкладок: на втором сайте убраны вкладки миграции, вкладка человека с тем же именем остаётся ('.implode(',', $left(2)).')');
+    $expect($names(1) === ['Мои'], 'откат вкладок: на первом сайте остаётся только переименованная человеком ('.implode(',', $names(1)).')');
+    $db->createCommand()->delete('backend_showing', ['key' => $key])->execute();
+    $db->createCommand()->delete('cms_site', ['id' => 3])->execute();
+
+    // Д1-5 (review 6): the key of a contract file to the storage is RESTRICT — on a new installation at once, and
+    // m261210_140000 corrects a database where it was created as CASCADE.
+    $fileKeyClass = 'm261210_140000__alter_fk__cms_contract_file_storage';
+    require_once dirname(__DIR__).'/src/migrations/'.$fileKeyClass.'.php';
+    $fileRule = static fn() => (string)$db->createCommand("SELECT DELETE_RULE FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'cms_contract_file__storage_file_id'")->queryScalar();
+    // With the foreign key checks off (this test) MariaDB reports a RESTRICT key as NO ACTION: InnoDB refuses at once with both.
+    $restricts = static fn() => in_array($fileRule(), ['RESTRICT', 'NO ACTION'], true);
+    $expect($restricts(), 'файл договора: на новой установке ключ на хранилище запрещает удаление ('.$fileRule().')');
+    $db->createCommand('ALTER TABLE cms_contract_file DROP FOREIGN KEY cms_contract_file__storage_file_id')->execute();
+    $db->createCommand('ALTER TABLE cms_contract_file ADD CONSTRAINT cms_contract_file__storage_file_id FOREIGN KEY (storage_file_id) REFERENCES cms_storage_file (id) ON DELETE CASCADE ON UPDATE CASCADE')->execute();
+    $db->getSchema()->refresh();
+    $expect($fileRule() === 'CASCADE', 'заготовка: ключ создан каскадным, как в базе до исправления');
+    $error = $harness->run($db, $fileKeyClass, 'safeUp');
+    $expect($error === null && $restricts(), 'файл договора: миграция исправляет ключ CASCADE на запрет ('.$fileRule().')'.($error ? ' — '.$error : ''));
+    $fileSchema = $harness->snapshot($db, ['cms_contract_file']);
+    $error = $harness->run($db, $fileKeyClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, ['cms_contract_file']) === $fileSchema, 'файл договора: повтор миграции ничего не меняет'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $fileKeyClass, 'safeDown');
+    $expect($error === null && $restricts(), 'файл договора: откат оставляет запрет'.($error ? ' — '.$error : ''));
+
     // ============ Д1-2: `cms_deal.cms_contract_id` — every interruption point, the rollback guard, the foreign key rule.
     $dealClass = 'm261210_120000__alter_table__cms_deal_contract';
     $controlClass = 'm261210_130000__update_backend_showing__contract_control';
@@ -168,6 +205,8 @@ try {
         $filters => [$companyKey => ['visibleFilters' => ['q', 'custom']]]]);
     $view(910004, 2, $clientKey, null, [$filters => [$clientKey => ['visibleFilters' => ['q', 'is_active']]]]);
     $view(910005, 2, $dealKey, 'Действующие без договора', [], null);
+    // A public tab of a person has an author; the tabs of the migration have none.
+    $db->createCommand()->update('backend_showing', ['created_by' => 7], ['id' => 910005])->execute();
     $stored = static fn(int $id) => json_decode((string)(new yii\db\Query())->select('config_jsoned')->from('backend_showing')->where(['id' => $id])->scalar($db), true);
     $tabs = static fn(int $site) => (new yii\db\Query())->select('name')->from('backend_showing')
         ->where(['key' => $dealKey, 'cms_site_id' => $site, 'cms_user_id' => null])->andWhere(['not', ['name' => null]])->orderBy(['priority' => SORT_ASC, 'id' => SORT_ASC])->column($db);
@@ -194,6 +233,8 @@ try {
         'контроль: повтор миграции ничего не добавляет дважды'.($error ? ' — '.$error : ''));
 
     $error = $harness->run($db, $controlClass, 'safeDown');
+    $expect($tabs(2) === ['Действующие без договора'] && $count('backend_showing', ['id' => 910005]) === 1,
+        'контроль: откат на втором сайте убирает вкладку миграции и оставляет вкладку человека с именем готовой ('.implode(', ', $tabs(2)).')');
     $expect($error === null && $tabs(1) === [] && $stored(910001)[$grid][$dealKey]['visibleColumns'] === ['checkbox', 'actions', 'customName', 'amount', 'client']
         && $stored(910001)[$filters][$dealKey]['visibleFilters'] === ['id', 'name'] && $stored(910003)[$grid][$companyKey]['visibleColumns'] === ['custom', 'countDeals', 'countNotPaidBills']
         && $stored(910004)[$filters][$clientKey]['visibleFilters'] === ['q', 'is_active'], 'контроль: откат убирает вкладки, колонки и фильтры'.($error ? ' — '.$error : ''));

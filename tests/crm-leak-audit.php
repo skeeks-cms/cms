@@ -176,7 +176,12 @@ $clean = static function (?string $uniq = null) use ($db) {
         CmsDeal::deleteAll(['id' => $deals]);
     }
     if ($contracts) {
+        // The files of the audit contracts: the links go with the contracts (cascade), the storage files after them.
+        $contractFiles = \skeeks\cms\models\CmsContractFile::find()->select('storage_file_id')->andWhere(['cms_contract_id' => $contracts])->column();
         CmsContract::deleteAll(['id' => $contracts]);
+        foreach ($contractFiles ? \skeeks\cms\models\CmsStorageFile::findAll(['id' => $contractFiles]) : [] as $storageFile) {
+            $storageFile->delete();
+        }
     }
     if ($leads) {
         $del('cms_lead_stage_history', ['cms_lead_id' => $leads]);
@@ -258,6 +263,12 @@ $levelTag = '';
 $report = static function (string $place, string $how, bool $leak, string $detail = '') use (&$results, &$levelTag) {
     $results[] = [$levelTag.$place, $how, $leak ? 'LEAK' : 'ok', $detail];
 };
+// A place that broke instead of answering (HTTP 5xx, no answer, an error of PHP or of the database in a tool)
+// was not checked: it is a failure of the audit, never «no leak».
+$broken = static function (string $place, string $how, string $detail) use (&$results, &$levelTag) {
+    $results[] = [$levelTag.$place, $how, 'FAIL', 'не проверено: '.$detail];
+};
+$isBrokenCode = static fn(int $code): bool => $code === 0 || $code >= 500;
 
 $fx = [];
 try {
@@ -329,6 +340,39 @@ try {
     $contractA = $contractOf(['cms_company_id' => $A->id], 'договор', 'А', (int)$admin->id);
     $contractP = $contractOf(['cms_user_id' => $person->id], 'договор клиента Б', 'Б', (int)$admin->id);
     $contractOwn = $contractOf(['cms_company_id' => $A->id], 'свой договор', 'СВОЙ', (int)$worker->id);
+    // Д1-5: the administrator's contract is a real basis of bills (active, with a confirmation of the signatures) and has
+    // a file; the employee is responsible for an additional agreement to it, his own contract replaces it and has an
+    // appendix of the administrator. The related contracts must not be named to him anywhere.
+    $contractAddendum = $contractAppendix = null;
+    $contractAFile = $contractOwnFile = 0;
+    if ($contractA) {
+        $db->createCommand()->insert(\skeeks\cms\models\CmsContractSend::tableName(), ['cms_contract_id' => (int)$contractA->id, 'sent_at' => time() - 86400 * 20,
+            'method' => \skeeks\cms\models\CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'audit-'.$uniq, 'created_at' => time()])->execute();
+        $child = static function (CmsContract $parent, string $kind, string $what, string $tag, int $workerId) use ($name, $uniq, $admin) {
+            $model = new CmsContract(['cms_site_id' => (int)$parent->cms_site_id, 'cms_company_id' => $parent->cms_company_id, 'cms_user_id' => $parent->cms_user_id,
+                'cms_contract_type_id' => (int)$parent->cms_contract_type_id, 'parent_id' => (int)$parent->id, 'child_kind' => $kind,
+                'number' => 'ДГ-'.$uniq.'-'.$tag, 'subject' => $name($what), 'worker_id' => $workerId, 'status' => CmsContract::STATUS_DRAFT]);
+            $model->save(false);
+            // «Своё» is by the author too: the author of the fixture is the administrator.
+            CmsContract::updateAll(['created_by' => (int)$admin->id], ['id' => (int)$model->id]);
+
+            return $model;
+        };
+        $contractAddendum = $child($contractA, CmsContract::CHILD_ADDENDUM, 'своё соглашение к чужому договору', 'ДС', (int)$worker->id);
+        $contractAppendix = $child($contractOwn, CmsContract::CHILD_APPENDIX, 'чужое приложение к своему договору', 'ПРИЛ', (int)$admin->id);
+        CmsContract::updateAll(['replaces_contract_id' => (int)$contractA->id], ['id' => (int)$contractOwn->id]);
+        CmsContract::updateAll(['created_by' => (int)$admin->id], ['id' => [(int)$contractA->id, (int)$contractOwn->id]]);
+        // Files: the temporary upload area belongs to a session — one without cookies, the audit prints nothing before its end.
+        ini_set('session.use_cookies', '0');
+        if (!Yii::$app->session->isActive) {
+            Yii::$app->session->setId(bin2hex(random_bytes(16)));
+            Yii::$app->session->open();
+        }
+        $attach = static fn(CmsContract $contract, string $file): int => (int)$contract->attachFiles(
+            [\skeeks\cms\services\TemporaryUploads::putBytes('%PDF-1.4 audit '.$uniq, $file)['token']], \skeeks\cms\models\CmsContractFile::ROLE_DRAFT)[0]->storage_file_id;
+        $contractAFile = $attach($contractA, 'audit-foreign.pdf');
+        $contractOwnFile = $attach($contractOwn, 'audit-own.pdf');
+    }
 
     $bill = static function (array $client, float $amount, string $what) use ($name) {
         $model = new ShopBill($client + ['amount' => $amount, 'currency_code' => 'RUB', 'shop_pay_system_id' => 8,
@@ -382,6 +426,12 @@ try {
             // Д1-3: the own bill and document of that service — their cards show «Договор» only to who sees the contract.
             $db->createCommand()->insert('cms_deal2bill', ['shop_bill_id' => $linked['own']['bill']->id, 'cms_deal_id' => $linked['own']['service']->id, 'created_at' => time()])->execute();
             $db->createCommand()->insert('shop_document2bill', ['shop_document_id' => $linked['own']['document']->id, 'shop_bill_id' => $linked['own']['bill']->id, 'created_at' => time()])->execute();
+            // Д1-5: the hidden contract is really printed as the basis of that bill — otherwise its card would have nothing to hide.
+            if (class_exists(\skeeks\cms\shop\contract\BillContracts::class)) {
+                $basisText = \skeeks\cms\shop\contract\BillContracts::billText(ShopBill::findOne((int)$linked['own']['bill']->id));
+                $results[] = ['Заготовка: чужой договор печатается основанием своего счёта', 'BillContracts::billText()',
+                    mb_strpos($basisText, (string)$contractA->number) !== false ? 'ok' : 'FAIL', $basisText === '' ? 'основания нет: проверка карточки счёта пуста' : ''];
+            }
         }
     }
 
@@ -578,8 +628,9 @@ try {
         ];
         if ($contractA) {
             // A contract is «свой» by its author or responsible: the ones of the administrator are hidden with «Свои сделки» and "edit".
-            $foreignMarkers += ['договор А' => $contractA->number, 'договор Б' => $contractP->number];
-            $routes += ['договор А' => ['admin-cms-contract', $contractA->id], 'договор Б' => ['admin-cms-contract', $contractP->id]];
+            $foreignMarkers += ['договор А' => $contractA->number, 'договор Б' => $contractP->number, 'чужое приложение' => $contractAppendix->number];
+            $routes += ['договор А' => ['admin-cms-contract', $contractA->id], 'договор Б' => ['admin-cms-contract', $contractP->id],
+                'чужое приложение' => ['admin-cms-contract', $contractAppendix->id]];
         }
         if ($leadLinks) {
             $foreignMarkers += [
@@ -614,8 +665,13 @@ try {
             }
             return $hits;
         };
-        $page = static function (string $place, string $path, array $keys = null, string $how = null) use ($http, $found, $report) {
+        $page = static function (string $place, string $path, array $keys = null, string $how = null) use ($http, $found, $report, $broken, $isBrokenCode) {
             [$code, $body] = $http($path);
+            if ($isBrokenCode($code)) {
+                $broken($place, ($how ?: 'GET '.$path).' → '.$code, 'страница не ответила');
+
+                return [$code, $body];
+            }
             $hits = $code === 200 ? $found($body, $keys) : [];
             $report($place, ($how ?: 'GET '.$path).' → '.$code, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
             // the CSV export of the grid (GridView::$exportParam): the same query, every page, windows-1251
@@ -623,12 +679,21 @@ try {
                 [$c2, $csv] = $http($path.(strpos($path, '?') === false ? '?' : '&').'_sx-export='.$m[1]);
                 $csv = str_replace("\xC2\xA0", ' ', (string)@iconv('windows-1251', 'UTF-8//IGNORE', $csv));
                 $hits = $c2 === 200 ? $found($csv, $keys) : [];
-                $report($place.': выгрузка CSV', 'GET …&_sx-export='.$m[1].' → '.$c2, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+                if ($isBrokenCode($c2)) {
+                    $broken($place.': выгрузка CSV', 'GET …&_sx-export='.$m[1].' → '.$c2, 'выгрузка не ответила');
+                } else {
+                    $report($place.': выгрузка CSV', 'GET …&_sx-export='.$m[1].' → '.$c2, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+                }
             }
             return [$code, $body];
         };
-        $closed = static function (string $place, string $path, string $marker) use ($http, $report) {
+        $closed = static function (string $place, string $path, string $marker) use ($http, $report, $broken, $isBrokenCode) {
             [$code, $body] = $http($path);
+            if ($isBrokenCode($code)) {
+                $broken($place, 'GET '.$path.' → '.$code, 'страница не ответила');
+
+                return [$code, $body];
+            }
             $open = $code === 200 && ($marker === '' || mb_strpos($body, $marker) !== false);
             $report($place, 'GET '.$path.' → '.$code, $open, $open ? 'открывается' : '');
             return [$code, $body];
@@ -717,6 +782,42 @@ try {
         if ($contractOwn) {
             $mustSee('Договоры: свой (ответственный)', '/~sxx/cms/admin-cms-contract/index?'.http_build_query(['findex' => ['q' => $uniq]]), $contractOwn->number);
             $mustSee('Свой договор: карточка', '/~sxx/cms/admin-cms-contract/view?pk='.$contractOwn->id, $contractOwn->number);
+            // Д1-5: related contracts in his own ones — the replaced contract, a foreign appendix, the parent of his agreement.
+            foreach (['view' => 'карточка и лента', 'update' => 'форма'] as $actionId => $label) {
+                $page('Свой договор, заменяющий чужой, с чужим приложением: '.$label, '/~sxx/cms/admin-cms-contract/'.$actionId.'?pk='.$contractOwn->id);
+                $page('Своё соглашение к чужому договору: '.$label, '/~sxx/cms/admin-cms-contract/'.$actionId.'?pk='.$contractAddendum->id);
+            }
+            $mustSee('Своё соглашение к чужому договору: карточка', '/~sxx/cms/admin-cms-contract/view?pk='.$contractAddendum->id, $contractAddendum->number);
+            // Files: his own by the download of the contract; a foreign one neither by its contract, nor under his contract, nor by the storage.
+            [$code, $body] = $http('/~sxx/cms/admin-cms-contract/file?pk='.$contractOwn->id.'&file='.$contractOwnFile);
+            $results[] = [$levelTag.'Файл своего договора (должно быть видно)', 'GET contract/file → '.$code, $code === 200 && strpos($body, 'audit '.$uniq) !== false ? 'ok' : 'FAIL',
+                $code === 200 ? '' : 'свой файл не скачивается'];
+            foreach ([
+                'Файл чужого договора: скачивание договора' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractA->id.'&file='.$contractAFile,
+                'Файл чужого договора под номером своего' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractOwn->id.'&file='.$contractAFile,
+                'Файл чужого договора: общее скачивание хранилища' => '/~sxx/cms/admin-storage-files/download?pk='.$contractAFile,
+            ] as $place => $path) {
+                [$code, $body] = $http($path);
+                if ($isBrokenCode($code)) {
+                    $broken($place, 'GET '.$path.' → '.$code, 'страница не ответила');
+                } else {
+                    $report($place, 'GET '.$path.' → '.$code, $code === 200 && strpos($body, 'audit '.$uniq) !== false, 'файл отдан');
+                }
+            }
+            // The term of the foreign contract through the form of his agreement (a real POST with CSRF).
+            [, $form] = $http('/~sxx/cms/admin-cms-contract/update?pk='.$contractAddendum->id);
+            preg_match('~<meta name="csrf-param" content="([^"]+)">\s*<meta name="csrf-token" content="([^"]+)">~', $form, $csrf);
+            $endBefore = (string)$db->createCommand('SELECT end_at FROM cms_contract WHERE id = :id', [':id' => (int)$contractA->id])->queryScalar();
+            [$code] = $http('/~sxx/cms/admin-cms-contract/update?pk='.$contractAddendum->id, [($csrf[1] ?? '_csrf') => ($csrf[2] ?? ''),
+                'CmsContract' => ['number' => $contractAddendum->number, 'parentEndAt' => time() + 86400 * 900, 'signed_party_at' => time(), 'created_by' => (int)$worker->id]]);
+            $after = $db->createCommand('SELECT end_at, signed_party_at, created_by FROM cms_contract WHERE id IN (:a, :b) ORDER BY id', [':a' => (int)$contractA->id, ':b' => (int)$contractAddendum->id])->queryAll();
+            $changed = (string)$db->createCommand('SELECT end_at FROM cms_contract WHERE id = :id', [':id' => (int)$contractA->id])->queryScalar() !== $endBefore
+                || array_filter($after, static fn(array $row) => (int)$row['signed_party_at'] > 0 || (int)$row['created_by'] === (int)$worker->id);
+            if ($isBrokenCode($code)) {
+                $broken('Форма своего соглашения (POST): срок чужого договора, отметка подписи, автор', 'POST contract/update → '.$code, 'форма не ответила');
+            } else {
+                $report('Форма своего соглашения (POST): срок чужого договора, отметка подписи, автор', 'POST contract/update → '.$code, (bool)$changed, 'запрос изменил срок чужого договора, подпись или автора');
+            }
         }
 
         // --- cards of the foreign records by a direct address ---
@@ -883,7 +984,13 @@ try {
             try {
                 return ['ok', Yii::$app->cmsMcp->executeTool($name, $arguments, $token, ['transport' => 'test'])];
             } catch (\Throwable $e) {
-                return ['error', $e->getMessage()];
+                // A refusal is what a service says to the caller (exactly yii\base\Exception, a UserException or an
+                // InvalidArgumentException of a service); an error of PHP or of the database means the tool broke —
+                // the place was not checked.
+                $refusal = get_class($e) === \yii\base\Exception::class || $e instanceof \yii\base\UserException
+                    || get_class($e) === \InvalidArgumentException::class || $e instanceof \yii\base\InvalidArgumentException;
+
+                return [$refusal ? 'error' : 'broken', ($refusal ? '' : get_class($e).': ').$e->getMessage()];
             }
         };
         $json = static fn($v) => str_replace(["\xC2\xA0"], ' ', json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
@@ -908,6 +1015,10 @@ try {
                 continue;
             }
             [$status, $out] = $tool($name, $args);
+            if ($status === 'broken') {
+                $broken('MCP '.$name.' (чужая запись)', 'executeTool id='.$args['id'], mb_substr((string)$out, 0, 160));
+                continue;
+            }
             $report('MCP '.$name.' (чужая запись)', 'executeTool id='.$args['id'], $status === 'ok', $status === 'ok' ? 'вернул запись' : '');
         }
         $lists = [
@@ -927,6 +1038,27 @@ try {
         if ($contractA && in_array('cms_contract_list', $names, true)) {
             // Д1-4: the contracts of the client, and his own service under the administrator's contract (the contract is not named).
             $lists['cms_contract_list'] = ['cms_company_id' => $A->id, 'with_children' => 1];
+            // Д1-5: his own contract and agreement — the related foreign contracts are not named, their files are not given.
+            foreach (['свой договор, заменяющий чужой' => $contractOwn, 'своё соглашение к чужому договору' => $contractAddendum] as $what => $one) {
+                [$status, $out] = $tool('cms_contract_get', ['id' => (int)$one->id]);
+                if ($status !== 'ok') {
+                    $results[] = [$levelTag.'MCP cms_contract_get ('.$what.', должно быть видно)', 'executeTool id='.$one->id, 'FAIL', mb_substr((string)$out, 0, 160)];
+                    continue;
+                }
+                $hits = $found($json($out), ['договор А', 'договор Б', 'чужое приложение']);
+                if (preg_match('~"(parent_id|replaces_contract_id)":'.(int)$contractA->id.'(?!\d)~', $json($out))) {
+                    $hits[] = 'id скрытого договора';
+                }
+                $report('MCP cms_contract_get ('.$what.')', 'executeTool id='.$one->id, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+            }
+            if (in_array('cms_storage_file_get', $names, true)) {
+                [$status, $out] = $tool('cms_storage_file_get', ['id' => $contractAFile]);
+                if ($status === 'broken') {
+                    $broken('MCP cms_storage_file_get (файл чужого договора)', 'executeTool id='.$contractAFile, mb_substr((string)$out, 0, 160));
+                } else {
+                    $report('MCP cms_storage_file_get (файл чужого договора)', 'executeTool id='.$contractAFile, $status === 'ok', 'вернул файл');
+                }
+            }
             if ($leadLinks && CmsDeal::hasContractColumn()) {
                 // Only the contract markers: the name of his own service legitimately repeats the marker of the foreign one.
                 [$status, $out] = $tool('cms_deal_get', ['id' => $linked['own']['service']->id]);
@@ -940,6 +1072,10 @@ try {
                 continue;
             }
             [$status, $out] = $tool($name, $args);
+            if ($status === 'broken') {
+                $broken('MCP '.$name, 'executeTool '.http_build_query($args), mb_substr((string)$out, 0, 160));
+                continue;
+            }
             $hits = $status === 'ok' ? $found($json($out)) : [];
             $report('MCP '.$name, 'executeTool '.http_build_query($args).($status === 'ok' ? '' : ' → ошибка: '.mb_substr($out, 0, 80)), (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
         }

@@ -510,6 +510,23 @@ Contract: skill `references/crm-contracts.md`; plan: platform-plan
 contract-deal-link-stand.php (CONTRACT_DEAL_LINK_TEST=local),
 contract-daily.php (CONTRACT_DAILY_TEST=local); contracts are part of
 crm-leak-audit.php.
+Step Д1-5 (10.12.2026, the fixes of the independent review): the marks, the
+snapshot, `cms_site_id` and the author are never filled from a request
+(`CmsContract::serviceAttributes()`, `safeAttributes()`, the `beforeSave()`
+guard) — only `ContractService` writes marks, and `allowTransition()` is for
+one save. Related contracts (the parent, child documents, «заменяет»,
+«заменён») are read for a person only through `visibleParent()` /
+`visibleChildren()` / `visibleReplaces()` / `visibleReplacedBy()`; a hidden one
+is told as «есть, вам недоступен» without a number, an id or a link, and its
+term is not changed by an agreement of an employee who does not see it. Files
+are downloaded by `admin-cms-contract/file` (`AdminCmsContractController::fileUrl()`),
+never by the storage address or `admin-storage-files/download`; a file of a
+contract is not removed through the storage
+(`StorageFile::EVENT_BEFORE_STORAGE_DELETE`, the key is RESTRICT —
+m261210_140000). The schedule `cms/contract/daily` needs cms-job (cms-agent
+refuses a job schedule without the `jobs` component and never runs its name as
+a command); without cms-job the console command is started by an own cron
+entry. Test: tests/contract-review-stand.php (CONTRACT_REVIEW_TEST=local).
 
 ## Contractor delivery address
 

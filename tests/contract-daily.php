@@ -190,6 +190,58 @@ try {
     $stand->check($service->prolong($fresh($manual), $now) === null && $service->prolong($fresh($lastDay), $now) === null
         && $service->endRefusal($fresh($refusalLastDay), $now) === false && $service->endRefusal($fresh($manual), $now) === false,
         'prolong() и endRefusal() сами проверяют условия и без оснований ничего не меняют');
+
+    // ---------------------------------------------------------------- Д1-5 (review 16–18): the days of the reminders
+    $stand->actAs($admin);
+    $at = static fn(string $date, string $time = '00:00:00'): int => (new DateTimeImmutable($date.' '.$time, CmsContract::dayTimeZone()))->getTimestamp();
+    $soon = static fn(CmsContract $model, int $moment): bool => CmsContract::find()->control(\skeeks\cms\models\queries\CmsContractQuery::CONTROL_REFUSAL_SOON, $moment)
+        ->andWhere([CmsContract::tableName().'.id' => (int)$model->id])->exists();
+    $term = static fn(string $end, $notice, $remind) => $contract(['start_at' => $at('2027-01-01'), 'end_at' => $at($end), 'is_auto_prolong' => 1, 'prolong_months' => 12,
+        'notice_days' => $notice, 'remind_days' => $remind]);
+
+    // The term through 31.12, the refusal 10 days before, the reminder 7 days before: the last day to refuse is 21.12, reminded from 14.12.
+    $yearEnd = $term('2027-12-31', 10, 7);
+    $stand->check(ContractDaily::refusalDeadline($yearEnd) === $at('2027-12-21'), 'последний день отказа: 31.12 − 10 дней = 21.12');
+    $stand->check(!$soon($yearEnd, $at('2027-12-13', '23:59:59')) && $soon($yearEnd, $at('2027-12-14')), 'напоминание начинается 14.12, а не 15.12');
+    $stand->check($soon($yearEnd, $at('2027-12-21', '23:59:59')) && !$soon($yearEnd, $at('2027-12-22')), 'последний день напоминания — 21.12, 22.12 отказаться уже нельзя');
+    // Over the New Year: the term through 05.01.2028.
+    $overYear = $term('2028-01-05', 10, 7);
+    $stand->check(ContractDaily::refusalDeadline($overYear) === $at('2027-12-26') && !$soon($overYear, $at('2027-12-18', '23:59:59')) && $soon($overYear, $at('2027-12-19'))
+        && $soon($overYear, $at('2027-12-26', '12:00:00')) && !$soon($overYear, $at('2027-12-27')), 'переход года: срок по 05.01 — напоминание с 19.12 по 26.12');
+    // Zeros are values: refuse until the last day of the term, remind only on that day.
+    $zeros = $term('2027-12-31', 0, 0);
+    $stand->check($fresh($zeros)->notice_days === 0 && $fresh($zeros)->remind_days === 0, 'нулевые «отказ за» и «напомнить за» сохраняются нулями, а не пустыми');
+    $edited = $fresh($zeros);
+    $edited->load(['CmsContract' => ['notice_days' => '0', 'remind_days' => '0']]);
+    $stand->check($edited->save() && $fresh($zeros)->remind_days === 0, 'и после правки формой остаются нулями');
+    $stand->check(ContractDaily::refusalDeadline($zeros) === $at('2027-12-31') && !$soon($zeros, $at('2027-12-30', '23:59:59')) && $soon($zeros, $at('2027-12-31'))
+        && $soon($zeros, $at('2027-12-31', '23:59:59')) && !$soon($zeros, $at('2028-01-01')), 'нули: напоминание только в последний день срока');
+    $emptied = $fresh($zeros);
+    $emptied->load(['CmsContract' => ['remind_days' => '']]);
+    $stand->check($emptied->save() && $fresh($zeros)->remind_days === null && $soon($zeros, $at('2027-12-17')) && !$soon($zeros, $at('2027-12-16', '23:59:59')),
+        'пустое «напомнить за» — 14 дней по умолчанию: с 17.12');
+
+    // «Отправлен и не подписан»: not forever, and a child document is told as what it is.
+    $run = $now + 40 * $day;
+    $sentDraft = static function (int $daysAgo, array $more = []) use ($contract, $service, $run, $day): CmsContract {
+        $model = $contract(['status' => CmsContract::STATUS_DRAFT] + $more);
+        $service->markSent($model, ['sent_at' => CmsContract::today() + 40 * $day - $daysAgo * $day, 'method' => CmsContractSend::METHOD_EMAIL]);
+
+        return $model;
+    };
+    $forgotten = $sentDraft(ContractDaily::UNSIGNED_WINDOW_DAYS + 16);
+    $stillTold = $sentDraft(ContractDaily::UNSIGNED_WINDOW_DAYS - 7);
+    $parentOfChild = $contract([]);
+    $sentChild = $sentDraft(10, ['parent_id' => $parentOfChild->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'number' => 'ДС-7']);
+    $stand->actAs(null);
+    $daily->run($run);
+    $stand->check(count($notes($forgotten, 'contract.unsigned')) === 0, 'давно отправленный и не подписанный договор больше не напоминает (остаётся в списке контроля)');
+    $stand->check(CmsContract::find()->control(\skeeks\cms\models\queries\CmsContractQuery::CONTROL_SENT_UNSIGNED, $run)->andWhere(['id' => (int)$forgotten->id])->exists(),
+        'в списке «Отправлены, не подписаны» он остаётся');
+    $stand->check(count($notes($stillTold, 'contract.unsigned')) === 1, 'в пределах окна напоминание приходит');
+    $childNotes = $notes($sentChild, 'contract.unsigned');
+    $stand->check(count($childNotes) === 1 && mb_strpos((string)$childNotes[0]->name, 'Дополнительное соглашение') !== false && mb_strpos((string)$childNotes[0]->name, 'ДС-7') !== false,
+        'отправленное доп. соглашение напоминает о себе своим названием, а не словом «Договор»');
 } finally {
     $transaction->rollBack();
 }

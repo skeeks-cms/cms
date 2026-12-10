@@ -128,13 +128,17 @@ return new class {
         if ($active) {
             unset($attributes['status']);
         }
-        $contract->setAttributes(array_merge(['cms_contract_type_id' => (int)$this->type()->id], $attributes), false);
+        // The marks (signatures, a refusal, a termination) are not a part of a form either: the
+        // fixture validates the contract without them and writes them as the service does.
+        $marks = array_intersect_key($attributes, array_flip(\skeeks\cms\models\CmsContract::serviceAttributes()));
+        $contract->setAttributes(array_merge(['cms_contract_type_id' => (int)$this->type()->id], array_diff_key($attributes, $marks)), false);
         if (!$contract->validate()) {
             throw new RuntimeException('contract: '.json_encode($contract->errors, JSON_UNESCAPED_UNICODE));
         }
         if ($active) {
             $contract->status = \skeeks\cms\models\CmsContract::STATUS_ACTIVE;
         }
+        $contract->setAttributes($marks, false);
         if (!$contract->allowTransition()->save(false)) {
             throw new RuntimeException('contract is not saved');
         }
