@@ -34,6 +34,7 @@ class ContractLogRenderer extends CmsLogEntryRenderer implements CmsLogFeedVisib
             ContractFeed::TYPE_REOPENED => ['edit', CmsLogEntry::TONE_NEUTRAL],
             ContractFeed::TYPE_TERM_CHANGED => ['history', CmsLogEntry::TONE_NEUTRAL],
             ContractFeed::TYPE_PROLONGED => ['history', CmsLogEntry::TONE_SUCCESS],
+            ContractFeed::TYPE_FILE => ['file-text', CmsLogEntry::TONE_NEUTRAL],
         ][$log->log_type] ?? ['file-text', CmsLogEntry::TONE_NEUTRAL];
         $name = (string)($log->sub_model_as_text ?: 'Договор');
 

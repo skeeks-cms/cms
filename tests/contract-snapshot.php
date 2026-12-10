@@ -71,7 +71,7 @@ try {
 
     // Later marks and an ordinary edit do not rewrite the snapshot.
     $snapshotAt = (int)$contract->snapshot_at;
-    $service->markSent($contract, ['sent_at' => strtotime('today'), 'method' => 'paper']);
+    $service->markSent($contract, ['sent_at' => strtotime('today'), 'method' => 'paper', 'files' => [$stand->token('sent.pdf')]]);
     $service->signParty($contract, strtotime('today'), [$stand->token('signed.pdf')]);
     $contract = CmsContract::findOne($contract->id);
     $contract->comment = 'правка комментария';

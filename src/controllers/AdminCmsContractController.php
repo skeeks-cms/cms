@@ -41,6 +41,7 @@ use skeeks\yii2\form\fields\WidgetField;
 use yii\base\Event;
 use yii\helpers\ArrayHelper;
 use yii\helpers\Html;
+use yii\helpers\Json;
 
 /**
  * «Договоры»: contracts of companies and person clients with their child
@@ -140,6 +141,7 @@ class AdminCmsContractController extends BackendModelStandartController
             ContractService::ACTION_REFUSE => ['Заявлен отказ', 'Отказ отмечен'],
             ContractService::ACTION_TERMINATE => ['Расторгнуть', 'Договор расторгнут'],
             ContractService::ACTION_REOPEN => ['Вернуть в работу', 'Договор возвращён в работу'],
+            ContractService::ACTION_ATTACH => ['Прикрепить файл', 'Файл прикреплён'],
         ] as $id => [$name, $message]) {
             $actions[$id] = [
                 'class' => BackendModelUpdateAction::class,
@@ -908,6 +910,16 @@ JS
         ];
         $filesField = function (string $label, string $hint = '') use ($form): array {
             $fieldId = 'sx-contract-action-files';
+            // The field is not an ActiveField: its error of a refused save is put under it (and stays at the button).
+            $errorKey = Json::encode(Html::getInputId($form, 'files'));
+            $this->view->registerJs(<<<JS
+$(document).off('ajaxComplete.sxContractFiles').on('ajaxComplete.sxContractFiles', function (e, xhr) {
+    var validation = ((xhr.responseJSON || {}).data || {}).validation || {};
+    var errors = [].concat(validation[{$errorKey}] || []);
+    $('.sx-contract-action-files-error').text(errors.join(' ')).prop('hidden', !errors.length);
+});
+JS
+            );
 
             return [
                 'class' => HtmlBlock::class,
@@ -917,6 +929,8 @@ JS
                         AttachmentsInputWidget::widget(['id' => $fieldId, 'name' => Html::getInputName($form, 'files')])
                         .AttachmentsInputWidget::button(['for' => $fieldId]),
                         ['style' => 'display: flex; flex-wrap: wrap; align-items: center; gap: 8px;'])
+                    .Html::tag('div', '', ['class' => 'sx-contract-action-files-error', 'role' => 'alert', 'hidden' => true,
+                        'style' => 'margin-top: 4px; font-size: 13px; color: var(--sx-color-danger-on-surface, var(--sx-color-danger));'])
                     .($hint !== '' ? Html::tag('div', Html::encode($hint), ['class' => 'hint-block']) : ''),
                     ['class' => 'col-12 form-group']),
             ];
@@ -925,6 +939,7 @@ JS
             'class' => HtmlBlock::class,
             'content' => Html::tag('div', Html::tag('p', Html::encode($text)), ['class' => 'col-12']),
         ];
+        $word = $form->contract && $form->contract->parent_id ? 'документ' : 'договор';
         /** @var CmsContract $contract */
         $contract = $form->contract;
 
@@ -944,13 +959,16 @@ JS
                 $existing = $form->contractFileOptions();
 
                 return array_filter([
+                    // Д1 sends nothing: the owner took the mark for a letter sent by the CRM.
+                    $note('CRM письмо не отправляет. Это запись о том, что вы отправили '.$word.' сами: почтой, через ЭДО или на бумаге.'),
                     'act.date' => $dateField(),
                     'act.method' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractSend::methods()],
                     'act.edo_operator' => ['elementOptions' => ['placeholder' => 'Диадок, СБИС, Контур…']],
                     'act.edo_external_id' => [],
                     'act.recipient' => ['elementOptions' => ['placeholder' => 'Почта, ФИО или должность получателя']],
                     'act.storage_file_id' => $existing ? ['class' => SelectField::class, 'items' => $existing, 'hint' => 'Или прикрепите отправленный файл ниже.'] : null,
-                    'files' => $filesField('Отправленный файл', $contract->snapshot_at ? '' : 'При первой отправке реквизиты сторон фиксируются в договоре.'),
+                    'files' => $filesField('Отправленный файл', trim(($existing ? '' : 'Обязательно: отметка фиксирует, что именно отправлено. ')
+                        .($contract->snapshot_at ? '' : 'При первой отправке реквизиты сторон фиксируются в договоре.'))),
                     'act.comment' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 2]],
                 ], static fn($field) => $field !== null);
             case ContractService::ACTION_SIGN_OUR:
@@ -982,6 +1000,12 @@ JS
                     'act.date' => $dateField(),
                     'act.reason' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 3]],
                 ]);
+            case ContractService::ACTION_ATTACH:
+                return [
+                    'files' => $filesField('Файлы', 'Можно перетащить файлы в окно.'),
+                    'act.role' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractFile::roles(),
+                        'hint' => 'Подписанные экземпляры удобнее добавлять кнопками «Подписан нами» и «Подписан контрагентом».'],
+                ];
             case ContractService::ACTION_REOPEN:
                 return [
                     $note('Договор снова станет черновиком: отметки подписей, отказа и расторжения будут сняты, стороны можно будет исправить. История отправок и файлы останутся.'),

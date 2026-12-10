@@ -484,6 +484,48 @@ try {
         $stand->actAs($worker);
     });
 
+    // --------------------------------------------------------------- Д1-6
+    $section('Д1-6. понятность карточки: отметка отправки с файлом, шаги черновика, файл из карточки', function () use ($expect, $request, $stand, $admin, $worker, $deal, $hidden, $main, $row, $uniq, $day) {
+        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-'.$uniq]);
+        $pk = ['pk' => (int)$own->id];
+        [$code, $card] = $request('cms/admin-cms-contract/view', $pk);
+        $expect($code === '200' && mb_strpos($card, '<ol class="sx-contract-steps"') !== false && mb_strpos($card, 'Приложите файл договора') !== false
+            && mb_strpos($card, 'sx-contract-step sx-contract-step--done') === false, 'карточка черновика показывает три шага, ни один не выполнен');
+        $expect(mb_strpos($card, 'admin-cms-contract/attach') !== false && mb_strpos($card, 'в форме договора') === false,
+            'блок «Файлы»: кнопка «Прикрепить файл», пустое состояние не отсылает в форму');
+        $expect(mb_strpos($card, 'fa-clipboard-check') !== false && mb_strpos($card, 'fa-paper-plane') === false, 'кнопка «Отметить отправку» без значка «самолётик»');
+        [, $window] = $request('cms/admin-cms-contract/sent', $pk);
+        $expect(mb_strpos($window, 'CRM письмо не отправляет') !== false, 'окно отметки прямо говорит, что письмо не уходит');
+
+        $send = ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EMAIL, 'recipient' => 'client@example.test', 'files' => ''];
+        $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => $send]);
+        $expect(!CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$own->id])->exists() && !$row($own)->sent_at, 'POST отметки отправки без файла: ничего не записано');
+
+        $request('cms/admin-cms-contract/attach', $pk, ['ContractAction' => ['files' => [$stand->token('project.docx')]]]);
+        $projectIds = $row($own)->roleFileIds(CmsContractFile::ROLE_DRAFT);
+        $expect(count($projectIds) === 1, 'POST «Прикрепить файл» из карточки: файл с ролью «Проект»');
+        $request('cms/admin-cms-contract/attach', $pk, ['ContractAction' => ['files' => '']]);
+        $expect((int)$row($own)->getContractFiles()->count() === 1, 'POST прикрепления без файла ничего не добавляет');
+
+        $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => $send + ['storage_file_id' => (string)$projectIds[0]]]);
+        $sent = CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$own->id])->one();
+        $expect($sent && (int)$sent->storage_file_id === $projectIds[0] && $row($own)->sent_at, 'POST отметки с уже приложенным файлом: принята, файл назван в отправке');
+        [, $card] = $request('cms/admin-cms-contract/view', $pk);
+        $expect(mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2, 'после файла и отметки два шага из трёх выполнены');
+
+        // A hidden contract: the window and the POST answer as for a missing one, nothing is attached.
+        $stand->actAs($admin);
+        $foreign = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $admin->id, 'number' => 'ШАГИ-ЧУЖОЙ-'.$uniq]);
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$main->id]);
+        $expect(mb_strpos($card, '<ol class="sx-contract-steps"') === false, 'у действующего договора подсказки шагов нет');
+        $child = $stand->contract(['parent_id' => $main->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => 'ШАГИ-ПРИЛ-'.$uniq]);
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$child->id]);
+        $expect(mb_strpos($card, 'Приложите файл документа') !== false && mb_strpos($card, 'Приложите файл договора') === false, 'у приложения шаги говорят «документ»');
+        $stand->actAs($worker);
+        [$code] = $request('cms/admin-cms-contract/attach', ['pk' => (int)$foreign->id], ['ContractAction' => ['files' => [$stand->token('foreign.docx')]]]);
+        $expect($code === '404' && !$foreign->getContractFiles()->exists(), 'прикрепление к недоступному договору: 404, файла нет');
+    });
+
     // ------------------------------------------------------------------ 15
     $section('15. расписание договоров и cms-job', function () use ($expect) {
         $agents = Yii::$app->get('cmsAgent', false);

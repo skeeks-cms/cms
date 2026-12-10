@@ -84,8 +84,8 @@ try {
     // The last day to refuse is in 10 days (the term ends in 20, the notice is 10); the reminder starts 14 days before it.
     $deadlineSoon = $contract(['end_at' => $shift(20), 'is_auto_prolong' => 1, 'prolong_months' => 12, 'notice_days' => 10, 'remind_days' => 14]);
     $deadlineFar = $contract(['end_at' => $shift(60), 'is_auto_prolong' => 1, 'prolong_months' => 12, 'notice_days' => 10, 'remind_days' => 14]);
-    $sent = static function (CmsContract $model, int $at) use ($service) {
-        $service->markSent($model, ['sent_at' => $at, 'method' => CmsContractSend::METHOD_EMAIL, 'recipient' => 'проверка']);
+    $sent = static function (CmsContract $model, int $at) use ($service, $stand) {
+        $service->markSent($model, ['sent_at' => $at, 'method' => CmsContractSend::METHOD_EMAIL, 'recipient' => 'проверка', 'files' => [$stand->token('sent.pdf')]]);
     };
     $unsigned = $contract(['status' => CmsContract::STATUS_DRAFT]);
     $sent($unsigned, $shift(-8));
@@ -223,9 +223,9 @@ try {
 
     // «Отправлен и не подписан»: not forever, and a child document is told as what it is.
     $run = $now + 40 * $day;
-    $sentDraft = static function (int $daysAgo, array $more = []) use ($contract, $service, $run, $day): CmsContract {
+    $sentDraft = static function (int $daysAgo, array $more = []) use ($contract, $service, $stand, $run, $day): CmsContract {
         $model = $contract(['status' => CmsContract::STATUS_DRAFT] + $more);
-        $service->markSent($model, ['sent_at' => CmsContract::today() + 40 * $day - $daysAgo * $day, 'method' => CmsContractSend::METHOD_EMAIL]);
+        $service->markSent($model, ['sent_at' => CmsContract::today() + 40 * $day - $daysAgo * $day, 'method' => CmsContractSend::METHOD_EMAIL, 'files' => [$stand->token('sent.pdf')]]);
 
         return $model;
     };

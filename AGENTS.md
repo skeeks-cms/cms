@@ -527,6 +527,16 @@ m261210_140000). The schedule `cms/contract/daily` needs cms-job (cms-agent
 refuses a job schedule without the `jobs` component and never runs its name as
 a command); without cms-job the console command is started by an own cron
 entry. Test: tests/contract-review-stand.php (CONTRACT_REVIEW_TEST=local).
+Step Д1-6 (10.12.2026, the clarity of the card): «Отметить отправку» is a
+record that a person sent the contract — the CRM sends nothing before Д2, and
+the window says so. The mark needs a file: `CmsContract::sentFileError()` (a
+file of the window, a chosen file, or the only file of the contract —
+`defaultSentFileId()`; several are never guessed), asked by
+`ContractActionForm` and by `ContractService::markSent()`, so the API follows.
+A draft card shows three steps (file → sent → signatures) marked from the
+contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
+`attach` → `ContractService::attach()` (the right of editing, a role, the feed
+entry `contract_file`). A test that marks a sending gives it a file.
 
 ## Contractor delivery address
 

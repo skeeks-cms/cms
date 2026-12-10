@@ -48,6 +48,9 @@ class ContractActionForm extends Model
     // «Расторгнуть»
     public $reason;
 
+    // «Прикрепить файл»
+    public $role = CmsContractFile::ROLE_DRAFT;
+
     public function init()
     {
         parent::init();
@@ -56,6 +59,10 @@ class ContractActionForm extends Model
         }
         if ($this->action === ContractService::ACTION_REFUSE && $this->ends_at === null && $this->contract && $this->contract->end_at) {
             $this->ends_at = (int)$this->contract->end_at;
+        }
+        // The only file of the contract is the one that was sent; several are chosen by the person.
+        if ($this->action === ContractService::ACTION_SENT && $this->storage_file_id === null && $this->contract) {
+            $this->storage_file_id = $this->contract->defaultSentFileId();
         }
     }
 
@@ -87,6 +94,9 @@ class ContractActionForm extends Model
             // The field always posts an empty value too: a list of tokens whatever came.
             [['files'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
             [['files'], 'validateFiles'],
+            [['files'], 'validateSentFile', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
+            [['files'], 'required', 'message' => 'Прикрепите файл.', 'when' => $is(ContractService::ACTION_ATTACH), 'whenClient' => $never],
+            [['role'], 'in', 'range' => array_keys(CmsContractFile::roles())],
             [['files'], 'validateSignProof', 'skipOnEmpty' => false,
                 'when' => $is(ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY), 'whenClient' => $never],
         ];
@@ -96,7 +106,7 @@ class ContractActionForm extends Model
     {
         $reason = $this->contract ? ContractService::instance()->denyReason((string)$this->action, $this->contract) : 'Договор не найден.';
         if ($reason !== null) {
-            $this->addError('date', $reason);
+            $this->addError($this->action === ContractService::ACTION_ATTACH ? 'files' : 'date', $reason);
         }
     }
 
@@ -105,6 +115,14 @@ class ContractActionForm extends Model
     {
         if ($this->contract && !$this->contract->ownsStorageFile((int)$this->{$attribute})) {
             $this->addError($attribute, CmsContract::FOREIGN_FILE_ERROR);
+        }
+    }
+
+    /** A sending is marked with a file: a new one, a chosen one or the only file of the contract. */
+    public function validateSentFile($attribute)
+    {
+        if ($this->contract && ($error = $this->contract->sentFileError((bool)$this->files, (int)$this->storage_file_id ?: null))) {
+            $this->addError($attribute, $error);
         }
     }
 
@@ -167,6 +185,7 @@ class ContractActionForm extends Model
             'side' => 'Кто заявил отказ',
             'ends_at' => 'Договор действует до',
             'reason' => 'Причина',
+            'role' => 'Что это за файл',
         ];
     }
 
@@ -217,6 +236,9 @@ class ContractActionForm extends Model
                 break;
             case ContractService::ACTION_REOPEN:
                 $service->reopen($this->contract);
+                break;
+            case ContractService::ACTION_ATTACH:
+                $service->attach($this->contract, $this->files, (string)$this->role);
                 break;
         }
 

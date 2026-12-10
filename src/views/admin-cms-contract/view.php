@@ -1,7 +1,7 @@
 <?php
 /**
- * The card of a contract: tiles (state, signatures, sending, term), actions,
- * the sides, files by roles, child documents, the history of sendings, the feed.
+ * The card of a contract: tiles (state, signatures, sending, term), the steps
+ * of a draft, actions, the sides, files by roles, child documents, the history of sendings, the feed.
  *
  * @var yii\web\View $this
  * @var \skeeks\cms\models\CmsContract $model
@@ -74,7 +74,8 @@ if ($isChild) {
 $actions = [];
 $pk = (int)$model->id;
 foreach ([
-    ContractService::ACTION_SENT => ['Отметить отправку', 'fas fa-paper-plane', $model->sent_at ? 'secondary' : 'primary'],
+    // A mark, not a sending: the CRM sends nothing here, so no «paper plane».
+    ContractService::ACTION_SENT => ['Отметить отправку', 'fas fa-clipboard-check', $model->sent_at ? 'secondary' : 'primary'],
     ContractService::ACTION_SIGN_OUR => ['Подписан нами', 'fas fa-signature', 'secondary'],
     ContractService::ACTION_SIGN_PARTY => ['Подписан контрагентом', 'fas fa-signature', 'secondary'],
     ContractService::ACTION_REFUSE => ['Заявлен отказ', 'fas fa-hourglass-half', 'secondary'],
@@ -85,6 +86,19 @@ foreach ([
         $actions[] = $button($label, ['/cms/admin-cms-contract/'.$id, 'pk' => $pk], $variant, 'small', $icon);
     }
 }
+
+// The steps of a draft: what is done is seen from the contract itself.
+$steps = [];
+if ($model->status === CmsContract::STATUS_DRAFT) {
+    $signed = (int)(bool)$model->signed_our_at + (int)(bool)$model->signed_party_at;
+    $noun = $isChild ? 'документа' : 'договора';
+    $steps = [
+        ['Приложите файл '.$noun, (bool)$model->contractFiles, ''],
+        ['Отправьте клиенту и отметьте отправку', (bool)$model->sent_at, 'CRM письмо не отправляет: отметка — запись о том, что вы отправили '.($isChild ? 'документ' : 'договор').' сами'],
+        ['Отметьте подписи: после второй '.($isChild ? 'документ' : 'договор').' станет действующим', $signed >= 2, $signed === 1 ? 'Отмечена одна из двух' : ''],
+    ];
+}
+$canAttach = $service->can(ContractService::ACTION_ATTACH, $model);
 
 $sideCard = static function (string $title, array $requisites, $link = '') use ($muted): string {
     if (!$requisites) {
@@ -166,6 +180,12 @@ $this->registerCss(<<<CSS
 .sx-contract-muted { color: var(--sx-color-text-muted); font-size: 13px; }
 .sx-contract-tile .sx-contract-muted { display: block; margin-top: 4px; }
 .sx-contract-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.sx-contract-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 20px; margin: 14px 0 0; padding: 10px 14px; list-style: none; border-radius: var(--sx-radius-md, 8px); background: var(--sx-color-surface-muted); }
+.sx-contract-step { display: flex; align-items: flex-start; gap: 8px; min-width: 0; color: var(--sx-color-text); font-size: 13px; }
+.sx-contract-step__mark { flex: 0 0 20px; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; line-height: 1; border: 1px solid var(--sx-color-border-strong); color: var(--sx-color-text-muted); background: var(--sx-color-surface); }
+.sx-contract-step--done { color: var(--sx-color-text-muted); }
+.sx-contract-step--done .sx-contract-step__mark { border-color: transparent; background: var(--sx-color-success-soft); color: var(--sx-color-success-on-soft); }
+.sx-contract-step .sx-contract-muted { display: block; font-size: 12px; }
 .sx-contract-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .sx-contract-side-card { padding: 14px; display: flex; flex-direction: column; gap: 4px; }
 .sx-contract-side-card__name { font-weight: 600; overflow-wrap: anywhere; }
@@ -182,7 +202,7 @@ $this->registerCss(<<<CSS
 .sx-contract-feed { margin-top: 12px; }
 @media (max-width: 1100px) { .sx-contract-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) {
-    .sx-contract-tiles, .sx-contract-sides { grid-template-columns: 1fr; }
+    .sx-contract-tiles, .sx-contract-sides, .sx-contract-steps { grid-template-columns: 1fr; }
     .sx-contract-files__role > .sx-contract-label { flex-basis: 100%; }
 }
 CSS
@@ -221,6 +241,19 @@ CSS
                 <?= $termHint !== '' ? $muted($termHint) : ''; ?>
             </div>
         </div>
+        <?php if ($steps) : ?>
+            <ol class="sx-contract-steps" aria-label="Шаги до действующего <?= $isChild ? 'документа' : 'договора'; ?>">
+                <?php foreach ($steps as $n => [$stepText, $stepDone, $stepHint]) : ?>
+                    <li class="sx-contract-step<?= $stepDone ? ' sx-contract-step--done' : ''; ?>">
+                        <span class="sx-contract-step__mark" aria-hidden="true"><?= $stepDone ? '<i class="fas fa-check"></i>' : $n + 1; ?></span>
+                        <span>
+                            <?= Html::encode($stepText); ?><?= $stepDone ? '<span class="sr-only"> — сделано</span>' : ''; ?>
+                            <?= $stepHint !== '' && !$stepDone ? $muted($stepHint) : ''; ?>
+                        </span>
+                    </li>
+                <?php endforeach; ?>
+            </ol>
+        <?php endif; ?>
         <?php if ($actions) : ?>
             <div class="sx-contract-actions"><?= implode('', $actions); ?></div>
         <?php endif; ?>
@@ -245,7 +278,12 @@ CSS
     <?php endif; ?>
 
     <section class="sx-contract-section">
-        <h3 class="sx-contract-section__title"><span>Файлы</span></h3>
+        <h3 class="sx-contract-section__title">
+            <span>Файлы</span>
+            <?php if ($canAttach) : ?>
+                <?= $button('Прикрепить файл', ['/cms/admin-cms-contract/'.ContractService::ACTION_ATTACH, 'pk' => $pk], 'secondary', 'small', 'fas fa-paperclip'); ?>
+            <?php endif; ?>
+        </h3>
         <?php if ($filesByRole = $model->filesByRole) : ?>
             <div class="sx-contract-files">
                 <?php foreach ($filesByRole as $role => $files) : ?>
@@ -258,7 +296,9 @@ CSS
                 <?php endforeach; ?>
             </div>
         <?php else : ?>
-            <?= $muted('Файлов нет. Прикрепите проект в форме договора; подписанные экземпляры добавляются при отметке подписи.'); ?>
+            <?= $muted($canAttach
+                ? 'Файлов нет. Прикрепите проект кнопкой «Прикрепить файл»; подписанные экземпляры добавляются при отметке подписи.'
+                : 'Файлов нет.'); ?>
         <?php endif; ?>
     </section>
 

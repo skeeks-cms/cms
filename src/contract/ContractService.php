@@ -32,6 +32,8 @@ class ContractService
     const ACTION_TERMINATE = 'terminate';
     const ACTION_REOPEN = 'reopen';
     const ACTION_DELETE = 'delete';
+    /** «Прикрепить файл» of the card: allowed to whoever may edit the contract. */
+    const ACTION_ATTACH = 'attach';
 
     public static function instance(): self
     {
@@ -53,6 +55,7 @@ class ContractService
         $status = $contract->status;
         switch ($action) {
             case self::ACTION_UPDATE:
+            case self::ACTION_ATTACH:
                 return $status === CmsContract::STATUS_TERMINATED ? 'Расторгнутый договор не редактируется.' : null;
             case self::ACTION_SENT:
                 return $status === CmsContract::STATUS_TERMINATED ? 'Договор расторгнут.' : null;
@@ -102,8 +105,12 @@ class ContractService
      * «Отметить отправку»: a history row (every sending, a repeated one too),
      * the summary in the contract, the snapshot of the requisites at the first one.
      *
+     * It is a record that a person sent the contract themselves: nothing is
+     * sent from here. The mark needs a file — CmsContract::sentFileError().
+     *
      * @param array $data sent_at (unix day), method (CmsContractSend::METHOD_*), edo_operator, edo_external_id,
-     *                    recipient, comment, storage_file_id (a file of the contract) or files (tokens of new files)
+     *                    recipient, comment, storage_file_id (a file of the contract) or files (tokens of new files);
+     *                    with neither — the only file of the contract
      */
     public function markSent(CmsContract $contract, array $data): CmsContractSend
     {
@@ -125,6 +132,11 @@ class ContractService
                     throw new ContractException(CmsContract::FOREIGN_FILE_ERROR);
                 }
                 $send->storage_file_id = (int)$data['storage_file_id'];
+            } elseif ($error = $contract->sentFileError(false, null)) {
+                // The mark records what was sent: without a file it is not accepted, by any method (the API too).
+                throw new ContractException($error);
+            } else {
+                $send->storage_file_id = $contract->defaultSentFileId();
             }
             if (!$send->save()) {
                 throw new ContractException(implode(' ', $send->getFirstErrors()) ?: 'Отправка не сохранена.');
@@ -146,6 +158,34 @@ class ContractService
             ContractFeed::write($contract, ContractFeed::TYPE_SENT, $comment, ['send_id' => (int)$send->id, 'method' => $send->method, 'sent_at' => (int)$send->sent_at]);
 
             return $send;
+        });
+    }
+
+    /**
+     * «Прикрепить файл» of the card: files with a role, without opening the
+     * form of the contract. The right is the one of editing the contract.
+     *
+     * @param string[] $tokens tokens of the temporary upload area
+     * @return CmsContractFile[]
+     */
+    public function attach(CmsContract $contract, array $tokens, string $role = CmsContractFile::ROLE_DRAFT): array
+    {
+        $this->guard(self::ACTION_ATTACH, $contract);
+        if (!isset(CmsContractFile::roles()[$role])) {
+            throw new ContractException('Выберите, что это за файл.');
+        }
+
+        return $this->transaction(function () use ($contract, $tokens, $role) {
+            $files = $contract->attachFiles($tokens, $role);
+            if (!$files) {
+                throw new ContractException('Прикрепите файл.');
+            }
+            $names = array_map(static fn(CmsContractFile $file) => (string)($file->storageFile ? ($file->storageFile->original_name ?: $file->storageFile->fileName) : ''), $files);
+            ContractFeed::write($contract, ContractFeed::TYPE_FILE,
+                (count($files) > 1 ? 'Прикреплены файлы' : 'Прикреплён файл').' («'.CmsContractFile::roleName($role).'»): '.implode(', ', array_filter($names)),
+                ['role' => $role, 'storage_file_ids' => array_map(static fn(CmsContractFile $file) => (int)$file->storage_file_id, $files)]);
+
+            return $files;
         });
     }
 

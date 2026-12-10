@@ -157,6 +157,12 @@ class CmsContract extends ActiveRecord
     /** A sending names a file of another contract. */
     const FOREIGN_FILE_ERROR = 'Выберите файл этого договора.';
 
+    /** A sending is marked only with a file: the mark records what exactly was sent. */
+    const SENT_FILE_ERROR = 'Приложите файл договора: отметка фиксирует, что именно отправлено.';
+
+    /** A sending of a contract with several files does not guess which one was sent. */
+    const SENT_FILE_CHOOSE_ERROR = 'У договора несколько файлов: выберите, какой из них отправлен, или приложите отправленный файл.';
+
     /** An additional agreement of an employee who does not see its contract cannot change the term of that contract. */
     const PARENT_HIDDEN_ERROR = 'Основной договор вам недоступен: изменить его срок нельзя.';
 
@@ -1267,6 +1273,35 @@ class CmsContract extends ActiveRecord
     public function ownsStorageFile(int $storageFileId): bool
     {
         return $storageFileId > 0 && CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'storage_file_id' => $storageFileId])->exists();
+    }
+
+    /**
+     * The file of a sending when the mark names none and brings no new one:
+     * the only file of the contract. Several files are not guessed (null).
+     */
+    public function defaultSentFileId(): ?int
+    {
+        $ids = CmsContractFile::find()->select('storage_file_id')->andWhere(['cms_contract_id' => (int)$this->id])->limit(2)->column();
+
+        return count($ids) === 1 ? (int)$ids[0] : null;
+    }
+
+    /**
+     * «Отметить отправку» needs a file (owner's decision 10.12.2026): a new
+     * one of the mark, a chosen file of the contract, or its only file. The
+     * one rule of the window (ContractActionForm) and of the service.
+     *
+     * @param bool     $hasNewFiles   the mark attaches files itself
+     * @param int|null $storageFileId the chosen file of the contract
+     * @return string|null the refusal; null — the sending has its file
+     */
+    public function sentFileError(bool $hasNewFiles, ?int $storageFileId): ?string
+    {
+        if ($hasNewFiles || $storageFileId || $this->defaultSentFileId()) {
+            return null;
+        }
+
+        return CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id])->exists() ? self::SENT_FILE_CHOOSE_ERROR : self::SENT_FILE_ERROR;
     }
 
     /** @return int[] the storage file ids of a role */

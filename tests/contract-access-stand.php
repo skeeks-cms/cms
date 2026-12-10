@@ -122,8 +122,8 @@ try {
     $stand->check($service->can(ContractService::ACTION_DELETE, $dealResponsible), 'администратор удаляет чужой черновик');
 
     // 5. The marks in a limited client feed: only of the contracts the employee sees.
-    $service->markSent($dealForeign, ['sent_at' => strtotime('today'), 'method' => 'email']);
-    $service->markSent($dealOwn, ['sent_at' => strtotime('today'), 'method' => 'paper']);
+    $service->markSent($dealForeign, ['sent_at' => strtotime('today'), 'method' => 'email', 'files' => [$stand->token('sent.pdf')]]);
+    $service->markSent($dealOwn, ['sent_at' => strtotime('today'), 'method' => 'paper', 'files' => [$stand->token('sent.pdf')]]);
     $stand->actAs($worker);
     $renderer = Yii::$app->skeeks->getLogRenderer(\skeeks\cms\contract\ContractFeed::TYPE_SENT);
     $table = \skeeks\cms\models\CmsLog::tableName();

@@ -34,6 +34,8 @@ class ContractFeed
     const TYPE_TERM_CHANGED = 'contract_term_changed';
     /** The daily job prolonged the term (ContractService::prolong()). */
     const TYPE_PROLONGED = 'contract_prolonged';
+    /** Files attached from the card (ContractService::attach()). */
+    const TYPE_FILE = 'contract_file';
 
     /** @return array log type => label */
     public static function labels(): array
@@ -47,6 +49,7 @@ class ContractFeed
             self::TYPE_REOPENED => 'Договор возвращён в работу',
             self::TYPE_TERM_CHANGED => 'Срок договора изменён',
             self::TYPE_PROLONGED => 'Договор продлён',
+            self::TYPE_FILE => 'К договору прикреплён файл',
         ];
     }
 

@@ -95,7 +95,8 @@ try {
 
     // 3. «Отметить отправку»: a history row per sending, the summary of the last one, the snapshot once.
     $logsBefore = (int)CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_SENT, 'sub_model_id' => $draft->id])->count();
-    $service->markSent($draft, ['sent_at' => $today - 3 * $day, 'method' => CmsContractSend::METHOD_EMAIL, 'recipient' => 'buh@example.test']);
+    $service->markSent($draft, ['sent_at' => $today - 3 * $day, 'method' => CmsContractSend::METHOD_EMAIL, 'recipient' => 'buh@example.test',
+        'files' => [$stand->token('sent.pdf')]]);
     $draft->refresh();
     $stand->check((int)$draft->getSends()->count() === 1 && (int)$draft->sent_at === $today - 3 * $day && $draft->send_method === CmsContractSend::METHOD_EMAIL,
         'отправка: строка истории и сводка в договоре');
@@ -204,7 +205,7 @@ try {
     $q = \skeeks\cms\models\queries\CmsContractQuery::class;
     $sent = $stand->contract($base + ['number' => 'К-1']);
     $stand->check(!$in($q::CONTROL_SENT_UNSIGNED, $sent) && !$in($q::CONTROL_NO_PARTY_SIGN, $sent) && !$in($q::CONTROL_NO_OUR_COPY, $sent), 'новый черновик не попадает в выборки контроля');
-    $service->markSent($sent, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_PAPER]);
+    $service->markSent($sent, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_PAPER, 'files' => [$stand->token('sent.pdf')]]);
     $stand->check($in($q::CONTROL_SENT_UNSIGNED, $sent), '«Отправлены, не подписаны»: отправлен без подписей');
     $service->signOur($sent, $today);
     $stand->check($in($q::CONTROL_SENT_UNSIGNED, $sent) && $in($q::CONTROL_NO_PARTY_SIGN, $sent), '«Нет подписи контрагента»: подписан только нами');
@@ -213,8 +214,7 @@ try {
     $service->signParty($sent, $today);
     $stand->check(!$in($q::CONTROL_SENT_UNSIGNED, $sent) && !$in($q::CONTROL_NO_PARTY_SIGN, $sent) && $in($q::CONTROL_NO_OUR_COPY, $sent),
         '«Нет нашего экземпляра»: подписан обеими, файла с обеими подписями нет');
-    $storageFileId = (int)(new yii\db\Query())->select('id')->from('{{%cms_storage_file}}')->orderBy(['id' => SORT_DESC])->limit(1)->scalar();
-    $db->createCommand()->insert('{{%cms_contract_file}}', ['cms_contract_id' => $sent->id, 'storage_file_id' => $storageFileId, 'role' => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH])->execute();
+    $storageFileId = (int)$sent->attachFiles([$stand->token('both.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)[0]->storage_file_id;
     $stand->check(!$in($q::CONTROL_NO_OUR_COPY, $sent), 'с файлом «Подписан обеими сторонами» договор уходит из выборки');
     // The deadline to refuse the prolongation is `notice_days` before the end; the reminder starts `remind_days` before it.
     $prolonged = static fn(int $endInDays, array $more = []) => $stand->contract($more + $base + ['number' => 'К-П'.$endInDays.count($more), 'status' => CmsContract::STATUS_ACTIVE,
@@ -225,7 +225,8 @@ try {
     $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(35, ['is_auto_prolong' => 0])), 'без автопродления отказываться не от чего: не в выборке');
     $stand->check(!$in('unknown', $sent), 'неизвестная выборка ничего не показывает');
 
-    // 7b. The window of an action always posts an empty files field: a mark without a file is saved.
+    // 7b. The window of an action always posts an empty files field: it is a list, not a 500. A sending
+    // needs a file (step Д1-6), the first signature does not.
     $noFile = $stand->contract($base + ['number' => 'К-Ф']);
     $window = static function (CmsContract $contract, string $actionId, array $input = []) use ($today) {
         $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $contract, 'action' => $actionId]);
@@ -233,13 +234,81 @@ try {
 
         return $form;
     };
-    foreach ([ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR] as $actionId) {
-        $form = $window($noFile, $actionId);
-        $stand->check($form->apply() === true && $form->files === [], 'окно «'.$actionId.'» без файла: отметка сохраняется');
+    $form = $window($noFile, ContractService::ACTION_SENT);
+    $stand->check($form->apply() === false && $form->files === [] && $form->getFirstError('files') === CmsContract::SENT_FILE_ERROR,
+        'окно «Отметить отправку» без файла: ошибка у поля файла');
+    foreach ([CmsContractSend::METHOD_EMAIL, CmsContractSend::METHOD_EDO, CmsContractSend::METHOD_PAPER] as $method) {
+        $refused = null;
+        try {
+            $service->markSent($noFile, ['sent_at' => $today, 'method' => $method, 'edo_operator' => 'Диадок', 'edo_external_id' => 'doc-0']);
+        } catch (ContractException $e) {
+            $refused = $e->getMessage();
+        }
+        $stand->check($refused === CmsContract::SENT_FILE_ERROR, 'служба отклоняет отметку отправки без файла тем же текстом: '.$method);
     }
     $noFile->refresh();
-    $stand->check($noFile->status === CmsContract::STATUS_DRAFT && $noFile->sent_at && $noFile->signed_our_at && !$noFile->getContractFiles()->exists(),
-        'отправка и первая подпись файла не требуют');
+    $stand->check(!$noFile->sent_at && !$noFile->snapshot_at && !$noFile->getSends()->exists(), 'отказ ничего не записал: ни отправки, ни сводки, ни снимка');
+    $form = $window($noFile, ContractService::ACTION_SENT, ['files' => [$token('sent.pdf')]]);
+    $stand->check($form->apply() === true, 'окно «Отметить отправку» с файлом в окне: отметка принята');
+    $noFile->refresh();
+    $sentFileId = (int)$noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SENT)[0];
+    $stand->check((int)$noFile->getSends()->one()->storage_file_id === $sentFileId, 'файл окна записан с ролью «Отправленный» и назван в отправке');
+    // With the only file of the contract nothing is chosen: the window and the service take it.
+    $form = $window($noFile, ContractService::ACTION_SENT);
+    $stand->check((int)$form->storage_file_id === $sentFileId && $form->apply() === true, 'с уже приложенным файлом отметка принята: единственный файл выбран сам');
+    $send = $service->markSent($noFile, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_PAPER]);
+    $stand->check((int)$send->storage_file_id === $sentFileId && (int)$noFile->getSends()->count() === 3, 'служба без названного файла берёт единственный файл договора');
+    $form = $window($noFile, ContractService::ACTION_SIGN_OUR);
+    $stand->check($form->apply() === true && $form->files === [], 'окно первой подписи без файла: отметка сохраняется');
+    $noFile->refresh();
+    $stand->check($noFile->status === CmsContract::STATUS_DRAFT && $noFile->sent_at && $noFile->signed_our_at && !$noFile->hasSignProof(),
+        'первая подпись файла не требует; отправленный файл подписи не подтверждает');
+
+    // Several files: the sent one is chosen, never guessed.
+    $several = $stand->contract($base + ['number' => 'К-Н']);
+    $severalIds = array_map(static fn($file) => (int)$file->storage_file_id, $several->attachFiles([$token('v1.docx'), $token('v2.docx')], \skeeks\cms\models\CmsContractFile::ROLE_DRAFT));
+    $form = $window($several, ContractService::ACTION_SENT);
+    $stand->check($form->storage_file_id === null && $form->apply() === false && $form->getFirstError('files') === CmsContract::SENT_FILE_CHOOSE_ERROR,
+        'несколько файлов и ни один не выбран: окно просит выбрать');
+    $refused = null;
+    try {
+        $service->markSent($several, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused === CmsContract::SENT_FILE_CHOOSE_ERROR && !$several->getSends()->exists(), 'служба при нескольких файлах без выбора отказывает');
+    $form = $window($several, ContractService::ACTION_SENT, ['storage_file_id' => (string)$severalIds[1]]);
+    $stand->check($form->apply() === true && (int)$several->getSends()->one()->storage_file_id === $severalIds[1], 'выбранный файл из нескольких: отметка принята');
+
+    // 7b-2. «Прикрепить файл» of the card (step Д1-6): the right of editing, the role, a feed entry.
+    $attachTo = $stand->contract($base + ['number' => 'К-Пр']);
+    $attach = static function (CmsContract $contract, array $input) {
+        $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $contract, 'action' => ContractService::ACTION_ATTACH]);
+        $form->load(['ContractAction' => $input]);
+
+        return $form;
+    };
+    $form = $attach($attachTo, ['files' => '']);
+    $stand->check($form->apply() === false && $form->hasErrors('files'), 'прикрепление без файла: ошибка у поля файла');
+    $form = $attach($attachTo, ['files' => [$token('project.docx')]]);
+    $stand->check($form->apply() === true && count($attachTo->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 1, 'прикрепление из карточки: роль по умолчанию — «Проект»');
+    $form = $attach($attachTo, ['files' => [$token('scan.pdf')], 'role' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN]);
+    $stand->check($form->apply() === true && count($attachTo->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)) === 1, 'прикрепление из карточки с выбранной ролью «Скан»');
+    $form = $attach($attachTo, ['files' => [$token('x.pdf')], 'role' => 'made-up']);
+    $stand->check($form->apply() === false && $form->hasErrors('role'), 'неизвестная роль не принимается');
+    $stand->check((int)CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_FILE, 'sub_model_id' => $attachTo->id])->count() === 2,
+        'каждое прикрепление — запись ленты «К договору прикреплён файл»');
+    $stand->check($service->can(ContractService::ACTION_ATTACH, $attachTo) === $service->can(ContractService::ACTION_UPDATE, $attachTo), 'право прикрепления — как на правку договора');
+    $closed = $stand->contract($base + ['number' => 'К-Р']);
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today], ['id' => $closed->id])->execute();
+    $closed = CmsContract::findOne($closed->id);
+    $refused = null;
+    try {
+        $service->attach($closed, [$token('late.pdf')]);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused !== null && !$service->can(ContractService::ACTION_ATTACH, $closed) && !$closed->getContractFiles()->exists(), 'к расторгнутому договору файл из карточки не прикрепляется');
 
     // 4b. Both signatures only with a confirmation (owner's decision 10.12.2026): a file «Подписан
     // обеими» or «Скан», or a sending through ЭДО with the number of the document.
@@ -265,7 +334,8 @@ try {
     $service->markSent($noFile, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'doc-77']);
     $stand->check($window($noFile, ContractService::ACTION_SIGN_PARTY)->apply() === true, 'вторая подпись без файла при отправке через ЭДО с номером');
     $noFile->refresh();
-    $stand->check($noFile->status === CmsContract::STATUS_ACTIVE && !$noFile->getContractFiles()->exists(), 'договор подписан обеими по номеру ЭДО, файлов нет');
+    $stand->check($noFile->status === CmsContract::STATUS_ACTIVE && !$noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)
+        && !$noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN), 'договор подписан обеими по номеру ЭДО, подписанного экземпляра и скана нет');
 
     // The file of the window itself is the confirmation, whichever signature is the second.
     foreach ([[ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY], [ContractService::ACTION_SIGN_PARTY, ContractService::ACTION_SIGN_OUR]] as $n => [$first, $second]) {
@@ -331,7 +401,7 @@ try {
     $byEdo = CmsContract::findOne((int)$noFile->id);
     $edoScan = $byEdo->attachFiles([$token('edo-scan.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_SCAN)[0];
     $byEdo->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [(int)$edoScan->storage_file_id => CmsContract::FILE_DELETE]]]);
-    $stand->check($byEdo->save() && !$byEdo->getContractFiles()->exists(), 'при отправке через ЭДО с номером скан можно удалить');
+    $stand->check($byEdo->save() && !$byEdo->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN), 'при отправке через ЭДО с номером скан можно удалить');
     $legacy = $stand->contract($base + ['number' => 'СТ-Л', 'status' => CmsContract::STATUS_ACTIVE]);
     $other = $legacy->attachFiles([$token('other.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_OTHER)[0];
     $legacy->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [(int)$other->storage_file_id => CmsContract::FILE_DELETE]]]);
