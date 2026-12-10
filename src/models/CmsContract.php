@@ -115,13 +115,26 @@ class CmsContract extends ActiveRecord
     const DAY = 86400;
 
     /**
-     * Files of the form by roles: role => ids of kept files and tokens of new
-     * ones (AttachmentsInputWidget). Null — the form did not send files, they
-     * stay as they are; a role that is not sent stays too.
+     * Files of the form: tokens of newly attached files (AttachmentsInputWidget)
+     * — they get the role $newFilesRole.
+     *
+     * @var array|string|null
+     */
+    public $newFiles;
+
+    /** @var string the role of $newFiles; «Проект» unless the form says otherwise */
+    public $newFilesRole = CmsContractFile::ROLE_DRAFT;
+
+    /**
+     * Files already attached, as the form sends them: storage file id => a
+     * role (the file moves to it) or FILE_DELETE (the file is removed). A file
+     * that is not named stays as it is.
      *
      * @var array|null
      */
-    public $roleFiles;
+    public $fileRoles;
+
+    const FILE_DELETE = '__delete';
 
     /**
      * An additional agreement changes the term of its contract (the optional
@@ -169,8 +182,8 @@ class CmsContract extends ActiveRecord
         parent::init();
         $this->on(self::EVENT_BEFORE_DELETE, [$this, '_beforeDeleteContract']);
         $this->on(self::EVENT_AFTER_DELETE, [$this, '_afterDeleteContract']);
-        $this->on(self::EVENT_AFTER_INSERT, [$this, '_saveRoleFiles']);
-        $this->on(self::EVENT_AFTER_UPDATE, [$this, '_saveRoleFiles']);
+        $this->on(self::EVENT_AFTER_INSERT, [$this, '_saveFormFiles']);
+        $this->on(self::EVENT_AFTER_UPDATE, [$this, '_saveFormFiles']);
         $this->on(self::EVENT_AFTER_INSERT, [$this, '_applyParentTerm']);
         $this->on(self::EVENT_AFTER_UPDATE, [$this, '_applyParentTerm']);
     }
@@ -478,7 +491,10 @@ class CmsContract extends ActiveRecord
             [['our_contractor_id', 'contractor_id'], 'validateContractor'],
             [['replaces_contract_id'], 'validateReplaces'],
 
-            [['roleFiles'], 'validateRoleFiles'],
+            [['newFiles'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
+            [['newFiles'], 'validateNewFiles'],
+            [['newFilesRole'], 'in', 'range' => array_keys(CmsContractFile::roles())],
+            [['fileRoles'], 'filter', 'filter' => static fn($value) => is_array($value) ? $value : null],
             [['parentStartAt', 'parentEndAt'], 'integer'],
             [['parentEndAt'], 'validateParentTerm', 'skipOnEmpty' => false],
         ]);
@@ -599,17 +615,11 @@ class CmsContract extends ActiveRecord
         }
     }
 
-    public function validateRoleFiles($attribute)
+    public function validateNewFiles($attribute)
     {
-        if (!is_array($this->roleFiles)) {
-            $this->roleFiles = null;
-            return;
-        }
-        foreach ($this->roleFiles as $role => $values) {
-            foreach ((array)$values as $value) {
-                if (is_string($value) && TemporaryUploads::isToken($value) && !TemporaryUploads::path($value)) {
-                    $this->addError($attribute, 'Файл «'.TemporaryUploads::name($value).'» устарел: прикрепите его заново.');
-                }
+        foreach ((array)$this->newFiles as $token) {
+            if (!TemporaryUploads::isToken($token) || !TemporaryUploads::path($token)) {
+                $this->addError($attribute, 'Файл «'.(TemporaryUploads::isToken($token) ? TemporaryUploads::name($token) : 'без имени').'» устарел: прикрепите его заново.');
             }
         }
     }
@@ -680,7 +690,8 @@ class CmsContract extends ActiveRecord
             'signed_party_at' => 'Подписан контрагентом',
             'sent_at' => 'Отправлен',
             'send_method' => 'Способ отправки',
-            'roleFiles' => 'Файлы',
+            'newFiles' => 'Файлы',
+            'newFilesRole' => 'Что это за файлы',
         ]);
     }
 
@@ -992,31 +1003,31 @@ class CmsContract extends ActiveRecord
         return $files;
     }
 
-    /** After a save of the form: the files of every sent role — new ones attached, removed ones deleted. */
-    public function _saveRoleFiles()
+    /** After a save of the form: roles changed, files removed, new files attached with their role. */
+    public function _saveFormFiles()
     {
-        if (!is_array($this->roleFiles)) {
-            return;
-        }
-        $roleFiles = $this->roleFiles;
-        $this->roleFiles = null;
-        foreach ($roleFiles as $role => $values) {
-            $role = (string)$role;
-            if ($role === '' || mb_strlen($role) > 32) {
-                continue;
-            }
-            $values = array_filter((array)$values, static fn($value) => is_scalar($value) && (string)$value !== '');
-            $keep = array_map('intval', array_filter($values, static fn($value) => ctype_digit((string)$value)));
-            foreach (CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'role' => $role])->all() as $file) {
-                if (!in_array((int)$file->storage_file_id, $keep, true)) {
+        $fileRoles = is_array($this->fileRoles) ? $this->fileRoles : [];
+        $newFiles = is_array($this->newFiles) ? $this->newFiles : [];
+        $this->fileRoles = $this->newFiles = null;
+        if ($fileRoles) {
+            // Only files of this contract; an unknown role is ignored.
+            foreach (CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'storage_file_id' => array_map('intval', array_keys($fileRoles))])->all() as $file) {
+                $role = (string)($fileRoles[(int)$file->storage_file_id] ?? '');
+                if ($role === self::FILE_DELETE) {
                     $storage = $file->storageFile;
                     $file->delete();
                     if ($storage) {
                         $storage->delete();
                     }
+                } elseif ($role !== $file->role && isset(CmsContractFile::roles()[$role])) {
+                    $file->role = $role;
+                    $file->save(false);
                 }
             }
-            $this->attachFiles(array_values(array_filter($values, static fn($value) => !ctype_digit((string)$value))), $role);
+            unset($this->contractFiles);
+        }
+        if ($newFiles) {
+            $this->attachFiles($newFiles, isset(CmsContractFile::roles()[$this->newFilesRole]) ? (string)$this->newFilesRole : CmsContractFile::ROLE_DRAFT);
         }
     }
 

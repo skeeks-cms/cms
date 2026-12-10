@@ -83,6 +83,8 @@ class ContractActionForm extends Model
             [['comment', 'reason'], 'string', 'max' => 5000],
             [['side'], 'in', 'range' => array_keys(CmsContract::sides())],
             [['ends_at'], 'validateEndsAt', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_REFUSE), 'whenClient' => $never],
+            // The field always posts an empty value too: a list of tokens whatever came.
+            [['files'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
             [['files'], 'validateFiles'],
         ];
     }
@@ -106,12 +108,7 @@ class ContractActionForm extends Model
 
     public function validateFiles($attribute)
     {
-        if (!is_array($this->files)) {
-            $this->files = [];
-            return;
-        }
-        $this->files = array_values(array_filter($this->files, static fn($value) => is_string($value) && $value !== ''));
-        foreach ($this->files as $token) {
+        foreach ((array)$this->files as $token) {
             if (!TemporaryUploads::isToken($token) || !TemporaryUploads::path($token)) {
                 $this->addError($attribute, 'Файл «'.(TemporaryUploads::isToken($token) ? TemporaryUploads::name($token) : 'без имени').'» устарел: прикрепите его заново.');
             }

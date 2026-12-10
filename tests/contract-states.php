@@ -221,6 +221,28 @@ try {
     $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(35, ['is_auto_prolong' => 0])), 'без автопродления отказываться не от чего: не в выборке');
     $stand->check(!$in('unknown', $sent), 'неизвестная выборка ничего не показывает');
 
+    // 7b. The window of an action always posts an empty files field: a mark without a file is saved.
+    $noFile = $stand->contract($base + ['number' => 'К-Ф']);
+    foreach ([ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY] as $actionId) {
+        $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $noFile, 'action' => $actionId]);
+        $form->load(['ContractAction' => ['date' => (string)$today, 'method' => CmsContractSend::METHOD_PAPER, 'files' => '']]);
+        $stand->check($form->apply() === true && $form->files === [], 'окно «'.$actionId.'» без файла: отметка сохраняется');
+    }
+    $noFile->refresh();
+    $stand->check($noFile->status === CmsContract::STATUS_ACTIVE && $noFile->sent_at && !$noFile->getContractFiles()->exists(), 'отметки без файлов: договор подписан обеими, файлов нет');
+
+    // 7c. Files of the form: the role of an attached file is changed or the file is removed; foreign files are not touched.
+    $db->createCommand()->insert('{{%cms_contract_file}}', ['cms_contract_id' => $noFile->id, 'storage_file_id' => $storageFileId, 'role' => \skeeks\cms\models\CmsContractFile::ROLE_OTHER])->execute();
+    $noFile->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$storageFileId => \skeeks\cms\models\CmsContractFile::ROLE_SCAN]]]);
+    $stand->check($noFile->save() && $noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN) === [$storageFileId], 'форма меняет роль прикреплённого файла');
+    $noFile->load(['CmsContract' => ['fileRoles' => [$storageFileId => 'нет такой роли']]]);
+    $stand->check($noFile->save() && $noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN) === [$storageFileId], 'неизвестная роль не применяется');
+    $foreignRows = (int)(new yii\db\Query())->from('{{%cms_contract_file}}')->where(['cms_contract_id' => $sent->id])->count('*', $db);
+    $lonelyFile = $stand->contract($base + ['number' => 'К-Ф2']);
+    $lonelyFile->load(['CmsContract' => ['fileRoles' => [$storageFileId => CmsContract::FILE_DELETE]]]);
+    $stand->check($lonelyFile->save() && (int)(new yii\db\Query())->from('{{%cms_contract_file}}')->where(['cms_contract_id' => $sent->id])->count('*', $db) === $foreignRows
+        && (new yii\db\Query())->from('{{%cms_storage_file}}')->where(['id' => $storageFileId])->exists($db), 'файл другого договора формой не удалить');
+
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');
     $lonely = $stand->contract($base + ['number' => 'Д-3']);

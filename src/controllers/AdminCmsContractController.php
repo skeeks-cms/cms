@@ -639,26 +639,56 @@ class AdminCmsContractController extends BackendModelStandartController
             ];
         }
 
+        // One field: new files with the role chosen for them («Проект» by default); attached files keep
+        // their role in a list where it can be changed or the file removed. Signed copies and what was
+        // sent normally come from the windows of the card.
+        // (the styles of the side switcher are not registered for a child document)
+        $this->view->registerCss('.sx-contract-form-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }'
+            .' .sx-contract-form-file-list { display: grid; gap: 8px; }'
+            .' .sx-contract-form-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }'
+            .' .sx-contract-form-file__name { flex: 1 1 220px; overflow-wrap: anywhere; }'
+            .' .sx-contract-form-file__role { flex: 0 1 280px; width: auto; }', [], 'sx-contract-form-files');
         $files = [];
-        foreach ($this->formFileRoles($model) as $role => $label) {
-            $id = 'sx-contract-files-'.$role;
+        if (!$model->isNewRecord && ($attached = $model->contractFiles)) {
+            $rows = '';
+            $roleItems = CmsContractFile::roles() + [CmsContract::FILE_DELETE => '— удалить файл —'];
+            foreach ($attached as $file) {
+                if (!$file->storageFile) {
+                    continue;
+                }
+                $rows .= Html::tag('div',
+                    Html::a(Html::encode((string)($file->storageFile->original_name ?: $file->storageFile->fileName)),
+                        \yii\helpers\Url::to(['/cms/admin-storage-files/download', 'pk' => $file->storage_file_id]),
+                        ['target' => '_blank', 'data-pjax' => 0, 'class' => 'sx-contract-form-file__name'])
+                    .Html::dropDownList(Html::getInputName($model, 'fileRoles').'['.(int)$file->storage_file_id.']', $file->role,
+                        $roleItems + [$file->role => CmsContractFile::roleName($file->role)],
+                        ['class' => 'form-control sx-contract-form-file__role', 'aria-label' => 'Что это за файл']),
+                    ['class' => 'sx-contract-form-file']);
+            }
             $files[] = [
                 'class' => HtmlBlock::class,
                 'content' => Html::tag('div',
-                    Html::tag('label', Html::encode($label), ['class' => 'control-label'])
-                    .Html::tag('div',
-                        AttachmentsInputWidget::widget([
-                            'id' => $id,
-                            'name' => Html::getInputName($model, 'roleFiles').'['.$role.']',
-                            'value' => $model->isNewRecord ? [] : $model->roleFileIds($role),
-                            // Several fields in one form: a dropped file has no single target.
-                            'drop' => false,
-                        ])
-                        .AttachmentsInputWidget::button(['for' => $id]),
-                        ['class' => 'sx-contract-form-files']),
+                    Html::tag('label', 'Прикреплённые файлы', ['class' => 'control-label']).Html::tag('div', $rows, ['class' => 'sx-contract-form-file-list']),
                     ['class' => 'col-12 form-group']),
             ];
         }
+        $files[] = [
+            'class' => HtmlBlock::class,
+            'content' => Html::tag('div',
+                Html::tag('label', $model->isNewRecord ? 'Файлы договора' : 'Добавить файлы', ['class' => 'control-label'])
+                .Html::tag('div',
+                    AttachmentsInputWidget::widget(['id' => 'sx-contract-files', 'name' => Html::getInputName($model, 'newFiles')])
+                    .AttachmentsInputWidget::button(['for' => 'sx-contract-files']),
+                    ['class' => 'sx-contract-form-files'])
+                .Html::tag('div', 'Можно перетащить файлы на форму. Подписанные экземпляры удобнее добавлять кнопками «Подписан нами» и «Подписан контрагентом» в карточке.', ['class' => 'hint-block']),
+                ['class' => 'col-12 form-group']),
+        ];
+        $files['newFilesRole'] = [
+            'class' => SelectField::class,
+            'allowNull' => false,
+            'items' => CmsContractFile::roles(),
+            'hint' => 'К чему относятся добавляемые файлы.',
+        ];
         $result['files'] = [
             'class' => FieldSet::class,
             'name' => 'Файлы',
@@ -679,17 +709,6 @@ class AdminCmsContractController extends BackendModelStandartController
         ];
 
         return $result;
-    }
-
-    /** The roles a form offers: a signed copy is attached by its action, here only when the contract is entered as ready. */
-    protected function formFileRoles(CmsContract $model): array
-    {
-        $roles = CmsContractFile::roles();
-        if ($model->isNewRecord) {
-            return array_intersect_key($roles, array_flip([CmsContractFile::ROLE_DRAFT, CmsContractFile::ROLE_SIGNED_BOTH, CmsContractFile::ROLE_SCAN, CmsContractFile::ROLE_OTHER]));
-        }
-
-        return $roles;
     }
 
     protected function sideField(string $modelClass, string $id, bool $frozen): array
@@ -759,6 +778,10 @@ class AdminCmsContractController extends BackendModelStandartController
 .sx-contract-side__btn.sx-active { border-color: var(--sx-color-accent); color: var(--sx-color-accent); font-weight: 600; }
 .field-cmscontract-cms_company_id, .field-cmscontract-cms_user_id { display: none; }
 .sx-contract-form-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sx-contract-form-file-list { display: grid; gap: 8px; }
+.sx-contract-form-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.sx-contract-form-file__name { flex: 1 1 220px; overflow-wrap: anywhere; }
+.sx-contract-form-file__role { flex: 0 1 280px; width: auto; }
 CSS
         );
         $this->view->registerJs(<<<JS
