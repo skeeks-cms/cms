@@ -314,6 +314,29 @@ try {
             'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH]);
         $stand->check($refusedChild && $child->save(), 'дочерний документ «'.$kind.'»: то же правило ('.json_encode($child->errors, JSON_UNESCAPED_UNICODE).')');
     }
+    // The last confirming file of a signed contract stays: not removed, not given another role; a replacement frees it.
+    $scanId = $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)[0];
+    $keepError = CmsContract::SIGN_PROOF_KEEP_ERROR;
+    foreach ([CmsContract::FILE_DELETE => 'удалить', \skeeks\cms\models\CmsContractFile::ROLE_OTHER => 'перевести в другую роль'] as $change => $what) {
+        $old->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$scanId => $change]]]);
+        $stand->check(!$old->save() && $old->getFirstError('newFiles') === $keepError && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN) === [$scanId],
+            'последний подтверждающий файл действующего договора нельзя '.$what);
+    }
+    $old->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$scanId => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH]]]);
+    $stand->check($old->save() && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH) === [$scanId], 'сменить «Скан» на «Подписан обеими» можно: подтверждение остаётся');
+    $old->load(['CmsContract' => ['newFiles' => [$token('new-scan.pdf')], 'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN, 'fileRoles' => [$scanId => CmsContract::FILE_DELETE]]]);
+    $stand->check($old->save() && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)) === 1 && !$old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH),
+        'замена одним запросом: новый скан прикреплён, прежний файл удалён');
+    // With an ЭДО number the files are free; a contract without any confirmation (entered before the rule) is edited freely.
+    $byEdo = CmsContract::findOne((int)$noFile->id);
+    $edoScan = $byEdo->attachFiles([$token('edo-scan.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_SCAN)[0];
+    $byEdo->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [(int)$edoScan->storage_file_id => CmsContract::FILE_DELETE]]]);
+    $stand->check($byEdo->save() && !$byEdo->getContractFiles()->exists(), 'при отправке через ЭДО с номером скан можно удалить');
+    $legacy = $stand->contract($base + ['number' => 'СТ-Л', 'status' => CmsContract::STATUS_ACTIVE]);
+    $other = $legacy->attachFiles([$token('other.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_OTHER)[0];
+    $legacy->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [(int)$other->storage_file_id => CmsContract::FILE_DELETE]]]);
+    $stand->check($legacy->save(), 'договор без подтверждения (внесён до правила): прочие файлы удаляются свободно');
+
     $plain = $enter(['number' => 'СТ-4', 'status' => CmsContract::STATUS_DRAFT, 'newFiles' => '']);
     $stand->check($plain->save(), 'черновик файла не требует');
     $plain->load(['CmsContract' => ['subject' => 'правка без подписей', 'newFiles' => '']]);

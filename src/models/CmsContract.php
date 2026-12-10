@@ -151,6 +151,9 @@ class CmsContract extends ActiveRecord
     /** @var bool set by ContractService: this save may change the status */
     private $_transition = false;
 
+    /** The text of the refusal to take the last confirming file away from a signed contract. */
+    const SIGN_PROOF_KEEP_ERROR = 'Договор подписан обеими сторонами: последний подтверждающий файл («Подписан обеими сторонами» или «Скан») нельзя удалить или перевести в другую роль. Сначала прикрепите другой подписанный экземпляр или скан.';
+
     /** The text of the refusal of «signed by both» without a confirmation. */
     const SIGN_PROOF_ERROR = 'Подпись обеих сторон отмечается с подтверждением: прикрепите файл «Подписан обеими сторонами» или «Скан» либо отметьте отправку через ЭДО с номером документа.';
 
@@ -581,6 +584,28 @@ class CmsContract extends ActiveRecord
         if ($error = $this->signProofError()) {
             // Under the files field: that is where the person fixes it.
             $this->addError('newFiles', $error);
+        } elseif ($this->losesSignProof()) {
+            $this->addError('newFiles', self::SIGN_PROOF_KEEP_ERROR);
+        }
+    }
+
+    /**
+     * Whether the files of the form being saved take the confirmation away
+     * from a signed contract: the last confirming file is removed or gets
+     * another role. A contract that had no confirmation (entered before the
+     * rule) is edited freely; a draft («Вернуть в работу») too.
+     */
+    public function losesSignProof(): bool
+    {
+        if ($this->isNewRecord || $this->status === self::STATUS_DRAFT || !is_array($this->fileRoles) || !$this->fileRoles || $this->hasSignProof()) {
+            return false;
+        }
+        [$fileRoles, $newFiles] = [$this->fileRoles, $this->newFiles];
+        $this->fileRoles = $this->newFiles = null;
+        try {
+            return $this->hasSignProof();
+        } finally {
+            [$this->fileRoles, $this->newFiles] = [$fileRoles, $newFiles];
         }
     }
 
