@@ -1,0 +1,356 @@
+<?php
+/**
+ * @link https://cms.skeeks.com/
+ * @copyright Copyright (c) 2010 SkeekS
+ * @license https://cms.skeeks.com/license/
+ */
+
+namespace skeeks\cms\contract;
+
+use skeeks\cms\crm\CrmAccess;
+use skeeks\cms\models\CmsContract;
+use skeeks\cms\models\CmsContractFile;
+use skeeks\cms\models\CmsContractSend;
+
+/**
+ * The actions of a contract (Д1: marks made by a person): a sending, the two
+ * signatures, a refusal, a termination, «Вернуть в работу», the term of the
+ * parent changed by an additional agreement. Every action is one transaction,
+ * changes the contract through save() (the model events run) and writes an
+ * entry to the feed (ContractFeed). The interface and the API call the same
+ * methods; can() is the one rule of what is allowed.
+ *
+ * A refusal by the rules is a ContractException with a text for the person.
+ */
+class ContractService
+{
+    const ACTION_UPDATE = 'update';
+    const ACTION_SENT = 'sent';
+    const ACTION_SIGN_OUR = 'sign-our';
+    const ACTION_SIGN_PARTY = 'sign-party';
+    const ACTION_REFUSE = 'refuse';
+    const ACTION_TERMINATE = 'terminate';
+    const ACTION_REOPEN = 'reopen';
+    const ACTION_DELETE = 'delete';
+
+    public static function instance(): self
+    {
+        // Through the container: a project may replace the class.
+        return \Yii::$container->get(self::class);
+    }
+
+    /**
+     * Why the action is not available for the contract; null — it is. The
+     * contract itself must be one the employee sees (the card and the API
+     * load it through forManager()).
+     *
+     * @param \skeeks\cms\models\User|null $user null — the acting employee; without one (the console) only the state decides
+     */
+    public function denyReason(string $action, CmsContract $contract, $user = null): ?string
+    {
+        $user = $user ?: CrmAccess::actingWorker();
+        $isAdmin = $user ? CrmAccess::instance()->isAdmin($user) : true;
+        $status = $contract->status;
+        switch ($action) {
+            case self::ACTION_UPDATE:
+                return $status === CmsContract::STATUS_TERMINATED ? 'Расторгнутый договор не редактируется.' : null;
+            case self::ACTION_SENT:
+                return $status === CmsContract::STATUS_TERMINATED ? 'Договор расторгнут.' : null;
+            case self::ACTION_SIGN_OUR:
+            case self::ACTION_SIGN_PARTY:
+                if ($status === CmsContract::STATUS_TERMINATED) {
+                    return 'Договор расторгнут.';
+                }
+                $signed = $action === self::ACTION_SIGN_OUR ? $contract->signed_our_at : $contract->signed_party_at;
+
+                return $signed ? 'Эта подпись уже отмечена.' : null;
+            case self::ACTION_REFUSE:
+                if ($contract->parent_id) {
+                    return 'Отказ заявляется по основному договору.';
+                }
+
+                return $status === CmsContract::STATUS_ACTIVE ? null : 'Отказ заявляется по действующему договору.';
+            case self::ACTION_TERMINATE:
+                if ($contract->parent_id) {
+                    return 'Расторгается основной договор.';
+                }
+
+                return in_array($status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true) ? null : 'Расторгнуть можно действующий договор.';
+            case self::ACTION_REOPEN:
+                if (!$isAdmin) {
+                    return 'Вернуть договор в работу может только администратор.';
+                }
+
+                return $status === CmsContract::STATUS_DRAFT ? 'Договор уже в работе.' : null;
+            case self::ACTION_DELETE:
+                if ($error = $contract->deleteError()) {
+                    return $error;
+                }
+
+                return $isAdmin || ($user && (int)$contract->created_by === (int)$user->id) ? null : 'Удалить договор может его автор или администратор.';
+        }
+
+        return 'Неизвестное действие.';
+    }
+
+    public function can(string $action, CmsContract $contract, $user = null): bool
+    {
+        return $this->denyReason($action, $contract, $user) === null;
+    }
+
+    /**
+     * «Отметить отправку»: a history row (every sending, a repeated one too),
+     * the summary in the contract, the snapshot of the requisites at the first one.
+     *
+     * @param array $data sent_at (unix day), method (CmsContractSend::METHOD_*), edo_operator, edo_external_id,
+     *                    recipient, comment, storage_file_id (a file of the contract) or files (tokens of new files)
+     */
+    public function markSent(CmsContract $contract, array $data): CmsContractSend
+    {
+        $this->guard(self::ACTION_SENT, $contract);
+
+        return $this->transaction(function () use ($contract, $data) {
+            $send = new CmsContractSend(['cms_contract_id' => (int)$contract->id]);
+            $send->setAttributes(array_intersect_key($data, array_flip(['sent_at', 'method', 'edo_operator', 'edo_external_id', 'recipient', 'comment'])), false);
+            if ($send->method !== CmsContractSend::METHOD_EDO) {
+                $send->edo_operator = null;
+                $send->edo_external_id = null;
+            }
+            $files = $contract->attachFiles((array)($data['files'] ?? []), CmsContractFile::ROLE_SENT);
+            if ($files) {
+                $send->storage_file_id = (int)$files[0]->storage_file_id;
+            } elseif (!empty($data['storage_file_id'])) {
+                // Only a file of this contract.
+                $owned = CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$contract->id, 'storage_file_id' => (int)$data['storage_file_id']])->exists();
+                $send->storage_file_id = $owned ? (int)$data['storage_file_id'] : null;
+            }
+            if (!$send->save()) {
+                throw new ContractException(implode(' ', $send->getFirstErrors()) ?: 'Отправка не сохранена.');
+            }
+
+            // The summary is the latest sending by its date, not the last one entered.
+            $last = $contract->getSends()->limit(1)->one() ?: $send;
+            $contract->sent_at = (int)$last->sent_at;
+            $contract->send_method = $last->method;
+            $contract->ensureSnapshot();
+            $this->save($contract);
+
+            $parts = [$send->methodName];
+            if ($send->method === CmsContractSend::METHOD_EDO) {
+                $parts[] = trim(($send->edo_operator ?: '').($send->edo_external_id ? ' № '.$send->edo_external_id : ''));
+            }
+            $comment = 'Отправлен '.$this->date((int)$send->sent_at).': '.mb_strtolower(implode(', ', array_filter($parts)))
+                .($send->recipient ? '. Кому: '.$send->recipient : '');
+            ContractFeed::write($contract, ContractFeed::TYPE_SENT, $comment, ['send_id' => (int)$send->id, 'method' => $send->method, 'sent_at' => (int)$send->sent_at]);
+
+            return $send;
+        });
+    }
+
+    /** «Подписан нами»: the date, optional files (role «Подписан нами»). */
+    public function signOur(CmsContract $contract, int $at, array $files = []): void
+    {
+        $this->sign($contract, self::ACTION_SIGN_OUR, $at, $files);
+    }
+
+    /** «Подписан контрагентом»: the date, optional files (role «Подписан обеими», a scan while we have not signed). */
+    public function signParty(CmsContract $contract, int $at, array $files = []): void
+    {
+        $this->sign($contract, self::ACTION_SIGN_PARTY, $at, $files);
+    }
+
+    private function sign(CmsContract $contract, string $action, int $at, array $files): void
+    {
+        $this->guard($action, $contract);
+        if ($at <= 0) {
+            throw new ContractException('Укажите дату подписания.');
+        }
+        $this->transaction(function () use ($contract, $action, $at, $files) {
+            $our = $action === self::ACTION_SIGN_OUR;
+            if ($our) {
+                $contract->signed_our_at = $at;
+                $role = $contract->signed_party_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SIGNED_OUR;
+            } else {
+                $contract->signed_party_at = $at;
+                $role = $contract->signed_our_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SCAN;
+            }
+            $contract->attachFiles($files, $role);
+            $contract->ensureSnapshot();
+
+            // Both signatures make a draft active (owner's decision 10.12.2026); the start is the day of the second one.
+            $activated = false;
+            if ($contract->status === CmsContract::STATUS_DRAFT && $contract->signed_our_at && $contract->signed_party_at) {
+                $contract->status = CmsContract::STATUS_ACTIVE;
+                if (!$contract->start_at) {
+                    $contract->start_at = max((int)$contract->signed_our_at, (int)$contract->signed_party_at);
+                }
+                $activated = true;
+            }
+            $this->save($contract, ['start_at']);
+
+            $comment = ($our ? 'Подписан нами ' : 'Подписан контрагентом ').$this->date($at)
+                .($activated ? '. Подписан обеими сторонами: '.($contract->parent_id ? 'документ' : 'договор').' действует с '.$this->date((int)$contract->start_at) : '');
+            ContractFeed::write($contract, $our ? ContractFeed::TYPE_SIGNED_OUR : ContractFeed::TYPE_SIGNED_PARTY, $comment,
+                ['signed_at' => $at, 'activated' => $activated]);
+        });
+    }
+
+    /**
+     * «Заявлен отказ»: the contract acts until $endsAt — by default the last
+     * day of the current term; a contract without a term needs the date.
+     *
+     * @param string $side CmsContract::SIDE_*
+     */
+    public function refuse(CmsContract $contract, int $at, string $side, ?int $endsAt = null): void
+    {
+        $this->guard(self::ACTION_REFUSE, $contract);
+        if (!isset(CmsContract::sides()[$side])) {
+            throw new ContractException('Укажите, кто заявил отказ.');
+        }
+        $endsAt = $endsAt ?: ($contract->end_at ? (int)$contract->end_at : null);
+        if ($at <= 0 || !$endsAt) {
+            throw new ContractException($at <= 0 ? 'Укажите дату отказа.' : 'Договор бессрочный: укажите дату, до которой он действует.');
+        }
+        $this->transaction(function () use ($contract, $at, $side, $endsAt) {
+            $contract->status = CmsContract::STATUS_REFUSAL;
+            $contract->refusal_at = $at;
+            $contract->refusal_side = $side;
+            $contract->ends_at_planned = $endsAt;
+            $this->save($contract);
+            ContractFeed::write($contract, ContractFeed::TYPE_REFUSAL,
+                'Отказ заявлен '.$this->date($at).' ('.($side === CmsContract::SIDE_OUR ? 'нами' : 'контрагентом').'). Договор действует до '.$this->date($endsAt),
+                ['refusal_at' => $at, 'side' => $side, 'ends_at_planned' => $endsAt]);
+        });
+    }
+
+    /** «Расторгнуть»: the date and the reason; the draft child documents are closed with it. */
+    public function terminate(CmsContract $contract, int $at, string $reason = ''): void
+    {
+        $this->guard(self::ACTION_TERMINATE, $contract);
+        if ($at <= 0) {
+            throw new ContractException('Укажите дату расторжения.');
+        }
+        $reason = trim($reason);
+        $this->transaction(function () use ($contract, $at, $reason) {
+            $contract->status = CmsContract::STATUS_TERMINATED;
+            $contract->terminated_at = $at;
+            $contract->termination_reason = $reason !== '' ? $reason : null;
+            $this->save($contract);
+            $closed = 0;
+            foreach ($contract->getChildren()->andWhere(['status' => CmsContract::STATUS_DRAFT])->all() as $child) {
+                $child->status = CmsContract::STATUS_TERMINATED;
+                $child->terminated_at = $at;
+                $child->termination_reason = 'Расторгнут основной договор';
+                $this->save($child);
+                $closed++;
+            }
+            ContractFeed::write($contract, ContractFeed::TYPE_TERMINATED,
+                'Расторгнут '.$this->date($at).($reason !== '' ? '. Причина: '.$reason : '').($closed ? '. Закрыто черновиков приложений и соглашений: '.$closed : ''),
+                ['terminated_at' => $at, 'closed_children' => $closed]);
+        });
+    }
+
+    /**
+     * «Вернуть в работу» (an administrator): back to a draft — the
+     * signatures, the refusal, the termination and the snapshot are cleared,
+     * so the sides may be corrected; the history of sendings stays.
+     */
+    public function reopen(CmsContract $contract): void
+    {
+        $this->guard(self::ACTION_REOPEN, $contract);
+        $this->transaction(function () use ($contract) {
+            $was = CmsContract::statuses()[$contract->status] ?? $contract->status;
+            $contract->status = CmsContract::STATUS_DRAFT;
+            foreach (['signed_our_at', 'signed_party_at', 'refusal_at', 'refusal_side', 'ends_at_planned', 'terminated_at', 'termination_reason'] as $attribute) {
+                $contract->{$attribute} = null;
+            }
+            $contract->dropSnapshot();
+            $this->save($contract);
+            ContractFeed::write($contract, ContractFeed::TYPE_REOPENED, 'Возвращён в работу (был: '.mb_strtolower((string)$was).'). Отметки подписей сняты.');
+        });
+    }
+
+    /**
+     * An additional agreement changes the term of its contract: the given
+     * dates are written to the parent (null — that date stays), the parent's
+     * feed gets «срок изменён доп. соглашением №». Other terms are never
+     * merged automatically.
+     */
+    public function changeParentTerm(CmsContract $addendum, ?int $startAt, ?int $endAt): void
+    {
+        $parent = $addendum->parent_id ? $addendum->parent : null;
+        if (!$parent || $addendum->child_kind !== CmsContract::CHILD_ADDENDUM) {
+            throw new ContractException('Срок основного договора меняет только дополнительное соглашение.');
+        }
+        if ($parent->status === CmsContract::STATUS_TERMINATED) {
+            throw new ContractException('Основной договор расторгнут.');
+        }
+        $newStart = $startAt ?: ($parent->start_at ? (int)$parent->start_at : null);
+        $newEnd = $endAt ?: ($parent->end_at ? (int)$parent->end_at : null);
+        if ($newStart && $newEnd && $newEnd < $newStart) {
+            throw new ContractException('Окончание срока не может быть раньше начала.');
+        }
+        if ($newStart === ($parent->start_at ? (int)$parent->start_at : null) && $newEnd === ($parent->end_at ? (int)$parent->end_at : null)) {
+            return;
+        }
+        $this->transaction(function () use ($addendum, $parent, $newStart, $newEnd) {
+            $term = fn(?int $start, ?int $end) => ($start ? 'с '.$this->date($start) : 'начало не указано').($end ? ' по '.$this->date($end) : ', бессрочно');
+            $before = $term($parent->start_at ? (int)$parent->start_at : null, $parent->end_at ? (int)$parent->end_at : null);
+            $parent->start_at = $newStart;
+            $parent->end_at = $newEnd;
+            $this->save($parent, ['start_at', 'end_at']);
+            ContractFeed::write($parent, ContractFeed::TYPE_TERM_CHANGED,
+                'Срок изменён доп. соглашением'.(trim((string)$addendum->number) !== '' ? ' № '.trim((string)$addendum->number) : '').': было '.$before.', стало '.$term($newStart, $newEnd),
+                ['addendum_id' => (int)$addendum->id, 'start_at' => $newStart, 'end_at' => $newEnd]);
+        });
+    }
+
+    private function guard(string $action, CmsContract $contract): void
+    {
+        if ($reason = $this->denyReason($action, $contract)) {
+            throw new ContractException($reason);
+        }
+    }
+
+    /**
+     * The inputs are checked by the action: the record is saved as is, with
+     * its events. $quiet — attributes the action changes and tells about in
+     * its own feed entry: the generic «Изменение данных» entry skips them.
+     */
+    private function save(CmsContract $contract, array $quiet = []): void
+    {
+        $log = $quiet ? $contract->getBehavior(\skeeks\cms\behaviors\CmsLogBehavior::class) : null;
+        $before = $log ? $log->no_log_fields : null;
+        if ($log) {
+            $log->no_log_fields = array_merge((array)$before, $quiet);
+        }
+        try {
+            if (!$contract->allowTransition()->save(false)) {
+                throw new \RuntimeException('Договор не сохранён.');
+            }
+        } finally {
+            if ($log) {
+                $log->no_log_fields = $before;
+            }
+        }
+    }
+
+    private function transaction(callable $work)
+    {
+        $transaction = \Yii::$app->db->beginTransaction();
+        try {
+            $result = $work();
+            $transaction->commit();
+
+            return $result;
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
+        }
+    }
+
+    private function date(int $time): string
+    {
+        return CmsContract::formatDay($time);
+    }
+}

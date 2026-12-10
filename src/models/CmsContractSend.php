@@ -1,0 +1,112 @@
+<?php
+/**
+ * @link https://cms.skeeks.com/
+ * @copyright Copyright (c) 2010 SkeekS
+ * @license https://cms.skeeks.com/license/
+ */
+
+namespace skeeks\cms\models;
+
+use skeeks\cms\base\ActiveRecord;
+use yii\helpers\ArrayHelper;
+
+/**
+ * One sending of a contract to the other side (a mark made by a person in
+ * Д1): every sending, a repeated one too, is a row; the last one is the
+ * summary `sent_at` / `send_method` of the contract. Written only by
+ * contract\ContractService::markSent().
+ *
+ * @property int                 $id
+ * @property int|null            $created_by
+ * @property int|null            $created_at
+ * @property int                 $cms_contract_id
+ * @property int                 $sent_at
+ * @property string              $method
+ * @property string|null         $edo_operator
+ * @property string|null         $edo_external_id
+ * @property string|null         $recipient
+ * @property int|null            $storage_file_id
+ * @property string|null         $comment
+ *
+ * @property CmsContract         $contract
+ * @property CmsStorageFile|null $storageFile
+ * @property string              $methodName
+ */
+class CmsContractSend extends ActiveRecord
+{
+    const METHOD_EMAIL = 'email';
+    const METHOD_EDO = 'edo';
+    const METHOD_PAPER = 'paper';
+
+    public static function tableName()
+    {
+        return '{{%cms_contract_send}}';
+    }
+
+    /** @return array method => label */
+    public static function methods(): array
+    {
+        return [
+            self::METHOD_EMAIL => 'Электронной почтой',
+            self::METHOD_EDO => 'Через ЭДО',
+            self::METHOD_PAPER => 'На бумаге',
+        ];
+    }
+
+    /** Short labels for lists and tiles. */
+    public static function methodShortNames(): array
+    {
+        return [
+            self::METHOD_EMAIL => 'почта',
+            self::METHOD_EDO => 'ЭДО',
+            self::METHOD_PAPER => 'бумага',
+        ];
+    }
+
+    public function rules()
+    {
+        return ArrayHelper::merge(parent::rules(), [
+            [['edo_operator', 'edo_external_id', 'recipient', 'comment'], 'trim'],
+            [['edo_operator', 'edo_external_id', 'recipient', 'comment', 'storage_file_id'], 'default', 'value' => null],
+            [['cms_contract_id', 'sent_at', 'method'], 'required'],
+            [['cms_contract_id', 'sent_at', 'storage_file_id'], 'integer'],
+            [['method'], 'in', 'range' => array_keys(self::methods())],
+            [['edo_operator', 'edo_external_id', 'recipient'], 'string', 'max' => 255],
+            [['comment'], 'string', 'max' => 5000],
+        ]);
+    }
+
+    public function attributeLabels()
+    {
+        return ArrayHelper::merge(parent::attributeLabels(), [
+            'sent_at' => 'Дата отправки',
+            'method' => 'Способ',
+            'edo_operator' => 'Оператор ЭДО',
+            'edo_external_id' => 'Номер документа в ЭДО',
+            'recipient' => 'Кому',
+            'storage_file_id' => 'Файл',
+            'comment' => 'Комментарий',
+        ]);
+    }
+
+    public function getMethodName(): string
+    {
+        return (string)(self::methods()[$this->method] ?? $this->method);
+    }
+
+    /**
+     * @return \yii\db\ActiveQuery
+     */
+    public function getContract()
+    {
+        return $this->hasOne(CmsContract::class, ['id' => 'cms_contract_id']);
+    }
+
+    /**
+     * @return \yii\db\ActiveQuery
+     */
+    public function getStorageFile()
+    {
+        return $this->hasOne(CmsStorageFile::class, ['id' => 'storage_file_id']);
+    }
+}

@@ -1,0 +1,198 @@
+<?php
+/**
+ * @link https://cms.skeeks.com/
+ * @copyright Copyright (c) 2010 SkeekS
+ * @license https://cms.skeeks.com/license/
+ */
+
+namespace skeeks\cms\contract;
+
+use skeeks\cms\models\CmsContract;
+use skeeks\cms\models\CmsContractFile;
+use skeeks\cms\models\CmsContractSend;
+use skeeks\cms\services\TemporaryUploads;
+use yii\base\Model;
+
+/**
+ * The input of one action of a contract (ContractService): the window of the
+ * card and the API fill it, validate() says everything the service would
+ * refuse — so a standard form shows it under the fields — and apply() runs
+ * the action.
+ */
+class ContractActionForm extends Model
+{
+    /** @var CmsContract */
+    public $contract;
+
+    /** @var string ContractService::ACTION_* */
+    public $action;
+
+    /** @var int|string|null the date of the action, a unix day */
+    public $date;
+
+    // «Отметить отправку»
+    public $method = CmsContractSend::METHOD_EMAIL;
+    public $edo_operator;
+    public $edo_external_id;
+    public $recipient;
+    public $storage_file_id;
+    public $comment;
+
+    /** @var array tokens of files attached in the window */
+    public $files = [];
+
+    // «Заявлен отказ»
+    public $side = CmsContract::SIDE_PARTY;
+    public $ends_at;
+
+    // «Расторгнуть»
+    public $reason;
+
+    public function init()
+    {
+        parent::init();
+        if ($this->date === null) {
+            $this->date = CmsContract::today();
+        }
+        if ($this->action === ContractService::ACTION_REFUSE && $this->ends_at === null && $this->contract && $this->contract->end_at) {
+            $this->ends_at = (int)$this->contract->end_at;
+        }
+    }
+
+    public function formName()
+    {
+        return 'ContractAction';
+    }
+
+    public function rules()
+    {
+        $is = fn(string ...$actions) => fn() => in_array($this->action, $actions, true);
+        $never = 'function () { return false; }';
+
+        return [
+            [['edo_operator', 'edo_external_id', 'recipient', 'comment', 'reason'], 'trim'],
+            // Never from the request: the window and the API set the action themselves.
+            [['!action'], 'validateAllowed', 'skipOnEmpty' => false],
+            [['date'], 'required', 'message' => 'Укажите дату.',
+                'when' => $is(ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY, ContractService::ACTION_REFUSE, ContractService::ACTION_TERMINATE),
+                'whenClient' => $never],
+            [['date', 'ends_at', 'storage_file_id'], 'integer'],
+            [['method'], 'required', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
+            [['method'], 'in', 'range' => array_keys(CmsContractSend::methods())],
+            [['edo_operator', 'edo_external_id', 'recipient'], 'string', 'max' => 255],
+            [['comment', 'reason'], 'string', 'max' => 5000],
+            [['side'], 'in', 'range' => array_keys(CmsContract::sides())],
+            [['ends_at'], 'validateEndsAt', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_REFUSE), 'whenClient' => $never],
+            [['files'], 'validateFiles'],
+        ];
+    }
+
+    public function validateAllowed($attribute)
+    {
+        $reason = $this->contract ? ContractService::instance()->denyReason((string)$this->action, $this->contract) : 'Договор не найден.';
+        if ($reason !== null) {
+            $this->addError('date', $reason);
+        }
+    }
+
+    public function validateEndsAt($attribute)
+    {
+        if (!$this->ends_at) {
+            $this->addError($attribute, 'Укажите дату, до которой действует договор.');
+        } elseif ($this->date && (int)$this->ends_at < (int)$this->date) {
+            $this->addError($attribute, 'Договор не может прекратиться раньше, чем заявлен отказ.');
+        }
+    }
+
+    public function validateFiles($attribute)
+    {
+        if (!is_array($this->files)) {
+            $this->files = [];
+            return;
+        }
+        $this->files = array_values(array_filter($this->files, static fn($value) => is_string($value) && $value !== ''));
+        foreach ($this->files as $token) {
+            if (!TemporaryUploads::isToken($token) || !TemporaryUploads::path($token)) {
+                $this->addError($attribute, 'Файл «'.(TemporaryUploads::isToken($token) ? TemporaryUploads::name($token) : 'без имени').'» устарел: прикрепите его заново.');
+            }
+        }
+    }
+
+    public function attributeLabels()
+    {
+        $dates = [
+            ContractService::ACTION_SENT => 'Дата отправки',
+            ContractService::ACTION_SIGN_OUR => 'Дата нашей подписи',
+            ContractService::ACTION_SIGN_PARTY => 'Дата подписи контрагента',
+            ContractService::ACTION_REFUSE => 'Отказ заявлен',
+            ContractService::ACTION_TERMINATE => 'Дата расторжения',
+        ];
+
+        return [
+            'date' => $dates[$this->action] ?? 'Дата',
+            'method' => 'Способ отправки',
+            'edo_operator' => 'Оператор ЭДО',
+            'edo_external_id' => 'Номер документа в ЭДО',
+            'recipient' => 'Кому',
+            'storage_file_id' => 'Какой файл отправлен',
+            'comment' => 'Комментарий',
+            'files' => 'Файлы',
+            'side' => 'Кто заявил отказ',
+            'ends_at' => 'Договор действует до',
+            'reason' => 'Причина',
+        ];
+    }
+
+    /** @return array storage file id => «Роль: имя файла» of the contract */
+    public function contractFileOptions(): array
+    {
+        $options = [];
+        foreach ($this->contract->contractFiles as $file) {
+            if ($file->storageFile) {
+                $options[(int)$file->storage_file_id] = CmsContractFile::roleName($file->role).': '.$file->storageFile->fileName;
+            }
+        }
+
+        return $options;
+    }
+
+    /** Runs the action; false — the input is not valid (the errors are in the form). */
+    public function apply(): bool
+    {
+        if (!$this->validate()) {
+            return false;
+        }
+        $service = ContractService::instance();
+        switch ($this->action) {
+            case ContractService::ACTION_SENT:
+                $service->markSent($this->contract, [
+                    'sent_at' => (int)$this->date,
+                    'method' => $this->method,
+                    'edo_operator' => $this->edo_operator,
+                    'edo_external_id' => $this->edo_external_id,
+                    'recipient' => $this->recipient,
+                    'comment' => $this->comment,
+                    'storage_file_id' => $this->storage_file_id,
+                    'files' => $this->files,
+                ]);
+                break;
+            case ContractService::ACTION_SIGN_OUR:
+                $service->signOur($this->contract, (int)$this->date, $this->files);
+                break;
+            case ContractService::ACTION_SIGN_PARTY:
+                $service->signParty($this->contract, (int)$this->date, $this->files);
+                break;
+            case ContractService::ACTION_REFUSE:
+                $service->refuse($this->contract, (int)$this->date, (string)$this->side, (int)$this->ends_at);
+                break;
+            case ContractService::ACTION_TERMINATE:
+                $service->terminate($this->contract, (int)$this->date, (string)$this->reason);
+                break;
+            case ContractService::ACTION_REOPEN:
+                $service->reopen($this->contract);
+                break;
+        }
+
+        return true;
+    }
+}
