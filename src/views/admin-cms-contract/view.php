@@ -283,6 +283,46 @@ CSS
             <?php endif; ?>
         </section>
 
+        <?php if (\skeeks\cms\models\CmsDeal::hasContractColumn()) : ?>
+            <?php
+            // The services of the contract the employee sees; the rest are only counted.
+            $dealsTotal = (int)$model->getDeals()->count();
+            $deals = $dealsTotal ? $model->getDeals()->forManager()->with('dealType')
+                ->orderBy(['is_active' => SORT_DESC, 'id' => SORT_DESC])->all() : [];
+            $dealsHidden = $dealsTotal - count($deals);
+            ?>
+            <section class="sx-contract-section">
+                <h3 class="sx-contract-section__title">
+                    <span>Услуги по договору</span>
+                    <?php if ($model->status !== CmsContract::STATUS_TERMINATED) : ?>
+                        <?= $button('Услуга', ['/cms/admin-cms-deal/create', 'CmsDeal' => array_filter([
+                            'cms_company_id' => $model->cms_company_id,
+                            'cms_user_id' => $model->cms_company_id ? null : $model->cms_user_id,
+                            'cms_contract_id' => $pk,
+                        ])], 'secondary', null, 'fa fa-plus'); ?>
+                    <?php endif; ?>
+                </h3>
+                <?php if ($deals) : ?>
+                    <div class="sx-contract-rows">
+                        <?php foreach ($deals as $deal) : ?>
+                            <?php $dealOver = $deal->is_active && $deal->end_at && time() > $deal->end_at; ?>
+                            <div class="sx-contract-row">
+                                <?= BackendEntityLink::widget(['controllerId' => '/cms/admin-cms-deal', 'modelId' => $deal->id, 'label' => $deal->asShortText]); ?>
+                                <?= $muted(trim(($deal->dealType ? $deal->dealType->name : '').($deal->moneyAsText && $deal->money->amount > 0 ? ' · '.$deal->moneyAsText : ''), ' ·')); ?>
+                                <?= Html::tag('span', !$deal->is_active ? 'Не активна' : ($dealOver ? 'Просрочена' : 'Активна'),
+                                    ['class' => 'sx-status'.(!$deal->is_active ? '' : ($dealOver ? ' sx-status--danger' : ' sx-status--success'))]); ?>
+                            </div>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endif; ?>
+                <?php if ($dealsHidden > 0) : ?>
+                    <?= $muted(($deals ? 'И ещё услуг, недоступных вам: ' : 'Услуг по договору, недоступных вам: ').$dealsHidden.'.'); ?>
+                <?php elseif (!$deals) : ?>
+                    <?= $muted('Услуг по этому договору нет. Договор выбирается в услуге, в блоке «Клиент».'); ?>
+                <?php endif; ?>
+            </section>
+        <?php endif; ?>
+
         <?php $replacedBy = $model->replacedBy; ?>
         <?php if ($model->replacesContract || $replacedBy) : ?>
             <section class="sx-contract-section">

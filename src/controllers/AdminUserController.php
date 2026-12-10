@@ -132,6 +132,7 @@ class AdminUserController extends BackendModelStandartController
                         'is_active',
                         'role',
                         'isOnline',
+                        'deals_no_contract',
                     ],
 
                     "disableAutoFilters" => [
@@ -145,12 +146,14 @@ class AdminUserController extends BackendModelStandartController
                             ['q', 'safe'],
                             ['isOnline', 'safe'],
                             ['role', 'safe'],
+                            ['deals_no_contract', 'safe'],
                             [['crm_responsible', 'crm_protection', 'crm_main_user', 'crm_employee', 'crm_created'], 'safe'],
                         ],
                         'attributeDefines' => [
                             'q',
                             'role',
                             'isOnline',
+                            'deals_no_contract',
                             'crm_responsible',
                             'crm_protection',
                             'crm_main_user',
@@ -221,6 +224,22 @@ class AdminUserController extends BackendModelStandartController
 
                                     }
 
+                                },
+                            ],
+
+                            // Д1-2: clients with acting personal services (without a company) that have no contract.
+                            'deals_no_contract' => [
+                                'class'    => BoolField::class,
+                                'label'    => 'Есть услуги без договора',
+                                'on apply' => function (QueryFiltersEvent $e) {
+                                    if (!$e->field->value || !\skeeks\cms\models\CmsDeal::hasContractColumn()) {
+                                        return;
+                                    }
+                                    $deals = \skeeks\cms\models\CmsDeal::tableName();
+                                    $e->dataProvider->query->andWhere(['exists', \skeeks\cms\models\CmsDeal::find()->forManager()
+                                        ->contractControl(\skeeks\cms\models\queries\CmsDealQuery::CONTRACT_ACTIVE_NONE)
+                                        ->select([$deals.'.id'])
+                                        ->andWhere([$deals.'.cms_company_id' => null, $deals.'.cms_user_id' => new Expression(CmsUser::tableName().'.id')])]);
                                 },
                             ],
 

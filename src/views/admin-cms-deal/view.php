@@ -47,6 +47,43 @@ $entityCard = static function ($controllerId, $entity, $title, $displayName, $su
     ]);
 };
 
+// The contract of the service (Д1-2) — the third card of «Участники»: the number, the date, the state and a
+// link; without a contract — «Договор не указан» and «Выбрать». The window is the hidden action `contract`.
+$contractCard = '';
+if (\skeeks\cms\models\CmsDeal::hasContractColumn()) {
+    $contract = $model->cms_contract_id ? $model->contract : null;
+    $chooseUrl = (string)\skeeks\cms\backend\helpers\BackendUrlHelper::createByParams(['/cms/admin-cms-deal/contract', 'pk' => $model->id])
+        ->enableEmptyLayout()->enableNoActions()->enableNoModelActions()->url;
+    $choose = static fn(string $label, string $class) => Html::a(Html::encode($label), $chooseUrl, [
+        'class'     => $class,
+        'data-pjax' => '0',
+        'onclick'   => 'new sx.classes.backend.widgets.Action('.\yii\helpers\Json::encode(['isOpenNewWindow' => true, 'url' => $chooseUrl, 'size' => 'small']).').go(); return false;',
+    ]);
+    $body = '<div class="sx-deal-entity-label">Договор</div>';
+    if ($contract && !$controller->seesContract($contract)) {
+        // A contract the employee does not see is not named.
+        $body .= '<div class="sx-deal-entity-title">Договор указан</div>'
+            .'<div class="sx-deal-entity-subtitle sx-deal-contract-meta"><span>Вам недоступен</span>'.$choose('Изменить', 'sx-deal-contract-change').'</div>';
+    } elseif ($contract) {
+        $state = $contract->state;
+        $tone = \skeeks\cms\models\CmsContract::stateTone($state);
+        $number = trim((string)$contract->number) !== '' ? '№ '.trim((string)$contract->number) : 'Без номера';
+        $date = $contract->contract_date && ($time = strtotime((string)$contract->contract_date)) ? ' от '.date('d.m.Y', $time) : '';
+        $title = BackendEntityLink::widget(['controllerId' => '/cms/admin-cms-contract', 'modelId' => $contract->id, 'label' => $number.$date]);
+        $body .= '<div class="sx-deal-entity-title">'.$title.'</div>'
+            .'<div class="sx-deal-entity-subtitle sx-deal-contract-meta">'
+            .Html::tag('span', Html::encode(\skeeks\cms\models\CmsContract::stateName($state)), ['class' => trim('sx-status '.($tone ? 'sx-status--'.$tone : ''))])
+            .$choose('Изменить', 'sx-deal-contract-change')
+            .'</div>';
+    } else {
+        $body .= '<div class="sx-deal-entity-title sx-deal-muted">Договор не указан</div>'
+            .'<div class="sx-deal-entity-subtitle">'.$choose('Выбрать', 'sx-button sx-button--secondary sx-button--sm').'</div>';
+    }
+    $contractCard = '<div class="sx-surface sx-deal-entity'.($contract ? '' : ' sx-deal-entity--empty').'">'
+        .'<div class="sx-deal-entity-icon"><i class="fas fa-file-signature"></i></div>'
+        .'<div class="sx-deal-entity-body">'.$body.'</div></div>';
+}
+
 $isExpired = $model->is_active && $model->end_at && time() > $model->end_at;
 if (!$model->is_active) {
     $statusTitle = 'Не активна';
@@ -131,8 +168,21 @@ $this->registerCss(<<<CSS
 }
 .sx-deal-entities {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
     gap: 12px;
+}
+.sx-deal-contract-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+}
+.sx-deal-contract-change {
+    color: var(--sx-color-text-muted);
+    font-size: 13px;
+}
+.sx-deal-entity--empty {
+    border-style: dashed;
 }
 .sx-deal-entity,
 .sx-deal-entity-link {
@@ -253,6 +303,7 @@ CSS
                 <?php if ($model->user) : ?>
                     <?= $entityCard('/cms/admin-user', $model->user, 'Контакт', $model->user->shortDisplayName, $model->user->email ?: $model->user->phone, 'fa fa-user'); ?>
                 <?php endif; ?>
+                <?= $contractCard; ?>
             </div>
         </section>
     <?php endif; ?>

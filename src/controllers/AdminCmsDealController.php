@@ -175,6 +175,42 @@ class AdminCmsDealController extends BackendModelStandartController
                     \Yii::$app->get('dealAccess')->moveResource($resource->type, (int)$resource->id, CmsDeal::findOne((int)$event->sender->formModels['move']->to_deal_id));
                 },
             ],
+            // The contract of the service chosen from the card (Д1-2): only this field is validated and saved.
+            'contract' => [
+                'class'          => \skeeks\cms\backend\actions\BackendModelUpdateAction::class,
+                'name'           => 'Договор услуги',
+                'isVisible'      => false,
+                'size'           => \skeeks\cms\backend\actions\BackendModelUpdateAction::SIZE_SMALL,
+                'buttons'        => ['save'],
+                'successMessage' => 'Договор услуги сохранён',
+                'fields'         => [$this, 'contractFields'],
+                'accessCallback' => function () {
+                    return $this->model && CmsDeal::hasContractColumn();
+                },
+                'on initFormModels' => function (Event $event) {
+                    $form = new \yii\base\DynamicModel(['cms_contract_id' => $this->model->cms_contract_id ?: '']);
+                    $form->setAttributeLabels(['cms_contract_id' => 'Договор']);
+                    $form->addRule(['cms_contract_id'], 'integer');
+                    // The rule of the service itself: the same client, a main contract, one the employee may choose.
+                    // Yii binds an inline rule to the form model (so it cannot be static): the service comes through `use`.
+                    $deal = $this->model;
+                    $form->addRule(['cms_contract_id'], function ($attribute) use ($form, $deal) {
+                        $deal->cms_contract_id = (int)$form->{$attribute} ?: null;
+                        if (!$deal->validate(['cms_contract_id'])) {
+                            $form->addError($attribute, (string)$deal->getFirstError('cms_contract_id'));
+                        }
+                    }, ['skipOnEmpty' => false]);
+                    $event->sender->formModels = ['link' => $form];
+                },
+                'on beforeSave' => function (Event $event) {
+                    $event->sender->isSaveFormModels = false;
+                    $deal = $this->model;
+                    $deal->cms_contract_id = (int)$event->sender->formModels['link']->cms_contract_id ?: null;
+                    if (!$deal->save(false, ['cms_contract_id'])) {
+                        throw new \yii\base\UserException('Договор услуги не сохранён.');
+                    }
+                },
+            ],
             'log' => [
                 'class' => BackendModelLogAction::class,
             ],
@@ -201,14 +237,30 @@ class AdminCmsDealController extends BackendModelStandartController
                         'name',
                         'cms_deal_type_id',
                         'is_active',
+                        'contract_control',
                     ],
 
                     'filtersModel' => [
+                        'rules' => [
+                            [['contract_control'], 'safe'],
+                        ],
+                        'attributeDefines' => ['contract_control'],
                         'fields' => [
                             'is_active' => [
                                 'field' => [
                                     'class' => BoolField::class,
                                 ],
+                            ],
+                            // The control of contracts (Д1-2): «Без договора» and the ready tabs of the section.
+                            'contract_control' => [
+                                'class' => SelectField::class,
+                                'label' => 'Договор',
+                                'items' => \skeeks\cms\models\queries\CmsDealQuery::contractControls(),
+                                'on apply' => static function (\skeeks\cms\queryfilters\QueryFiltersEvent $e) {
+                                    if ((string)$e->field->value !== '') {
+                                        $e->dataProvider->query->contractControl((string)$e->field->value);
+                                    }
+                                },
                             ],
                         ],
                     ],
@@ -252,6 +304,9 @@ class AdminCmsDealController extends BackendModelStandartController
                         ]);
 
                         $query->forManager();
+                        if (CmsDeal::hasContractColumn()) {
+                            $query->with('contract');
+                        }
 
                     },
 
@@ -286,6 +341,8 @@ class AdminCmsDealController extends BackendModelStandartController
 
                         'client',
 
+                        'contract',
+
                         //'is_periodic',
                         //'is_active',
                         //'is_auto',
@@ -295,6 +352,37 @@ class AdminCmsDealController extends BackendModelStandartController
                     ],
                     'columns'        => [
 
+                        // The contract of the service (Д1-2): its number and state; a contract the employee does not see is not opened.
+                        'contract' => [
+                            'format' => 'raw',
+                            'label'  => 'Договор',
+                            'attribute' => 'cms_contract_id',
+                            'value'  => function (CmsDeal $cmsDeal) {
+                                $muted = static fn(string $text) => Html::tag('span', Html::encode($text), ['class' => 'sx-collection-cell__secondary']);
+                                $contract = CmsDeal::hasContractColumn() && $cmsDeal->cms_contract_id ? $cmsDeal->contract : null;
+                                if (!$contract) {
+                                    return $muted('Без договора');
+                                }
+                                if (!$this->seesContract($contract)) {
+                                    // A contract the employee does not see is not named.
+                                    return $muted('Указан, вам недоступен');
+                                }
+                                $number = trim((string)$contract->number) !== '' ? '№ '.trim((string)$contract->number) : 'без номера';
+                                $state = $contract->state;
+                                $tone = \skeeks\cms\models\CmsContract::stateTone($state);
+                                $link = BackendEntityLink::widget([
+                                    'controllerId' => '/cms/admin-cms-contract',
+                                    'modelId'      => $contract->id,
+                                    'label'        => $number,
+                                    'options'      => ['aria-label' => (string)$contract->asText],
+                                ]);
+
+                                return Html::tag('div',
+                                    Html::tag('span', $link)
+                                    .Html::tag('span', Html::encode(\skeeks\cms\models\CmsContract::stateName($state)), ['class' => trim('sx-status '.($tone ? 'sx-status--'.$tone : ''))]),
+                                    ['class' => 'sx-collection-cell sx-collection-cell--stack']);
+                            },
+                        ],
 
                         'client' => [
                             'format' => 'raw',
@@ -421,7 +509,7 @@ class AdminCmsDealController extends BackendModelStandartController
 
                         'customName' => [
                             'format' => 'raw',
-                            'label'  => 'Договор',
+                            'label'  => 'Услуга',
                             'value'  => function (CmsDeal $cmsDeal, $key, $index) {
                                 $reuslt = "<div class='sx-collection-cell sx-collection-cell--stack'>";
                                 $dateName = "Закончится";
@@ -641,6 +729,55 @@ class AdminCmsDealController extends BackendModelStandartController
             $result[(int)$deal->id] = $deal->name.($deal->dealType ? ' — '.$deal->dealType->name : '').($deal->is_active ? '' : ' (не активна)');
         }
         return $result;
+    }
+
+    /** The contract is opened only by an employee who sees it (CmsContractQuery::forManager()); memoized per request. */
+    public function seesContract(\skeeks\cms\models\CmsContract $contract): bool
+    {
+        static $memo = [];
+        $id = (int)$contract->id;
+        if (!isset($memo[$id])) {
+            $memo[$id] = \skeeks\cms\models\CmsContract::find()->forManager()
+                ->andWhere([\skeeks\cms\models\CmsContract::tableName().'.id' => $id])->exists();
+        }
+
+        return $memo[$id];
+    }
+
+    /** \return array contract id => «Договор № 12 от 10.12.2026 — действует» of the client of the service */
+    public function contractOptions(CmsDeal $model): array
+    {
+        $result = [];
+        // The linked contract the employee does not see stays the chosen value, unnamed: saving the window must not unlink it.
+        if ($model->cms_contract_id && $model->contract && !$this->seesContract($model->contract)) {
+            $result[(int)$model->cms_contract_id] = 'Текущий договор (вам недоступен)';
+        }
+        foreach ($model->availableContracts()->orderBy([\skeeks\cms\models\CmsContract::tableName().'.id' => SORT_DESC])->all() as $contract) {
+            $result[(int)$contract->id] = $contract->asText.' — '.mb_strtolower($contract->stateName);
+        }
+
+        return $result;
+    }
+
+    public function contractFields($action)
+    {
+        $model = $this->model;
+        $options = $this->contractOptions($model);
+        $create = (string)\skeeks\cms\backend\helpers\BackendUrlHelper::createByParams([
+            '/cms/admin-cms-contract/create',
+            'CmsContract' => array_filter(['cms_company_id' => $model->cms_company_id, 'cms_user_id' => $model->cms_company_id ? null : $model->cms_user_id]),
+        ])->enableEmptyLayout()->url;
+        $createLink = Html::a('Создать договор', $create, ['target' => '_blank', 'data-pjax' => 0]);
+
+        return [
+            'link.cms_contract_id' => [
+                'class' => SelectField::class,
+                'items' => $options,
+                'hint'  => $options
+                    ? 'Основные договоры этого клиента. Пусто — услуга без договора. '.$createLink
+                    : 'У клиента нет договоров, которые можно выбрать. '.$createLink,
+            ],
+        ];
     }
 
     public function clientOpenFields($action)
@@ -868,12 +1005,26 @@ JS
 
                     // The deal of the service (owner's decision 29.10.2026).
                     'cms_lead_id' => $model->hasAttribute('cms_lead_id') ? \skeeks\cms\crm\LeadLinkField::config($model) : null,
+
+                    // The contract of the service (Д1-2): main contracts of the chosen client (CmsDeal::availableContracts()).
+                    // A linked contract the employee does not see is neither named nor offered for a change here.
+                    'cms_contract_id' => !CmsDeal::hasContractColumn() ? null
+                        : ($model->cms_contract_id && $model->contract && !$this->seesContract($model->contract)
+                            ? [
+                                'class'   => HtmlBlock::class,
+                                'content' => Html::tag('div', Html::tag('p', 'Договор услуги указан, но вам недоступен: его видит сотрудник с полным доступом к клиенту.',
+                                    ['class' => 'sx-collection-cell__secondary']), ['class' => 'col-12']),
+                            ]
+                            : $this->contractField($model)),
                 ],
             ],
 
         ];
         if (!$model->hasAttribute('cms_lead_id')) {
             unset($result['client']['fields']['cms_lead_id']);
+        }
+        if (!CmsDeal::hasContractColumn()) {
+            unset($result['client']['fields']['cms_contract_id']);
         }
 
 
@@ -957,6 +1108,51 @@ JS
         return $result;
     }
 
+
+    /**
+     * The field «Договор» of the form: the client inputs of the form narrow the
+     * contracts while the client is being chosen (as LeadLinkField does for the
+     * deal); the server rule is CmsDeal::validateContract().
+     */
+    protected function contractField(CmsDeal $model): array
+    {
+        $companyInput = Html::getInputId($model, 'cms_company_id');
+        $userInput = Html::getInputId($model, 'cms_user_id');
+
+        return [
+            'class'        => WidgetField::class,
+            'widgetClass'  => AjaxSelectModel::class,
+            'hint'         => 'Договор, по которому оказывается услуга: основной договор этого клиента. Можно оставить пустым.',
+            'widgetConfig' => [
+                'modelClass'  => \skeeks\cms\models\CmsContract::class,
+                'searchQuery' => function ($word = '') use ($model) {
+                    $request = \Yii::$app->request;
+                    $companyId = (int)($request->get('cms_company_id') ?: ($request->get('cms_user_id') ? 0 : $model->cms_company_id));
+                    $userId = (int)($request->get('cms_user_id') ?: $model->cms_user_id);
+                    // A service with the chosen client: its own rule gives the contracts.
+                    $probe = new CmsDeal(['cms_company_id' => $companyId ?: null, 'cms_user_id' => $companyId ? null : ($userId ?: null)]);
+                    $probe->setOldAttribute('cms_contract_id', $model->getOldAttribute('cms_contract_id'));
+                    $query = $probe->availableContracts();
+                    if ($word) {
+                        $query->search($word);
+                    }
+
+                    return $query->orderBy([\skeeks\cms\models\CmsContract::tableName().'.id' => SORT_DESC]);
+                },
+                'pluginOptions' => [
+                    'ajax' => [
+                        // The visible client input wins: the switcher «Компания / Клиент» hides the other one.
+                        'data' => new \yii\web\JsExpression('function(params) {
+                            var c = $("#'.$companyInput.'"), u = $("#'.$userInput.'");
+                            var company = c.length && c.closest(".form-group").is(":visible") ? c.val() : "";
+                            var user = !company && u.length && u.closest(".form-group").is(":visible") ? u.val() : "";
+                            return {q: params.term, cms_company_id: company || "", cms_user_id: user || ""};
+                        }'),
+                    ],
+                ],
+            ],
+        ];
+    }
 
     public function bills()
     {

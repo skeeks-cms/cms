@@ -307,7 +307,7 @@ class AdminCmsContractController extends BackendModelStandartController
                 return [];
             },
             'defaultOrder' => ['id' => SORT_DESC],
-            'visibleColumns' => ['checkbox', 'actions', 'number', 'client', 'state', 'sign', 'sent', 'term', 'worker_id'],
+            'visibleColumns' => ['checkbox', 'actions', 'number', 'client', 'state', 'sign', 'sent', 'term', 'deals', 'worker_id'],
             'columns' => [
                 'number' => [
                     'label' => 'Договор',
@@ -434,6 +434,34 @@ class AdminCmsContractController extends BackendModelStandartController
                 'worker_id' => [
                     'label' => 'Ответственный',
                     'value' => static fn(CmsContract $model) => $model->worker ? $model->worker->shortDisplayName : '',
+                ],
+                // The number of services under the contract (Д1-2); the column is counted only when shown.
+                'deals' => [
+                    'label' => 'Услуги',
+                    'attribute' => 'countDeals',
+                    'format' => 'raw',
+                    'value' => static function (CmsContract $model) use ($muted) {
+                        $count = (int)($model->raw_row['countDeals'] ?? 0);
+
+                        return $count ? Html::tag('span', Html::encode($count.' шт.'), ['class' => 'sx-collection-cell sx-collection-cell--metric']) : $muted('нет');
+                    },
+                    'beforeCreateCallback' => static function ($gridView) {
+                        if (!\skeeks\cms\models\CmsDeal::hasContractColumn()) {
+                            return;
+                        }
+                        $query = $gridView->dataProvider->query;
+                        if ($query->select === null) {
+                            $query->select([CmsContract::tableName().'.*']);
+                        }
+                        $query->addSelect(['countDeals' => \skeeks\cms\models\CmsDeal::find()->select(['count(*)'])
+                            ->andWhere(['cms_contract_id' => new \yii\db\Expression(CmsContract::tableName().'.id')])]);
+                        $gridView->sortAttributes['countDeals'] = [
+                            'asc' => ['countDeals' => SORT_ASC],
+                            'desc' => ['countDeals' => SORT_DESC],
+                            'label' => '',
+                            'default' => SORT_DESC,
+                        ];
+                    },
                 ],
             ],
         ];

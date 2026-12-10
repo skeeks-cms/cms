@@ -198,6 +198,7 @@ HTML
                                 'label'    => "Готовый фильтр",
                                 'items'    => [
                                     'overdue_deals'  => 'Есть просроченные услуги',
+                                ] + (CmsDeal::hasContractColumn() ? ['deals_no_contract' => 'Есть услуги без договора'] : []) + [
                                     'has_tasks'      => 'Есть дела и задачи',
                                     'has_tasks_for_me'      => 'Есть дела и задачи для меня',
                                     'not_paid_bills' => 'Есть неоплаченные счета',
@@ -235,6 +236,11 @@ HTML
                                             'countDealsFilter',
                                             0,
                                         ]);
+                                    } elseif ($e->field->value == 'deals_no_contract' && CmsDeal::hasContractColumn()) {
+                                        // Д1-2: acting services of the company without a contract, among those the employee sees.
+                                        $query->andWhere(['exists', CmsDeal::find()->forManager()->contractControl(\skeeks\cms\models\queries\CmsDealQuery::CONTRACT_ACTIVE_NONE)
+                                            ->select([CmsDeal::tableName().'.id'])
+                                            ->andWhere([CmsDeal::tableName().'.cms_company_id' => new Expression(CmsCompany::tableName().".id")])]);
                                     } elseif ($e->field->value == 'has_tasks') {
                                         $deals = CmsTask::find()
                                             ->select([
@@ -390,6 +396,7 @@ HTML
                         'custom',
                         'managers',
                         'countDeals',
+                        'countContracts',
                         'countNotPaidBills',
                         'countTasks',
                         /*'contacts',
@@ -518,6 +525,37 @@ HTML
                                     'desc'    => ['countDeals' => SORT_DESC],
                                     'label'   => '',
                                     'default' => SORT_ASC,
+                                ];
+                            },
+                        ],
+
+                        // Д1-2: the acting main contracts of the company the employee sees (CmsContract::STATE_ACTIVE).
+                        'countContracts' => [
+                            'format'               => 'raw',
+                            'label'                => 'Договоры',
+                            'attribute'            => 'countContracts',
+                            'value'                => function (CmsCompany $company) {
+                                $count = (int)($company->raw_row['countContracts'] ?? 0);
+
+                                return $count ? Html::tag('span', \Yii::$app->formatter->asInteger($count)." шт.",
+                                    ['class' => 'sx-collection-cell sx-collection-cell--metric', 'title' => 'Действующие договоры']) : "";
+                            },
+                            'beforeCreateCallback' => function (GridView $gridView) {
+                                if (!\skeeks\cms\models\CmsContract::ready()) {
+                                    return;
+                                }
+                                $contracts = \skeeks\cms\models\CmsContract::tableName();
+                                $gridView->dataProvider->query->addSelect([
+                                    'countContracts' => \skeeks\cms\models\CmsContract::find()->forManager()->main()
+                                        ->state(\skeeks\cms\models\CmsContract::STATE_ACTIVE)
+                                        ->select(['count(*)'])
+                                        ->andWhere([$contracts.'.cms_company_id' => new Expression(CmsCompany::tableName().".id")]),
+                                ]);
+                                $gridView->sortAttributes['countContracts'] = [
+                                    'asc'     => ['countContracts' => SORT_ASC],
+                                    'desc'    => ['countContracts' => SORT_DESC],
+                                    'label'   => '',
+                                    'default' => SORT_DESC,
                                 ];
                             },
                         ],
