@@ -23,6 +23,7 @@ use yii\helpers\ArrayHelper;
  * @property int           $cms_company_id Компания
  * @property int           $cms_user_id Контакт
  * @property int|null      $cms_lead_id Сделка (продажа), по которой оказывается услуга
+ * @property int|null      $cms_contract_id Договор, по которому оказывается услуга
  * @property string        $name Название
  * @property string        $description
  * @property string        $amount Значение цены
@@ -36,6 +37,7 @@ use yii\helpers\ArrayHelper;
  * @property CmsDealType   $dealType
  * @property CmsCompany    $company
  * @property CmsUser       $user
+ * @property CmsContract|null $contract
  * @property Money         $money
  *
  * @property string        $moneyAsText
@@ -132,7 +134,7 @@ class CmsDeal extends ActiveRecord
             ])
                 ->setFrom([\Yii::$app->cms->adminEmail => \Yii::$app->cms->appName.''])
                 ->setTo($emails)
-                ->setSubject('Договор №'.$this->id." от ".\Yii::$app->formatter->asDate($this->created_at)." «{$this->name}»")
+                ->setSubject('Услуга №'.$this->id." от ".\Yii::$app->formatter->asDate($this->created_at)." «{$this->name}»")
                 ->send();
         }
     }
@@ -150,6 +152,8 @@ class CmsDeal extends ActiveRecord
                 'class' => CmsLogBehavior::class,
                 'relation_map' => [
                     'cms_deal_type_id' => 'dealType',
+                    // No `cms_contract_id` here on purpose: the feed of a service is read by employees who may not see
+                    // its contract (CmsContractQuery::forManager()), so a change is logged by the id, not by the number.
                 ],
             ],
         ]);
@@ -178,6 +182,9 @@ class CmsDeal extends ActiveRecord
             ],
             // The deal of the service (owner's decision 29.10.2026): before the client is required, it may give the client.
             [['cms_lead_id'], 'validateLead', 'skipOnEmpty' => false, 'when' => fn() => $this->hasAttribute('cms_lead_id')],
+            // The contract of the service (Д1-2): a main contract of the same client, after the client is known.
+            [['cms_contract_id'], 'filter', 'filter' => static fn($value) => (int)$value ?: null, 'when' => fn() => static::hasContractColumn()],
+            [['cms_contract_id'], 'validateContract', 'skipOnEmpty' => false, 'when' => fn() => static::hasContractColumn()],
             [['cms_deal_type_id', 'name'], 'required'],
             [['description'], 'string'],
 
@@ -260,6 +267,7 @@ class CmsDeal extends ActiveRecord
             'cms_user_id'                 => "Клиент",
             'cms_company_id'   => 'Компания',
             'cms_lead_id'      => 'Сделка',
+            'cms_contract_id'  => 'Договор',
             'name'             => 'Название',
             'description'      => 'Комментарий',
             'amount'           => 'Сумма',
@@ -407,7 +415,7 @@ class CmsDeal extends ActiveRecord
         if ($this->hasAttribute('cms_lead_id') && $bill->hasAttribute('cms_lead_id') && $this->cms_lead_id) {
             $bill->cms_lead_id = (int)$this->cms_lead_id;
         }
-        $bill->description = "Оплата по договору: «{$this->asText}»";
+        $bill->description = "Оплата услуги: «{$this->asText}»";
         $bill->currency_code = $this->currency_code;
         //$bill->sender_crm_contractor_id = $this->cms_company_id;
 
@@ -523,6 +531,112 @@ class CmsDeal extends ActiveRecord
     public function getCmsLead()
     {
         return $this->hasOne(CmsLead::class, ['id' => 'cms_lead_id']);
+    }
+
+    /** @var bool|null */
+    private static $_hasContractColumn;
+
+    /** `cms_deal.cms_contract_id` exists: the package code may be installed before the migration of step Д1-2. */
+    public static function hasContractColumn(): bool
+    {
+        if (self::$_hasContractColumn === null) {
+            $schema = static::getDb()->getTableSchema(static::tableName(), true);
+            self::$_hasContractColumn = $schema && $schema->getColumn('cms_contract_id') !== null
+                && static::getDb()->getTableSchema(CmsContract::tableName()) !== null;
+        }
+
+        return self::$_hasContractColumn;
+    }
+
+    /** The company (first) or the person the service is for: the side a contract of the service must have. */
+    public function contractSide(): array
+    {
+        return $this->cms_company_id
+            ? ['cms_company_id' => (int)$this->cms_company_id]
+            : ['cms_company_id' => null, 'cms_user_id' => (int)$this->cms_user_id];
+    }
+
+    /**
+     * The contracts the service may be linked to (the form, the card window,
+     * the API): main contracts of its client that the employee sees
+     * (CmsContractQuery::forManager()); someone else's draft is not offered —
+     * it is not agreed yet. The contract already linked stays in the list.
+     *
+     * @param \skeeks\cms\models\User|null $user null — the current user
+     * @return queries\CmsContractQuery
+     */
+    public function availableContracts($user = null)
+    {
+        $table = CmsContract::tableName();
+        $query = CmsContract::find()->forManager($user)->main();
+        if (!$this->cms_company_id && !$this->cms_user_id) {
+            return $query->andWhere('0=1');
+        }
+        $side = [];
+        foreach ($this->contractSide() as $attribute => $value) {
+            $side[$table.'.'.$attribute] = $value;
+        }
+        $query->andWhere($side);
+
+        $acting = $user ?: \skeeks\cms\crm\CrmAccess::actingWorker();
+        if ($acting && !\skeeks\cms\crm\CrmAccess::instance()->isAdmin($acting)) {
+            $own = \skeeks\cms\crm\CrmAccess::instance()->ownerIds($acting);
+            $query->andWhere(['or',
+                ['<>', $table.'.status', CmsContract::STATUS_DRAFT],
+                [$table.'.created_by' => $own],
+                [$table.'.worker_id' => $own],
+                [$table.'.id' => (int)$this->getOldAttribute('cms_contract_id')],
+            ]);
+        }
+
+        return $query;
+    }
+
+    /**
+     * The contract of the service: a main contract (not an appendix or an
+     * agreement) of the same company — or of the same person when the service
+     * has no company. The match with the client is checked on every save (a
+     * service moved to another client loses the right to its contract); what
+     * the employee may choose (availableContracts()) — only when the link
+     * changes, so a colleague can still edit a service linked by someone else.
+     */
+    public function validateContract($attribute)
+    {
+        if (!$this->cms_contract_id) {
+            return;
+        }
+        $contract = CmsContract::findOne((int)$this->cms_contract_id);
+        if (!$contract) {
+            $this->addError($attribute, 'Договор не найден.');
+
+            return;
+        }
+        if ($contract->parent_id) {
+            $this->addError($attribute, 'Услуга привязывается к основному договору, а не к приложению или соглашению.');
+
+            return;
+        }
+        foreach ($this->contractSide() as $side => $value) {
+            if ((int)$contract->{$side} !== (int)$value) {
+                $this->addError($attribute, 'Договор заключён с другим клиентом: выберите договор клиента этой услуги.');
+
+                return;
+            }
+        }
+        $changed = $this->isNewRecord || (int)$this->getOldAttribute('cms_contract_id') !== (int)$this->cms_contract_id;
+        if ($changed && \skeeks\cms\crm\CrmAccess::actingWorker()
+            && !$this->availableContracts()->andWhere([CmsContract::tableName().'.id' => (int)$contract->id])->exists()) {
+            // A hidden contract is not named.
+            $this->addError($attribute, 'Этот договор недоступен: выберите договор из списка.');
+        }
+    }
+
+    /**
+     * @return queries\CmsContractQuery
+     */
+    public function getContract()
+    {
+        return $this->hasOne(CmsContract::class, ['id' => 'cms_contract_id']);
     }
 
     /**

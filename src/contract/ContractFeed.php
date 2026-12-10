@@ -14,7 +14,7 @@ use skeeks\cms\models\CmsLog;
 /**
  * The marks of a contract in the feeds — «Отправлен», «Подписан нами»,
  * «Подписан контрагентом», «Заявлен отказ», «Расторгнут», «Возвращён в
- * работу», «Срок изменён»: each is a log type of its own (Skeeks::$logTypes,
+ * работу», «Срок изменён», «Продлён»: each is a log type of its own (Skeeks::$logTypes,
  * rendered by log\ContractLogRenderer, shown in the activity feeds).
  *
  * An entry is written to the feed of the client — the company or the person
@@ -32,6 +32,8 @@ class ContractFeed
     const TYPE_TERMINATED = 'contract_terminated';
     const TYPE_REOPENED = 'contract_reopened';
     const TYPE_TERM_CHANGED = 'contract_term_changed';
+    /** The daily job prolonged the term (ContractService::prolong()). */
+    const TYPE_PROLONGED = 'contract_prolonged';
 
     /** @return array log type => label */
     public static function labels(): array
@@ -44,6 +46,7 @@ class ContractFeed
             self::TYPE_TERMINATED => 'Договор расторгнут',
             self::TYPE_REOPENED => 'Договор возвращён в работу',
             self::TYPE_TERM_CHANGED => 'Срок договора изменён',
+            self::TYPE_PROLONGED => 'Договор продлён',
         ];
     }
 

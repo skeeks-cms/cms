@@ -93,6 +93,21 @@ return [
                     'resourceKey' => static function () { return 'cms:crm-protection'; },
                     'dedupKey' => static function () { return 'cms:crm-protection'; },
                 ],
+                // Договоры (Д1-2): auto-prolongation, the end after a refusal, reminders (the agent cms/contract/daily).
+                'cms.contract-daily' => [
+                    'type' => 'cms.contract-daily',
+                    'title' => 'Договоры: продление и напоминания',
+                    'handler' => \skeeks\cms\jobs\ContractDailyJobHandler::class,
+                    'queue' => 'maintenance',
+                    'timeout' => 1800,
+                    'leaseSeconds' => 120,
+                    'maxAttempts' => 3,
+                    'idempotent' => true,
+                    'overlapPolicy' => 'skip',
+                    'permission' => \skeeks\cms\rbac\CmsManager::PERMISSION_ROLE_ADMIN_ACCESS,
+                    'resourceKey' => static function () { return 'cms:contract-daily'; },
+                    'dedupKey' => static function () { return 'cms:contract-daily'; },
+                ],
                 // Local copy of Google fonts (components\LocalFonts): queued by a page that has no copy yet.
                 'cms.local-fonts' => [
                     'type' => 'cms.local-fonts',
@@ -260,6 +275,14 @@ return [
                     'jobType' => 'cms.crm-protection',
                     'class' => \skeeks\cms\agent\CmsAgent::class,
                     'name' => 'Защита клиентов: снять истёкшую',
+                    'interval' => 3600 * 24,
+                ],
+
+                // Договоры (Д1-2): works without cms-job too — then the scheduler runs the console command itself.
+                'cms/contract/daily' => [
+                    'jobType' => 'cms.contract-daily',
+                    'class' => \skeeks\cms\agent\CmsAgent::class,
+                    'name' => 'Договоры: продление и напоминания',
                     'interval' => 3600 * 24,
                 ],
 

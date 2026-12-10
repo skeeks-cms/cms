@@ -165,6 +165,8 @@ class Notifications extends Component
                 'importance' => self::IMPORTANCE_IMPORTANT, 'audience' => self::AUDIENCE_WORKER],
             'lead.assigned' => ['name' => 'Вам назначена сделка', 'category' => self::CATEGORY_CLIENTS, 'importance' => self::IMPORTANCE_IMPORTANT, 'audience' => self::AUDIENCE_WORKER],
             'lead.partner_comment' => ['name' => 'Комментарий партнёра по сделке', 'category' => self::CATEGORY_CLIENTS, 'audience' => self::AUDIENCE_WORKER],
+            // Договоры (contract\ContractDaily): reminders of the daily job to the responsible of a contract.
+        ] + \skeeks\cms\contract\ContractDaily::notifyKinds(self::CATEGORY_CLIENTS, self::AUDIENCE_WORKER, self::IMPORTANCE_IMPORTANT) + [
             'lead.partner_update' => ['name' => 'Партнёрская заявка: статус и комментарии', 'category' => self::CATEGORY_CLIENTS, 'audience' => self::AUDIENCE_CLIENT],
         ];
     }

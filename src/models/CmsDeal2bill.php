@@ -49,7 +49,7 @@ class CmsDeal2bill extends \skeeks\cms\base\ActiveRecord
     {
         return ArrayHelper::merge(parent::attributeLabels(), [
             'shop_bill_id' => Yii::t('app', 'Контрагент'),
-            'cms_deal_id'  => Yii::t('app', 'Компания'),
+            'cms_deal_id'  => 'Услуга',
         ]);
     }
 

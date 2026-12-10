@@ -895,6 +895,17 @@ class CmsContract extends ActiveRecord
     }
 
     /**
+     * The services under the contract (`cms_deal.cms_contract_id`, Д1-2);
+     * for a list of an employee add `->forManager()`.
+     *
+     * @return queries\CmsDealQuery
+     */
+    public function getDeals()
+    {
+        return $this->hasMany(CmsDeal::class, ['cms_contract_id' => 'id']);
+    }
+
+    /**
      * The feed of the card: the changes of the contract itself and its marks
      * — «Отправлен», «Подписан…» (ContractFeed writes them to the feed of the
      * client with the contract as the sub-record).
@@ -1135,7 +1146,7 @@ class CmsContract extends ActiveRecord
         if ($this->getChildren()->exists()) {
             return 'У договора есть приложения или соглашения.';
         }
-        if ((new CmsDeal())->hasAttribute('cms_contract_id') && CmsDeal::find()->andWhere(['cms_contract_id' => (int)$this->id])->exists()) {
+        if (CmsDeal::hasContractColumn() && $this->getDeals()->exists()) {
             return 'По договору оказываются услуги.';
         }
 

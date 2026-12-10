@@ -240,14 +240,7 @@ class ContractService
             $contract->terminated_at = $at;
             $contract->termination_reason = $reason !== '' ? $reason : null;
             $this->save($contract);
-            $closed = 0;
-            foreach ($contract->getChildren()->andWhere(['status' => CmsContract::STATUS_DRAFT])->all() as $child) {
-                $child->status = CmsContract::STATUS_TERMINATED;
-                $child->terminated_at = $at;
-                $child->termination_reason = 'Расторгнут основной договор';
-                $this->save($child);
-                $closed++;
-            }
+            $closed = $this->closeDraftChildren($contract, $at);
             ContractFeed::write($contract, ContractFeed::TYPE_TERMINATED,
                 'Расторгнут '.$this->date($at).($reason !== '' ? '. Причина: '.$reason : '').($closed ? '. Закрыто черновиков приложений и соглашений: '.$closed : ''),
                 ['terminated_at' => $at, 'closed_children' => $closed]);
@@ -307,6 +300,102 @@ class ContractService
                 'Срок изменён доп. соглашением'.(trim((string)$addendum->number) !== '' ? ' № '.trim((string)$addendum->number) : '').': было '.$before.', стало '.$term($newStart, $newEnd),
                 ['addendum_id' => (int)$addendum->id, 'start_at' => $newStart, 'end_at' => $newEnd]);
         });
+    }
+
+    /**
+     * Automatic prolongation (the daily job, ContractDaily): an active main
+     * contract with auto-prolongation whose term is over gets the next term —
+     * `prolong_months` from the day after the last one, repeated until the
+     * term covers $now (a job that did not run for a while catches up in one
+     * entry). A contract with a refusal, without a term or without
+     * `prolong_months` is not prolonged. The check and the change are one
+     * transaction on a locked row, so two runs never prolong twice.
+     *
+     * @return int|null the new last day; null — nothing to prolong
+     */
+    public function prolong(CmsContract $contract, ?int $now = null): ?int
+    {
+        $now = $now ?? time();
+
+        return $this->transaction(function () use ($contract, $now) {
+            $contract = $this->locked($contract);
+            if (!$contract || $contract->parent_id || $contract->status !== CmsContract::STATUS_ACTIVE || !$contract->is_auto_prolong
+                || !$contract->end_at || (int)$contract->prolong_months < 1 || $now < CmsContract::dayEnd((int)$contract->end_at)) {
+                return null;
+            }
+            $before = (int)$contract->end_at;
+            $end = $before;
+            $terms = 0;
+            // 1200 terms is the limit of the field: a guard against an endless loop on broken dates.
+            while ($now >= CmsContract::dayEnd($end) && $terms < 1200) {
+                $end = CmsContract::termEnd(CmsContract::dayEnd($end), (int)$contract->prolong_months);
+                $terms++;
+            }
+            $contract->end_at = $end;
+            $this->save($contract, ['end_at']);
+            ContractFeed::write($contract, ContractFeed::TYPE_PROLONGED,
+                'Продлён автоматически: срок был по '.$this->date($before).', стал по '.$this->date($end)
+                .($terms > 1 ? ' (периодов продления: '.$terms.')' : ''),
+                ['end_at_before' => $before, 'end_at' => $end, 'terms' => $terms, 'auto' => true]);
+
+            return $end;
+        });
+    }
+
+    /**
+     * The end of a contract after a refusal (the daily job): the planned last
+     * day `ends_at_planned` has passed — the contract becomes terminated on
+     * that day. Draft child documents are closed as by terminate().
+     *
+     * @return bool false — it is not the time yet or the contract is not in a refusal
+     */
+    public function endRefusal(CmsContract $contract, ?int $now = null): bool
+    {
+        $now = $now ?? time();
+
+        return (bool)$this->transaction(function () use ($contract, $now) {
+            $contract = $this->locked($contract);
+            if (!$contract || $contract->status !== CmsContract::STATUS_REFUSAL || !$contract->ends_at_planned
+                || $now < CmsContract::dayEnd((int)$contract->ends_at_planned)) {
+                return false;
+            }
+            $at = (int)$contract->ends_at_planned;
+            $contract->status = CmsContract::STATUS_TERMINATED;
+            $contract->terminated_at = $at;
+            $contract->termination_reason = 'Отказ от договора: срок действия закончился';
+            $this->save($contract);
+            $closed = $this->closeDraftChildren($contract, $at);
+            ContractFeed::write($contract, ContractFeed::TYPE_TERMINATED,
+                'Прекращён '.$this->date($at).' по заявленному отказу'.($closed ? '. Закрыто черновиков приложений и соглашений: '.$closed : ''),
+                ['terminated_at' => $at, 'closed_children' => $closed, 'auto' => true]);
+
+            return true;
+        });
+    }
+
+    /** The current row of the contract, locked until the end of the transaction. */
+    private function locked(CmsContract $contract): ?CmsContract
+    {
+        $db = CmsContract::getDb();
+        if ($db->driverName === 'mysql') {
+            $db->createCommand('SELECT id FROM '.$db->quoteTableName(CmsContract::tableName()).' WHERE id = :id FOR UPDATE', [':id' => (int)$contract->id])->queryScalar();
+        }
+
+        return CmsContract::findOne((int)$contract->id);
+    }
+
+    private function closeDraftChildren(CmsContract $contract, int $at): int
+    {
+        $closed = 0;
+        foreach ($contract->getChildren()->andWhere(['status' => CmsContract::STATUS_DRAFT])->all() as $child) {
+            $child->status = CmsContract::STATUS_TERMINATED;
+            $child->terminated_at = $at;
+            $child->termination_reason = 'Расторгнут основной договор';
+            $this->save($child);
+            $closed++;
+        }
+
+        return $closed;
     }
 
     private function guard(string $action, CmsContract $contract): void
