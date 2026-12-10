@@ -33,6 +33,9 @@ class CmsContractFile extends ActiveRecord
     const ROLE_SCAN = 'scan';
     const ROLE_OTHER = 'other';
 
+    /** Roles that confirm the signatures of both sides (CmsContract::hasSignProof()). */
+    const SIGN_PROOF_ROLES = [self::ROLE_SIGNED_BOTH, self::ROLE_SCAN];
+
     public static function tableName()
     {
         return '{{%cms_contract_file}}';

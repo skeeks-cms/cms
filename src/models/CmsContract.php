@@ -151,6 +151,9 @@ class CmsContract extends ActiveRecord
     /** @var bool set by ContractService: this save may change the status */
     private $_transition = false;
 
+    /** The text of the refusal of «signed by both» without a confirmation. */
+    const SIGN_PROOF_ERROR = 'Подпись обеих сторон отмечается с подтверждением: прикрепите файл «Подписан обеими сторонами» или «Скан» либо отметьте отправку через ЭДО с номером документа.';
+
     public static function tableName()
     {
         return '{{%cms_contract}}';
@@ -495,6 +498,8 @@ class CmsContract extends ActiveRecord
             [['newFiles'], 'validateNewFiles'],
             [['newFilesRole'], 'in', 'range' => array_keys(CmsContractFile::roles())],
             [['fileRoles'], 'filter', 'filter' => static fn($value) => is_array($value) ? $value : null],
+            // After the files of the form are known: a file and the mark may come in one request.
+            [['signed_party_at'], 'validateSignProof', 'skipOnEmpty' => false],
             [['parentStartAt', 'parentEndAt'], 'integer'],
             [['parentEndAt'], 'validateParentTerm', 'skipOnEmpty' => false],
         ]);
@@ -516,6 +521,66 @@ class CmsContract extends ActiveRecord
             }
         } elseif ($this->isAttributeChanged('status', false)) {
             $this->addError($attribute, 'Статус договора меняется действиями: «Подписан», «Заявлен отказ», «Расторгнуть».');
+        }
+    }
+
+    /**
+     * Whether saving makes the contract «signed by both»: the second of the
+     * two signature marks is being set, or a new contract is entered as
+     * active at once (an old signed one).
+     */
+    public function needsSignProof(): bool
+    {
+        if ($this->isNewRecord) {
+            return $this->status === self::STATUS_ACTIVE || ($this->signed_our_at && $this->signed_party_at);
+        }
+
+        return $this->signed_our_at && $this->signed_party_at
+            && ($this->isAttributeChanged('signed_our_at', false) || $this->isAttributeChanged('signed_party_at', false));
+    }
+
+    /**
+     * The confirmation of both signatures (owner's decision 10.12.2026): a
+     * file «Подписан обеими сторонами» or «Скан», or a sending through ЭДО
+     * with the number of the document at the operator. The files of the form
+     * being saved (newFiles, fileRoles) are counted as they will be after it.
+     */
+    public function hasSignProof(): bool
+    {
+        $roles = [];
+        if (!$this->isNewRecord) {
+            $changes = is_array($this->fileRoles) ? $this->fileRoles : [];
+            foreach (CmsContractFile::find()->select(['storage_file_id', 'role'])->andWhere(['cms_contract_id' => (int)$this->id])->asArray()->all() as $row) {
+                $change = (string)($changes[(int)$row['storage_file_id']] ?? '');
+                if ($change === self::FILE_DELETE) {
+                    continue;
+                }
+                $roles[] = isset(CmsContractFile::roles()[$change]) ? $change : (string)$row['role'];
+            }
+        }
+        if (array_filter((array)$this->newFiles, static fn($one) => is_string($one) && $one !== '')) {
+            $roles[] = (string)$this->newFilesRole;
+        }
+        if (array_intersect($roles, CmsContractFile::SIGN_PROOF_ROLES)) {
+            return true;
+        }
+
+        return !$this->isNewRecord && CmsContractSend::find()
+                ->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
+                ->andWhere(['not', ['edo_external_id' => null]])->andWhere(['<>', 'edo_external_id', ''])->exists();
+    }
+
+    /** The one refusal of a second signature without a confirmation: the form, the windows and the service say it. */
+    public function signProofError(): ?string
+    {
+        return $this->needsSignProof() && !$this->hasSignProof() ? self::SIGN_PROOF_ERROR : null;
+    }
+
+    public function validateSignProof($attribute)
+    {
+        if ($error = $this->signProofError()) {
+            // Under the files field: that is where the person fixes it.
+            $this->addError('newFiles', $error);
         }
     }
 

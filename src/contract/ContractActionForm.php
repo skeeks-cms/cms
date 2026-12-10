@@ -86,6 +86,8 @@ class ContractActionForm extends Model
             // The field always posts an empty value too: a list of tokens whatever came.
             [['files'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
             [['files'], 'validateFiles'],
+            [['files'], 'validateSignProof', 'skipOnEmpty' => false,
+                'when' => $is(ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY), 'whenClient' => $never],
         ];
     }
 
@@ -103,6 +105,25 @@ class ContractActionForm extends Model
             $this->addError($attribute, 'Укажите дату, до которой действует договор.');
         } elseif ($this->date && (int)$this->ends_at < (int)$this->date) {
             $this->addError($attribute, 'Договор не может прекратиться раньше, чем заявлен отказ.');
+        }
+    }
+
+    /** Whether this mark is the second signature: the contract becomes «signed by both». */
+    public function isSecondSignature(): bool
+    {
+        if (!$this->contract) {
+            return false;
+        }
+
+        return (bool)($this->action === ContractService::ACTION_SIGN_OUR ? $this->contract->signed_party_at
+            : ($this->action === ContractService::ACTION_SIGN_PARTY ? $this->contract->signed_our_at : null));
+    }
+
+    /** The second signature needs a confirmation: a file of this window, or what the contract already has. */
+    public function validateSignProof($attribute)
+    {
+        if ($this->isSecondSignature() && !$this->files && !$this->contract->hasSignProof()) {
+            $this->addError($attribute, CmsContract::SIGN_PROOF_ERROR);
         }
     }
 

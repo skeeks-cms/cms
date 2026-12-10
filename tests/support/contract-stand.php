@@ -6,6 +6,8 @@
  *
  *   $stand = require __DIR__.'/support/contract-stand.php';
  *   $stand->check(bool, 'what');  $stand->company('имя');  $stand->contractor([...]);  $stand->contract([...]);
+ *   $stand->token('scan.pdf') — a file of a form (stored files of a test stay in the storage: the
+ *   database is rolled back, the files are not).
  *
  * TEST_APP_ROOT — the application root (/app); TEST_ADMIN_ID — an administrator (1);
  * TEST_DEAL_USER_ID — an ordinary employee (1663).
@@ -22,6 +24,10 @@ $c['components']['request']['hostInfo'] = 'http://localhost';
 $c['components']['user']['enableSession'] = false;
 new yii\web\Application($c);
 Yii::$app->errorHandler->unregister();
+// Temporary uploads belong to a session: one without cookies, opened before any output.
+ini_set('session.use_cookies', '0');
+Yii::$app->session->setId(bin2hex(random_bytes(16)));
+Yii::$app->session->open();
 
 return new class {
     public int $checks = 0;
@@ -46,6 +52,12 @@ return new class {
             throw new RuntimeException('FAIL: '.$message);
         }
         echo 'ok    '.$message."\n";
+    }
+
+    /** A token of a file «attached» in a form: the temporary upload area of the test session. */
+    public function token(string $name): string
+    {
+        return \skeeks\cms\services\TemporaryUploads::putBytes('%PDF-1.4 contract test', $name)['token'];
     }
 
     /** The acting employee of the next writes and scopes; null — nobody (system work). */
@@ -109,9 +121,22 @@ return new class {
     public function contract(array $attributes): \skeeks\cms\models\CmsContract
     {
         $contract = new \skeeks\cms\models\CmsContract();
+        // «Действует» of the form needs a signed copy (contract-states, section 4b): the tests of
+        // states and access are not about it, so an active contract is validated as a draft and
+        // saved with its status as the service does.
+        $active = ($attributes['status'] ?? null) === \skeeks\cms\models\CmsContract::STATUS_ACTIVE;
+        if ($active) {
+            unset($attributes['status']);
+        }
         $contract->setAttributes(array_merge(['cms_contract_type_id' => (int)$this->type()->id], $attributes), false);
-        if (!$contract->save()) {
+        if (!$contract->validate()) {
             throw new RuntimeException('contract: '.json_encode($contract->errors, JSON_UNESCAPED_UNICODE));
+        }
+        if ($active) {
+            $contract->status = \skeeks\cms\models\CmsContract::STATUS_ACTIVE;
+        }
+        if (!$contract->allowTransition()->save(false)) {
+            throw new RuntimeException('contract is not saved');
         }
 
         return \skeeks\cms\models\CmsContract::findOne((int)$contract->id);

@@ -147,7 +147,7 @@ class ContractService
         });
     }
 
-    /** «Подписан нами»: the date, optional files (role «Подписан нами»). */
+    /** «Подписан нами»: the date, files (role «Подписан нами», «Подписан обеими» for the second signature — then one is needed, see CmsContract::hasSignProof()). */
     public function signOur(CmsContract $contract, int $at, array $files = []): void
     {
         $this->sign($contract, self::ACTION_SIGN_OUR, $at, $files);
@@ -175,6 +175,10 @@ class ContractService
                 $role = $contract->signed_our_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SCAN;
             }
             $contract->attachFiles($files, $role);
+            // The second signature only with a confirmation; the files of this mark count.
+            if ($error = $contract->signProofError()) {
+                throw new ContractException($error);
+            }
             $contract->ensureSnapshot();
 
             // Both signatures make a draft active (owner's decision 10.12.2026); the start is the day of the second one.

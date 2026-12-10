@@ -111,6 +111,8 @@ try {
     $stand->check($draft->status === CmsContract::STATUS_DRAFT, 'отправка не меняет статус');
 
     // 4. Signatures: one — still a draft; both — active, the start is the day of the second one.
+    // The second one of $draft is confirmed by its sending through ЭДО with a number (section 3).
+    $token = static fn(string $name): string => $stand->token($name);
     $service->signOur($draft, $today - $day);
     $draft->refresh();
     $stand->check($draft->status === CmsContract::STATUS_DRAFT && (int)$draft->signed_our_at === $today - $day && $draft->signState === CmsContract::SIGN_OUR,
@@ -130,7 +132,7 @@ try {
 
     $withStart = $stand->contract($base + ['number' => 'Д-2', 'start_at' => $today + 10 * $day, 'end_at' => $today + 375 * $day]);
     $service->signParty($withStart, $today);
-    $service->signOur($withStart, $today);
+    $service->signOur($withStart, $today, [$token('signed.pdf')]);
     $withStart->refresh();
     $stand->check($withStart->status === CmsContract::STATUS_ACTIVE && (int)$withStart->start_at === $today + 10 * $day
         && $withStart->getState($now) === CmsContract::STATE_PENDING, 'заданное начало не переписывается: «Ожидает вступления в силу»');
@@ -206,6 +208,8 @@ try {
     $stand->check($in($q::CONTROL_SENT_UNSIGNED, $sent), '«Отправлены, не подписаны»: отправлен без подписей');
     $service->signOur($sent, $today);
     $stand->check($in($q::CONTROL_SENT_UNSIGNED, $sent) && $in($q::CONTROL_NO_PARTY_SIGN, $sent), '«Нет подписи контрагента»: подписан только нами');
+    // Signed by both with the number of the ЭДО document as the confirmation: no signed copy in the files.
+    $service->markSent($sent, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'doc-1']);
     $service->signParty($sent, $today);
     $stand->check(!$in($q::CONTROL_SENT_UNSIGNED, $sent) && !$in($q::CONTROL_NO_PARTY_SIGN, $sent) && $in($q::CONTROL_NO_OUR_COPY, $sent),
         '«Нет нашего экземпляра»: подписан обеими, файла с обеими подписями нет');
@@ -223,13 +227,98 @@ try {
 
     // 7b. The window of an action always posts an empty files field: a mark without a file is saved.
     $noFile = $stand->contract($base + ['number' => 'К-Ф']);
-    foreach ([ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY] as $actionId) {
-        $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $noFile, 'action' => $actionId]);
-        $form->load(['ContractAction' => ['date' => (string)$today, 'method' => CmsContractSend::METHOD_PAPER, 'files' => '']]);
+    $window = static function (CmsContract $contract, string $actionId, array $input = []) use ($today) {
+        $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $contract, 'action' => $actionId]);
+        $form->load(['ContractAction' => $input + ['date' => (string)$today, 'method' => CmsContractSend::METHOD_PAPER, 'files' => '']]);
+
+        return $form;
+    };
+    foreach ([ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR] as $actionId) {
+        $form = $window($noFile, $actionId);
         $stand->check($form->apply() === true && $form->files === [], 'окно «'.$actionId.'» без файла: отметка сохраняется');
     }
     $noFile->refresh();
-    $stand->check($noFile->status === CmsContract::STATUS_ACTIVE && $noFile->sent_at && !$noFile->getContractFiles()->exists(), 'отметки без файлов: договор подписан обеими, файлов нет');
+    $stand->check($noFile->status === CmsContract::STATUS_DRAFT && $noFile->sent_at && $noFile->signed_our_at && !$noFile->getContractFiles()->exists(),
+        'отправка и первая подпись файла не требуют');
+
+    // 4b. Both signatures only with a confirmation (owner's decision 10.12.2026): a file «Подписан
+    // обеими» or «Скан», or a sending through ЭДО with the number of the document.
+    $proofError = CmsContract::SIGN_PROOF_ERROR;
+    $form = $window($noFile, ContractService::ACTION_SIGN_PARTY);
+    $stand->check($form->apply() === false && $form->getFirstError('files') === $proofError, 'окно второй подписи без файла: ошибка под полем файлов');
+    $refused = null;
+    try {
+        $service->signParty($noFile, $today);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $noFile->refresh();
+    $stand->check($refused === $proofError && !$noFile->signed_party_at && $noFile->status === CmsContract::STATUS_DRAFT,
+        'служба отклоняет вторую подпись без подтверждения тем же текстом, договор не изменён');
+    $direct = CmsContract::findOne((int)$noFile->id);
+    $direct->signed_party_at = $today;
+    $stand->check(!$direct->validate() && $direct->getFirstError('newFiles') === $proofError, 'модель: вторая отметка подписи без подтверждения не проходит проверку');
+
+    // An ЭДО sending without a number is not a confirmation, with a number it is.
+    $service->markSent($noFile, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок']);
+    $stand->check($window($noFile, ContractService::ACTION_SIGN_PARTY)->validate() === false, 'отправка через ЭДО без номера документа подтверждением не считается');
+    $service->markSent($noFile, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'doc-77']);
+    $stand->check($window($noFile, ContractService::ACTION_SIGN_PARTY)->apply() === true, 'вторая подпись без файла при отправке через ЭДО с номером');
+    $noFile->refresh();
+    $stand->check($noFile->status === CmsContract::STATUS_ACTIVE && !$noFile->getContractFiles()->exists(), 'договор подписан обеими по номеру ЭДО, файлов нет');
+
+    // The file of the window itself is the confirmation, whichever signature is the second.
+    foreach ([[ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY], [ContractService::ACTION_SIGN_PARTY, ContractService::ACTION_SIGN_OUR]] as $n => [$first, $second]) {
+        $both = $stand->contract($base + ['number' => 'К-П'.$n]);
+        $window($both, $first)->apply();
+        $both->refresh();
+        $ok = $window($both, $second, ['files' => [$token('both.pdf')]])->apply();
+        $both->refresh();
+        $stand->check($ok === true && $both->status === CmsContract::STATUS_ACTIVE && $both->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH),
+            'вторая подпись «'.$second.'» с файлом окна: договор действует, файл «Подписан обеими»');
+    }
+    // A scan attached with the first signature of the other side confirms ours.
+    $scanFirst = $stand->contract($base + ['number' => 'К-С']);
+    $service->signParty($scanFirst, $today, [$token('scan.pdf')]);
+    $scanFirst->refresh();
+    $service->signOur($scanFirst, $today);
+    $scanFirst->refresh();
+    $stand->check($scanFirst->status === CmsContract::STATUS_ACTIVE && $scanFirst->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN), 'скан, приложенный к первой подписи контрагента, подтверждает вторую');
+    // A project or our copy is not a confirmation.
+    $draftOnly = $stand->contract($base + ['number' => 'К-Ч']);
+    $draftOnly->load(['CmsContract' => ['newFiles' => [$token('project.docx')]]]);
+    $draftOnly->save();
+    $service->signOur($draftOnly, $today, [$token('our.pdf')]);
+    $draftOnly->refresh();
+    $stand->check($window($draftOnly, ContractService::ACTION_SIGN_PARTY)->validate() === false, 'проект и экземпляр, подписанный только нами, подтверждением не считаются');
+
+    // The form: an old contract entered as active at once, a child document too — one request with the file.
+    $typeId = (int)$stand->type()->id;
+    $enter = static function (array $input) use ($base, $typeId): CmsContract {
+        $model = new CmsContract();
+        $model->load(['CmsContract' => $input + ['cms_contract_type_id' => $typeId, 'cms_company_id' => $base['cms_company_id'], 'status' => CmsContract::STATUS_ACTIVE]]);
+
+        return $model;
+    };
+    $old = $enter(['number' => 'СТ-1', 'newFiles' => '']);
+    $stand->check(!$old->save() && $old->getFirstError('newFiles') === $proofError, 'форма: сразу действующий договор без файла не сохраняется, текст тот же');
+    $old = $enter(['number' => 'СТ-2', 'newFiles' => [$token('project.docx')]]);
+    $stand->check(!$old->save() && $old->getFirstError('newFiles') === $proofError, 'форма: файл с ролью «Проект» подтверждением не считается');
+    $old = $enter(['number' => 'СТ-3', 'newFiles' => [$token('scan.pdf')], 'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN]);
+    $stand->check($old->save() && $old->status === CmsContract::STATUS_ACTIVE && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN),
+        'форма: действующий договор со сканом сохраняется одним запросом ('.json_encode($old->errors, JSON_UNESCAPED_UNICODE).')');
+    foreach (array_keys(CmsContract::childKinds()) as $kind) {
+        $child = $enter(['number' => 'СТ-'.$kind, 'parent_id' => $old->id, 'child_kind' => $kind, 'newFiles' => '']);
+        $refusedChild = !$child->save() && $child->getFirstError('newFiles') === $proofError;
+        $child = $enter(['number' => 'СТ-'.$kind, 'parent_id' => $old->id, 'child_kind' => $kind, 'newFiles' => [$token('child.pdf')],
+            'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH]);
+        $stand->check($refusedChild && $child->save(), 'дочерний документ «'.$kind.'»: то же правило ('.json_encode($child->errors, JSON_UNESCAPED_UNICODE).')');
+    }
+    $plain = $enter(['number' => 'СТ-4', 'status' => CmsContract::STATUS_DRAFT, 'newFiles' => '']);
+    $stand->check($plain->save(), 'черновик файла не требует');
+    $plain->load(['CmsContract' => ['subject' => 'правка без подписей', 'newFiles' => '']]);
+    $stand->check($plain->save() && $old->load(['CmsContract' => ['subject' => 'правка действующего', 'newFiles' => '']]) && $old->save(),
+        'обычная правка договора подтверждения не спрашивает');
 
     // 7c. Files of the form: the role of an attached file is changed or the file is removed; foreign files are not touched.
     $db->createCommand()->insert('{{%cms_contract_file}}', ['cms_contract_id' => $noFile->id, 'storage_file_id' => $storageFileId, 'role' => \skeeks\cms\models\CmsContractFile::ROLE_OTHER])->execute();

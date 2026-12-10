@@ -482,6 +482,10 @@ are feed entries of the client with the contract as the sub-record
 record 404) and `cms/admin-cms-contract-type` (administrators); the tab
 «Договоры» of the company and client cards. Ready list tabs — m261210_110000.
 Not here yet (Д1-2): `cms_deal.cms_contract_id`, the daily job, reminders.
+Both signatures only with a confirmation (`CmsContract::hasSignProof()`: a file
+«Подписан обеими» / «Скан» or an ЭДО sending with a document number); the rule
+is asked by the model, by `ContractActionForm` and by `ContractService::sign()`
+(it saves without validation) — keep the three together.
 Contract: skill `references/crm-contracts.md`; plan: platform-plan
 `crm/contracts-technical.md`. Tests: tests/contract-states.php
 (CONTRACT_STATES_TEST=local), contract-access-stand.php
