@@ -908,15 +908,28 @@ JS
             'widgetClass' => DateTimeInputWidget::class,
             'widgetConfig' => ['type' => DateTimeInputWidget::TYPE_DATE, 'allowClear' => false],
         ];
-        $filesField = function (string $label, string $hint = '') use ($form): array {
+        // $hintHtml — a ready hint (parts shown by the chosen method) instead of the plain $hint.
+        $filesField = function (string $label, string $hint = '', ?string $hintHtml = null) use ($form): array {
             $fieldId = 'sx-contract-action-files';
-            // The field is not an ActiveField: its error of a refused save is put under it (and stays at the button).
+            // The field is not an ActiveField: its error of a refused save is put under it. The shell repeats every
+            // error at the save button; when each one is already shown at its visible field, that line is cut to a
+            // short one — a long text is read once, where it is fixed.
             $errorKey = Json::encode(Html::getInputId($form, 'files'));
             $this->view->registerJs(<<<JS
 $(document).off('ajaxComplete.sxContractFiles').on('ajaxComplete.sxContractFiles', function (e, xhr) {
-    var validation = ((xhr.responseJSON || {}).data || {}).validation || {};
+    var validation = ((xhr.responseJSON || {}).data || {}).validation;
+    if (!validation || $.isArray(validation)) {
+        validation = {};
+    }
     var errors = [].concat(validation[{$errorKey}] || []);
     $('.sx-contract-action-files-error').text(errors.join(' ')).prop('hidden', !errors.length);
+    var ids = $.grep(Object.keys(validation), function (id) { return [].concat(validation[id] || []).length > 0; }), shown = ids.length > 0;
+    $.each(ids, function (i, id) {
+        shown = shown && (id === {$errorKey} ? $('.sx-contract-action-files-error').is(':visible') : $('.field-' + id).is(':visible'));
+    });
+    if (shown) {
+        setTimeout(function () { $('.sx-form-submit-error').text('Не удалось сохранить: исправьте отмеченное поле.'); }, 0);
+    }
 });
 JS
             );
@@ -931,8 +944,9 @@ JS
                         ['style' => 'display: flex; flex-wrap: wrap; align-items: center; gap: 8px;'])
                     .Html::tag('div', '', ['class' => 'sx-contract-action-files-error', 'role' => 'alert', 'hidden' => true,
                         'style' => 'margin-top: 4px; font-size: 13px; color: var(--sx-color-danger-on-surface, var(--sx-color-danger));'])
-                    .($hint !== '' ? Html::tag('div', Html::encode($hint), ['class' => 'hint-block']) : ''),
-                    ['class' => 'col-12 form-group']),
+                    .($hintHtml !== null ? Html::tag('div', $hintHtml, ['class' => 'hint-block'])
+                        : ($hint !== '' ? Html::tag('div', Html::encode($hint), ['class' => 'hint-block']) : '')),
+                    ['class' => 'col-12 form-group sx-contract-action-files-group']),
             ];
         };
         $note = static fn(string $text): array => [
@@ -950,7 +964,11 @@ JS
                 $edo = CmsContractSend::METHOD_EDO;
                 $this->view->registerJs(<<<JS
 (function () {
-    var toggle = function () { $('{$edoClass}').toggle($('#{$methodId}').val() === '{$edo}'); };
+    var toggle = function () {
+        var isEdo = $('#{$methodId}').val() === '{$edo}';
+        $('{$edoClass}').toggle(isEdo);
+        $('[data-sx-send-need]').each(function () { $(this).prop('hidden', ($(this).data('sx-send-need') === 'edo') !== isEdo); });
+    };
     $('body').off('change.sxContractSend').on('change.sxContractSend', '#{$methodId}', toggle);
     toggle();
 })();
@@ -964,11 +982,14 @@ JS
                     'act.date' => $dateField(),
                     'act.method' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractSend::methods()],
                     'act.edo_operator' => ['elementOptions' => ['placeholder' => 'Диадок, СБИС, Контур…']],
-                    'act.edo_external_id' => [],
+                    'act.edo_external_id' => ['hint' => 'С оператором и номером документа файл прикладывать не обязательно.'],
                     'act.recipient' => ['elementOptions' => ['placeholder' => 'Почта, ФИО или должность получателя']],
                     'act.storage_file_id' => $existing ? ['class' => SelectField::class, 'items' => $existing, 'hint' => 'Или прикрепите отправленный файл ниже.'] : null,
-                    'files' => $filesField('Отправленный файл', trim(($existing ? '' : 'Обязательно: отметка фиксирует, что именно отправлено. ')
-                        .($contract->snapshot_at ? '' : 'При первой отправке реквизиты сторон фиксируются в договоре.'))),
+                    // By mail and on paper a file is needed, through ЭДО the operator and the number are enough.
+                    'files' => $filesField('Отправленный файл', '', trim(($existing ? ''
+                            : Html::tag('span', 'Обязательно: отметка фиксирует, что именно отправлено. ', ['data-sx-send-need' => 'file'])
+                            .Html::tag('span', 'Необязательно: документ лежит у оператора ЭДО. ', ['data-sx-send-need' => 'edo', 'hidden' => true]))
+                        .($contract->snapshot_at ? '' : Html::encode('При первой отправке реквизиты сторон фиксируются в договоре.')))),
                     'act.comment' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 2]],
                 ], static fn($field) => $field !== null);
             case ContractService::ACTION_SIGN_OUR:
@@ -976,14 +997,42 @@ JS
                 $other = $id === ContractService::ACTION_SIGN_OUR ? $contract->signed_party_at : $contract->signed_our_at;
                 $activates = $other && $contract->status === CmsContract::STATUS_DRAFT;
 
-                return [
+                $head = [
                     $note($activates
                         ? 'Это вторая подпись: '.($contract->parent_id ? 'документ' : 'договор').' станет действующим.'
                         : 'Действующим '.($contract->parent_id ? 'документ' : 'договор').' станет, когда будут отмечены обе подписи.'),
                     'act.date' => $dateField(),
-                    'files' => $filesField('Подписанный экземпляр', !$other ? 'Необязательно. Роль файла проставится сама.'
-                        : ($contract->hasSignProof() ? 'Необязательно: подтверждение у договора уже есть (скан, подписанный экземпляр или отправка через ЭДО с номером).'
-                            : 'Обязательно: подпись обеих сторон отмечается с подписанным экземпляром или сканом. Без файла — если отмечена отправка через ЭДО с номером документа.')),
+                ];
+                if (!$form->needsProof()) {
+                    return $head + [
+                        'files' => $filesField('Подписанный экземпляр', !$other ? 'Необязательно. Роль файла проставится сама.'
+                            : 'Необязательно: подтверждение у договора уже есть (скан, подписанный экземпляр или отправка через ЭДО с номером).'),
+                    ];
+                }
+                // The second signature without a confirmation: a signed copy, or the document at the ЭДО operator
+                // named right here (the service records the sending through ЭДО with the signature).
+                $proofId = Html::getInputId($form, 'proof');
+                $edoFields = '.field-'.Html::getInputId($form, 'edo_operator').', .field-'.Html::getInputId($form, 'edo_external_id');
+                $byEdo = ContractActionForm::PROOF_EDO;
+                $this->view->registerJs(<<<JS
+(function () {
+    var toggle = function () {
+        var isEdo = $('#{$proofId}').val() === '{$byEdo}';
+        $('{$edoFields}').toggle(isEdo);
+        $('.sx-contract-action-files-group').toggle(!isEdo);
+    };
+    $('body').off('change.sxContractProof').on('change.sxContractProof', '#{$proofId}', toggle);
+    toggle();
+})();
+JS
+                );
+
+                return $head + [
+                    'act.proof' => ['class' => SelectField::class, 'allowNull' => false, 'items' => ContractActionForm::proofs(),
+                        'hint' => 'Подпись обеих сторон отмечается с подтверждением.'],
+                    'files' => $filesField('Подписанный экземпляр или скан'),
+                    'act.edo_operator' => ['elementOptions' => ['placeholder' => 'Диадок, СБИС, Контур…']],
+                    'act.edo_external_id' => ['hint' => 'Вместе с подписью будет записана отправка через ЭДО.'],
                 ];
             case ContractService::ACTION_REFUSE:
                 return [

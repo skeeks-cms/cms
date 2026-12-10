@@ -48,6 +48,14 @@ class ContractActionForm extends Model
     // «Расторгнуть»
     public $reason;
 
+    /** The second signature is confirmed by a signed copy or a scan attached in the window. */
+    const PROOF_FILE = 'file';
+    /** … or by the document at an ЭДО operator: edo_operator and edo_external_id of the same window. */
+    const PROOF_EDO = 'edo';
+
+    /** @var string «Чем подтверждается» of the second signature, PROOF_* */
+    public $proof = self::PROOF_FILE;
+
     // «Прикрепить файл»
     public $role = CmsContractFile::ROLE_DRAFT;
 
@@ -97,6 +105,7 @@ class ContractActionForm extends Model
             [['files'], 'validateSentFile', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['files'], 'required', 'message' => 'Прикрепите файл.', 'when' => $is(ContractService::ACTION_ATTACH), 'whenClient' => $never],
             [['role'], 'in', 'range' => array_keys(CmsContractFile::roles())],
+            [['proof'], 'in', 'range' => array_keys(self::proofs())],
             [['files'], 'validateSignProof', 'skipOnEmpty' => false,
                 'when' => $is(ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY), 'whenClient' => $never],
         ];
@@ -121,8 +130,11 @@ class ContractActionForm extends Model
     /** A sending is marked with a file: a new one, a chosen one or the only file of the contract. */
     public function validateSentFile($attribute)
     {
-        if ($this->contract && ($error = $this->contract->sentFileError((bool)$this->files, (int)$this->storage_file_id ?: null))) {
-            $this->addError($attribute, $error);
+        $error = $this->contract ? $this->contract->sentFileError((bool)$this->files, (int)$this->storage_file_id ?: null,
+            (string)$this->method, $this->edo_operator, $this->edo_external_id) : null;
+        if ($error !== null) {
+            // Where the person fixes it: the number of the ЭДО document, otherwise the file.
+            $this->addError($error === CmsContract::SENT_EDO_ERROR ? 'edo_external_id' : $attribute, $error);
         }
     }
 
@@ -146,11 +158,43 @@ class ContractActionForm extends Model
             : ($this->action === ContractService::ACTION_SIGN_PARTY ? $this->contract->signed_our_at : null));
     }
 
-    /** The second signature needs a confirmation: a file of this window, or what the contract already has. */
+    /** @return array PROOF_* => label */
+    public static function proofs(): array
+    {
+        return [
+            self::PROOF_FILE => 'Подписанный экземпляр или скан',
+            self::PROOF_EDO => 'Документ в ЭДО',
+        ];
+    }
+
+    /** This mark is the second signature and the contract has no confirmation yet: the window asks for one. */
+    public function needsProof(): bool
+    {
+        return $this->isSecondSignature() && !$this->contract->hasSignProof();
+    }
+
+    /** The second signature is confirmed by ЭДО in this window: a sending through ЭДО is recorded with it. */
+    public function proofByEdo(): bool
+    {
+        return $this->proof === self::PROOF_EDO && $this->needsProof();
+    }
+
+    /**
+     * The second signature needs a confirmation: what the contract already
+     * has, a file of this window, or the ЭДО document named in it. One short
+     * error at the field of the chosen confirmation.
+     */
     public function validateSignProof($attribute)
     {
-        if ($this->isSecondSignature() && !$this->files && !$this->contract->hasSignProof()) {
-            $this->addError($attribute, CmsContract::SIGN_PROOF_ERROR);
+        if (!$this->needsProof()) {
+            return;
+        }
+        if ($this->proof === self::PROOF_EDO) {
+            if (!CmsContract::isEdoDocument($this->edo_operator, $this->edo_external_id)) {
+                $this->addError('edo_external_id', CmsContract::SIGN_PROOF_EDO_ERROR);
+            }
+        } elseif (!$this->files) {
+            $this->addError($attribute, CmsContract::SIGN_PROOF_WINDOW_ERROR);
         }
     }
 
@@ -186,6 +230,7 @@ class ContractActionForm extends Model
             'ends_at' => 'Договор действует до',
             'reason' => 'Причина',
             'role' => 'Что это за файл',
+            'proof' => 'Чем подтверждается',
         ];
     }
 
@@ -223,10 +268,13 @@ class ContractActionForm extends Model
                 ]);
                 break;
             case ContractService::ACTION_SIGN_OUR:
-                $service->signOur($this->contract, (int)$this->date, $this->files);
-                break;
             case ContractService::ACTION_SIGN_PARTY:
-                $service->signParty($this->contract, (int)$this->date, $this->files);
+                $edo = $this->proofByEdo() ? ['edo_operator' => $this->edo_operator, 'edo_external_id' => $this->edo_external_id] : null;
+                if ($this->action === ContractService::ACTION_SIGN_OUR) {
+                    $service->signOur($this->contract, (int)$this->date, $this->files, $edo);
+                } else {
+                    $service->signParty($this->contract, (int)$this->date, $this->files, $edo);
+                }
                 break;
             case ContractService::ACTION_REFUSE:
                 $service->refuse($this->contract, (int)$this->date, (string)$this->side, (int)$this->ends_at);

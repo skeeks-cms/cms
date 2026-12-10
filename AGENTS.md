@@ -529,10 +529,16 @@ a command); without cms-job the console command is started by an own cron
 entry. Test: tests/contract-review-stand.php (CONTRACT_REVIEW_TEST=local).
 Step Д1-6 (10.12.2026, the clarity of the card): «Отметить отправку» is a
 record that a person sent the contract — the CRM sends nothing before Д2, and
-the window says so. The mark needs a file: `CmsContract::sentFileError()` (a
-file of the window, a chosen file, or the only file of the contract —
-`defaultSentFileId()`; several are never guessed), asked by
-`ContractActionForm` and by `ContractService::markSent()`, so the API follows.
+the window says so. What the mark needs is `CmsContract::sentFileError()`: by
+mail and on paper a file (of the window, a chosen one, or the only file of the
+contract — `defaultSentFileId()`; several are never guessed), through ЭДО the
+operator and the number of the document, no file (11.12.2026). It is asked by
+`ContractActionForm` and by `ContractService`, so the API follows. The window
+of the second signature without a confirmation offers «Чем подтверждается»: a
+signed copy or the ЭДО document (`ContractActionForm::$proof`); with ЭДО
+`sign()` records the sending through ЭДО in the same transaction. A draft
+without files and with `edoDocument()` shows its first step as «Документ в
+ЭДО».
 A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed

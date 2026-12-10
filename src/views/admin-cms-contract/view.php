@@ -92,8 +92,12 @@ $steps = [];
 if ($model->status === CmsContract::STATUS_DRAFT) {
     $signed = (int)(bool)$model->signed_our_at + (int)(bool)$model->signed_party_at;
     $noun = $isChild ? 'документа' : 'договора';
+    // A document sent through ЭДО lies at the operator: the step is done without a file and says where it is.
+    $edoDocument = $model->contractFiles ? null : $model->edoDocument();
     $steps = [
-        ['Приложите файл '.$noun, (bool)$model->contractFiles, ''],
+        $edoDocument
+            ? ['Документ в ЭДО: '.trim(($edoDocument->edo_operator ?: '').' № '.$edoDocument->edo_external_id), true, '']
+            : ['Приложите файл '.$noun, (bool)$model->contractFiles, ''],
         ['Отправьте клиенту и отметьте отправку', (bool)$model->sent_at, 'CRM письмо не отправляет: отметка — запись о том, что вы отправили '.($isChild ? 'документ' : 'договор').' сами'],
         ['Отметьте подписи: после второй '.($isChild ? 'документ' : 'договор').' станет действующим', $signed >= 2, $signed === 1 ? 'Отмечена одна из двух' : ''],
     ];

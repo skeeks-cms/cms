@@ -157,8 +157,17 @@ class CmsContract extends ActiveRecord
     /** A sending names a file of another contract. */
     const FOREIGN_FILE_ERROR = 'Выберите файл этого договора.';
 
-    /** A sending is marked only with a file: the mark records what exactly was sent. */
+    /** A sending by mail or on paper is marked only with a file: the mark records what exactly was sent. */
     const SENT_FILE_ERROR = 'Приложите файл договора: отметка фиксирует, что именно отправлено.';
+
+    /** A sending through ЭДО: the document is at the operator, so its number is enough; otherwise a file. */
+    const SENT_EDO_ERROR = 'Укажите оператора ЭДО и номер документа или приложите файл.';
+
+    /** The window of the second signature: one short line at the field of the chosen confirmation. */
+    const SIGN_PROOF_WINDOW_ERROR = 'Прикрепите подписанный экземпляр или укажите номер документа в ЭДО.';
+
+    /** The second signature confirmed by ЭДО in its window names the document. */
+    const SIGN_PROOF_EDO_ERROR = 'Укажите оператора ЭДО и номер документа.';
 
     /** A sending of a contract with several files does not guess which one was sent. */
     const SENT_FILE_CHOOSE_ERROR = 'У договора несколько файлов: выберите, какой из них отправлен, или приложите отправленный файл.';
@@ -1287,21 +1296,47 @@ class CmsContract extends ActiveRecord
     }
 
     /**
-     * «Отметить отправку» needs a file (owner's decision 10.12.2026): a new
-     * one of the mark, a chosen file of the contract, or its only file. The
-     * one rule of the window (ContractActionForm) and of the service.
+     * What «Отметить отправку» needs to tell what was sent (owner's decisions
+     * 10.12.2026 and 11.12.2026). By mail and on paper — a file: a new one of
+     * the mark, a chosen file of the contract, or its only file. Through ЭДО
+     * the document lies at the operator: the operator and the number of the
+     * document are enough, a file is optional. The one rule of the window
+     * (ContractActionForm) and of the service.
      *
-     * @param bool     $hasNewFiles   the mark attaches files itself
-     * @param int|null $storageFileId the chosen file of the contract
-     * @return string|null the refusal; null — the sending has its file
+     * @param bool        $hasNewFiles   the mark attaches files itself
+     * @param int|null    $storageFileId the chosen file of the contract
+     * @param string|null $method        CmsContractSend::METHOD_*
+     * @return string|null the refusal; null — the sending names what was sent
      */
-    public function sentFileError(bool $hasNewFiles, ?int $storageFileId): ?string
+    public function sentFileError(bool $hasNewFiles, ?int $storageFileId, ?string $method = null, $edoOperator = null, $edoExternalId = null): ?string
     {
+        $edo = $method === CmsContractSend::METHOD_EDO;
+        if ($edo && self::isEdoDocument($edoOperator, $edoExternalId)) {
+            return null;
+        }
         if ($hasNewFiles || $storageFileId || $this->defaultSentFileId()) {
             return null;
         }
+        if (CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id])->exists()) {
+            return self::SENT_FILE_CHOOSE_ERROR;
+        }
 
-        return CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id])->exists() ? self::SENT_FILE_CHOOSE_ERROR : self::SENT_FILE_ERROR;
+        return $edo ? self::SENT_EDO_ERROR : self::SENT_FILE_ERROR;
+    }
+
+    /** A document at an ЭДО operator is named by the operator and its number there. */
+    public static function isEdoDocument($edoOperator, $edoExternalId): bool
+    {
+        return trim((string)$edoOperator) !== '' && trim((string)$edoExternalId) !== '';
+    }
+
+    /** The latest sending through ЭДО with the number of the document: where the document lies when there is no file. */
+    public function edoDocument(): ?CmsContractSend
+    {
+        return CmsContractSend::find()
+            ->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
+            ->andWhere(['not', ['edo_external_id' => null]])->andWhere(['<>', 'edo_external_id', ''])
+            ->orderBy(['sent_at' => SORT_DESC, 'id' => SORT_DESC])->limit(1)->one();
     }
 
     /** @return int[] the storage file ids of a role */

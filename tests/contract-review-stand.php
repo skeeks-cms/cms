@@ -513,6 +513,38 @@ try {
         [, $card] = $request('cms/admin-cms-contract/view', $pk);
         $expect(mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2, 'после файла и отметки два шага из трёх выполнены');
 
+        // Through ЭДО the document lies at the operator: the operator and the number, no file (owner's decision 11.12.2026).
+        $edo = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-'.$uniq]);
+        $edoPk = ['pk' => (int)$edo->id];
+        $byEdo = ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EDO, 'files' => ''];
+        foreach ([CmsContractSend::METHOD_EMAIL => 'почта', CmsContractSend::METHOD_PAPER => 'бумага'] as $method => $label) {
+            $request('cms/admin-cms-contract/sent', $edoPk, ['ContractAction' => ['method' => $method, 'edo_operator' => 'Диадок', 'edo_external_id' => 'D-1'] + $byEdo]);
+            $expect(!CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->exists(), 'POST отметки без файла, '.$label.': отказ, даже с полями ЭДО в запросе');
+        }
+        $request('cms/admin-cms-contract/sent', $edoPk, ['ContractAction' => $byEdo + ['edo_operator' => 'Диадок']]);
+        $expect(!CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->exists(), 'POST отметки ЭДО без номера и без файла: отказ');
+        $request('cms/admin-cms-contract/sign-our', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
+        $expect((bool)$row($edo)->signed_our_at, 'первая подпись отмечена без файла');
+        [, $window] = $request('cms/admin-cms-contract/sign-party', $edoPk);
+        $expect(mb_strpos($window, 'ContractAction[proof]') !== false && mb_strpos($window, 'ContractAction[edo_external_id]') !== false
+            && mb_strpos($window, 'Обязательно: подпись обеих сторон') === false, 'окно второй подписи: выбор «Чем подтверждается» и поля ЭДО, длинной подсказки нет');
+        $request('cms/admin-cms-contract/sign-party', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
+        $expect(!$row($edo)->signed_party_at, 'POST второй подписи без подтверждения: отказ');
+        $request('cms/admin-cms-contract/sign-party', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '', 'proof' => 'edo', 'edo_operator' => 'Диадок', 'edo_external_id' => 'D-77']]);
+        $signed = $row($edo);
+        $edoSend = $signed->edoDocument();
+        $expect($signed->status === CmsContract::STATUS_ACTIVE && $signed->signed_party_at && $edoSend && $edoSend->edo_external_id === 'D-77'
+            && (int)CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->count() === 1 && !$signed->getContractFiles()->exists(),
+            'POST второй подписи с ЭДО в окне: договор действует, отправка через ЭДО записана, файлов нет');
+        [, $window] = $request('cms/admin-cms-contract/sent', $edoPk);
+        $expect(mb_strpos($window, 'data-sx-send-need="edo"') !== false && mb_strpos($window, 'data-sx-send-need="file"') !== false, 'окно отправки: подсказка у файла зависит от способа');
+        $edoDraft = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-2-'.$uniq]);
+        $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id], ['ContractAction' => $byEdo + ['edo_operator' => 'СБИС', 'edo_external_id' => 'S-5']]);
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
+        $expect($row($edoDraft)->sent_at && mb_strpos($card, 'Документ в ЭДО: СБИС № S-5') !== false && mb_strpos($card, 'Приложите файл договора') === false
+            && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2,
+            'POST отметки ЭДО с номером без файла принят; шаг «файл» в карточке — «Документ в ЭДО: СБИС № S-5», выполнен');
+
         // A hidden contract: the window and the POST answer as for a missing one, nothing is attached.
         $stand->actAs($admin);
         $foreign = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $admin->id, 'number' => 'ШАГИ-ЧУЖОЙ-'.$uniq]);

@@ -110,55 +110,61 @@ class ContractService
      *
      * @param array $data sent_at (unix day), method (CmsContractSend::METHOD_*), edo_operator, edo_external_id,
      *                    recipient, comment, storage_file_id (a file of the contract) or files (tokens of new files);
-     *                    with neither — the only file of the contract
+     *                    with neither — the only file of the contract; through ЭДО with the operator and the
+     *                    number of the document no file is needed
      */
     public function markSent(CmsContract $contract, array $data): CmsContractSend
     {
         $this->guard(self::ACTION_SENT, $contract);
 
-        return $this->transaction(function () use ($contract, $data) {
-            $send = new CmsContractSend(['cms_contract_id' => (int)$contract->id]);
-            $send->setAttributes(array_intersect_key($data, array_flip(['sent_at', 'method', 'edo_operator', 'edo_external_id', 'recipient', 'comment'])), false);
-            if ($send->method !== CmsContractSend::METHOD_EDO) {
-                $send->edo_operator = null;
-                $send->edo_external_id = null;
-            }
-            $files = $contract->attachFiles((array)($data['files'] ?? []), CmsContractFile::ROLE_SENT);
-            if ($files) {
-                $send->storage_file_id = (int)$files[0]->storage_file_id;
-            } elseif (!empty($data['storage_file_id'])) {
-                // Only a file of this contract: another one is a refusal, not a sending silently written without its file.
-                if (!$contract->ownsStorageFile((int)$data['storage_file_id'])) {
-                    throw new ContractException(CmsContract::FOREIGN_FILE_ERROR);
-                }
-                $send->storage_file_id = (int)$data['storage_file_id'];
-            } elseif ($error = $contract->sentFileError(false, null)) {
-                // The mark records what was sent: without a file it is not accepted, by any method (the API too).
-                throw new ContractException($error);
-            } else {
-                $send->storage_file_id = $contract->defaultSentFileId();
-            }
-            if (!$send->save()) {
-                throw new ContractException(implode(' ', $send->getFirstErrors()) ?: 'Отправка не сохранена.');
-            }
+        return $this->transaction(fn() => $this->recordSend($contract, $data));
+    }
 
-            // The summary is the latest sending by its date, not the last one entered.
-            $last = $contract->getSends()->limit(1)->one() ?: $send;
-            $contract->sent_at = (int)$last->sent_at;
-            $contract->send_method = $last->method;
-            $contract->ensureSnapshot();
-            $this->save($contract);
-
-            $parts = [$send->methodName];
-            if ($send->method === CmsContractSend::METHOD_EDO) {
-                $parts[] = trim(($send->edo_operator ?: '').($send->edo_external_id ? ' № '.$send->edo_external_id : ''));
+    /** The body of a sending mark, inside the transaction of its caller (markSent(), a signature confirmed by ЭДО). */
+    private function recordSend(CmsContract $contract, array $data): CmsContractSend
+    {
+        $send = new CmsContractSend(['cms_contract_id' => (int)$contract->id]);
+        $send->setAttributes(array_intersect_key($data, array_flip(['sent_at', 'method', 'edo_operator', 'edo_external_id', 'recipient', 'comment'])), false);
+        if ($send->method !== CmsContractSend::METHOD_EDO) {
+            $send->edo_operator = null;
+            $send->edo_external_id = null;
+        }
+        $files = $contract->attachFiles((array)($data['files'] ?? []), CmsContractFile::ROLE_SENT);
+        if ($files) {
+            $send->storage_file_id = (int)$files[0]->storage_file_id;
+        } elseif (!empty($data['storage_file_id'])) {
+            // Only a file of this contract: another one is a refusal, not a sending silently written without its file.
+            if (!$contract->ownsStorageFile((int)$data['storage_file_id'])) {
+                throw new ContractException(CmsContract::FOREIGN_FILE_ERROR);
             }
-            $comment = 'Отправлен '.$this->date((int)$send->sent_at).': '.mb_strtolower(implode(', ', array_filter($parts)))
-                .($send->recipient ? '. Кому: '.$send->recipient : '');
-            ContractFeed::write($contract, ContractFeed::TYPE_SENT, $comment, ['send_id' => (int)$send->id, 'method' => $send->method, 'sent_at' => (int)$send->sent_at]);
+            $send->storage_file_id = (int)$data['storage_file_id'];
+        } elseif ($error = $contract->sentFileError(false, null, (string)$send->method, $send->edo_operator, $send->edo_external_id)) {
+            // The mark names what was sent: a file, or the document at the ЭДО operator (the API too).
+            throw new ContractException($error);
+        } else {
+            // The only file of the contract; a sending through ЭДО with the number may have none.
+            $send->storage_file_id = $contract->defaultSentFileId();
+        }
+        if (!$send->save()) {
+            throw new ContractException(implode(' ', $send->getFirstErrors()) ?: 'Отправка не сохранена.');
+        }
 
-            return $send;
-        });
+        // The summary is the latest sending by its date, not the last one entered.
+        $last = $contract->getSends()->limit(1)->one() ?: $send;
+        $contract->sent_at = (int)$last->sent_at;
+        $contract->send_method = $last->method;
+        $contract->ensureSnapshot();
+        $this->save($contract);
+
+        $parts = [$send->methodName];
+        if ($send->method === CmsContractSend::METHOD_EDO) {
+            $parts[] = trim(($send->edo_operator ?: '').($send->edo_external_id ? ' № '.$send->edo_external_id : ''));
+        }
+        $comment = 'Отправлен '.$this->date((int)$send->sent_at).': '.mb_strtolower(implode(', ', array_filter($parts)))
+            .($send->recipient ? '. Кому: '.$send->recipient : '');
+        ContractFeed::write($contract, ContractFeed::TYPE_SENT, $comment, ['send_id' => (int)$send->id, 'method' => $send->method, 'sent_at' => (int)$send->sent_at]);
+
+        return $send;
     }
 
     /**
@@ -189,27 +195,42 @@ class ContractService
         });
     }
 
-    /** «Подписан нами»: the date, files (role «Подписан нами», «Подписан обеими» for the second signature — then one is needed, see CmsContract::hasSignProof()). */
-    public function signOur(CmsContract $contract, int $at, array $files = []): void
+    /**
+     * «Подписан нами»: the date, files (role «Подписан нами», «Подписан обеими» for the second signature — then a
+     * confirmation is needed, see CmsContract::hasSignProof()).
+     *
+     * @param array|null $edo the confirmation of the second signature by ЭДО, given in the same window:
+     *                        edo_operator, edo_external_id (recipient, comment) — a sending through ЭДО on the
+     *                        day of the signature is recorded in the same transaction
+     */
+    public function signOur(CmsContract $contract, int $at, array $files = [], ?array $edo = null): void
     {
-        $this->sign($contract, self::ACTION_SIGN_OUR, $at, $files);
+        $this->sign($contract, self::ACTION_SIGN_OUR, $at, $files, $edo);
     }
 
-    /** «Подписан контрагентом»: the date, optional files (role «Подписан обеими», a scan while we have not signed). */
-    public function signParty(CmsContract $contract, int $at, array $files = []): void
+    /** «Подписан контрагентом»: the date, optional files (role «Подписан обеими», a scan while we have not signed); $edo — as signOur(). */
+    public function signParty(CmsContract $contract, int $at, array $files = [], ?array $edo = null): void
     {
-        $this->sign($contract, self::ACTION_SIGN_PARTY, $at, $files);
+        $this->sign($contract, self::ACTION_SIGN_PARTY, $at, $files, $edo);
     }
 
-    private function sign(CmsContract $contract, string $action, int $at, array $files): void
+    private function sign(CmsContract $contract, string $action, int $at, array $files, ?array $edo = null): void
     {
+        if ($edo !== null && !CmsContract::isEdoDocument($edo['edo_operator'] ?? null, $edo['edo_external_id'] ?? null)) {
+            throw new ContractException(CmsContract::SIGN_PROOF_EDO_ERROR);
+        }
         $this->guard($action, $contract);
         if ($at <= 0) {
             throw new ContractException('Укажите дату подписания.');
         }
-        $this->transaction(function () use ($contract, $action, $at, $files) {
+        $this->transaction(function () use ($contract, $action, $at, $files, $edo) {
             // Two first signatures at once: the second one waits here and sees the first.
             $this->lockedGuard($action, $contract);
+            if ($edo !== null) {
+                // The document lies at the operator: the sending through ЭДО is the confirmation (hasSignProof()).
+                $this->recordSend($contract, ['sent_at' => $at, 'method' => CmsContractSend::METHOD_EDO]
+                    + array_intersect_key($edo, array_flip(['edo_operator', 'edo_external_id', 'recipient', 'comment'])));
+            }
             $our = $action === self::ACTION_SIGN_OUR;
             if ($our) {
                 $contract->signed_our_at = $at;
