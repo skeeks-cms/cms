@@ -672,6 +672,23 @@ class AdminUserController extends BackendModelStandartController
                 },
             ],
 
+            // Договоры (Д1): the contracts of the person himself (without a company).
+            'contracts' => [
+                'class'           => BackendGridModelRelatedAction::class,
+                'name'            => 'Договоры',
+                'icon'            => 'fas fa-file-signature',
+                'controllerRoute' => "/cms/admin-cms-contract",
+                'relation'        => ['cms_user_id' => 'id'],
+                'priority'        => \skeeks\cms\crm\CrmCardTabs::PRIORITY_CONTRACTS,
+                "accessCallback"  => function () {
+                    return \skeeks\cms\models\CmsContract::ready()
+                        && $this->_checkIsRoot($this->model) && \Yii::$app->user->can("cms/admin-user/manage", ['model' => $this->model]);
+                },
+                'on gridInit'     => function ($e) {
+                    AdminCmsContractController::cardTab($e->sender, $this->model);
+                },
+            ],
+
             'documents' => [
                 'class'           => BackendGridModelRelatedAction::class,
                 'name'            => 'Документы',

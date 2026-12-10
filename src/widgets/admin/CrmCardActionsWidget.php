@@ -635,6 +635,10 @@ class CrmCardActionsWidget extends Widget
         $client = $isCompany ? 'cms_company_id' : 'cms_user_id';
         $tabs = [];
         $tabs['service'] = self::createTab('Услуга', 'tools', '/cms/admin-cms-deal', ['CmsDeal' => [$client => $id]], $more);
+        // Договоры (Д1): the contract of the client itself; without the tables — no tab.
+        if (\skeeks\cms\models\CmsContract::ready()) {
+            $tabs['contract'] = self::createTab('Договор', 'file-text', '/cms/admin-cms-contract', ['CmsContract' => [$client => $id]], $more);
+        }
         // The CRM bills (a person too): /shop/admin-bill is the read-only list of the order bills.
         $tabs['bill'] = self::createTab('Счёт', 'invoice', '/cms/admin-cms-bill', ['ShopBill' => [$client => $id]], $more);
         $in = self::createTab('Заплатили нам', '', '/shop/admin-payment', $payment(1));

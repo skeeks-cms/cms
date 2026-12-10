@@ -1,0 +1,897 @@
+<?php
+/**
+ * @link https://cms.skeeks.com/
+ * @copyright Copyright (c) 2010 SkeekS
+ * @license https://cms.skeeks.com/license/
+ */
+
+namespace skeeks\cms\controllers;
+
+use skeeks\cms\backend\actions\BackendModelAction;
+use skeeks\cms\backend\actions\BackendModelUpdateAction;
+use skeeks\cms\backend\actions\BackendModelViewAction;
+use skeeks\cms\backend\controllers\BackendModelStandartController;
+use skeeks\cms\backend\widgets\BackendEntityLink;
+use skeeks\cms\backend\widgets\BackendEntityMedia;
+use skeeks\cms\contract\ContractActionForm;
+use skeeks\cms\contract\ContractService;
+use skeeks\cms\crm\WorkerVisibilityFilter;
+use skeeks\cms\helpers\RequestResponse;
+use skeeks\cms\models\CmsCompany;
+use skeeks\cms\models\CmsContract;
+use skeeks\cms\models\CmsContractFile;
+use skeeks\cms\models\CmsContractor;
+use skeeks\cms\models\CmsContractSend;
+use skeeks\cms\models\CmsContractType;
+use skeeks\cms\models\CmsUser;
+use skeeks\cms\models\queries\CmsContractQuery;
+use skeeks\cms\queryfilters\QueryFiltersEvent;
+use skeeks\cms\rbac\CmsManager;
+use skeeks\cms\widgets\AjaxSelectModel;
+use skeeks\cms\widgets\formInputs\attachments\AttachmentsInputWidget;
+use skeeks\cms\widgets\formInputs\daterange\DaterangeInputWidget;
+use skeeks\cms\widgets\formInputs\datetime\DateTimeInputWidget;
+use skeeks\yii2\form\fields\BoolField;
+use skeeks\yii2\form\fields\FieldSet;
+use skeeks\yii2\form\fields\HtmlBlock;
+use skeeks\yii2\form\fields\NumberField;
+use skeeks\yii2\form\fields\SelectField;
+use skeeks\yii2\form\fields\TextareaField;
+use skeeks\yii2\form\fields\WidgetField;
+use yii\base\Event;
+use yii\helpers\ArrayHelper;
+use yii\helpers\Html;
+
+/**
+ * «Договоры»: contracts of companies and person clients with their child
+ * documents, files, marks of sending and signatures.
+ *
+ * The section is open to every employee; the data follow
+ * CmsContractQuery::forManager() — the list, and the card with every model
+ * action through ManagerScopedModel (a hidden contract is 404). The actions of
+ * a record are hidden BackendModelUpdateAction windows over
+ * contract\ContractActionForm and contract\ContractService.
+ */
+class AdminCmsContractController extends BackendModelStandartController
+{
+    // A card opens only a record the employee sees (forManager()), otherwise 404.
+    use \skeeks\cms\controllers\traits\ManagerScopedModel;
+
+    /** The filter of the list: «Показывать приложения и соглашения». */
+    const FILTER_CHILDREN = 'with_children';
+
+    public function init()
+    {
+        $this->name = 'Договоры';
+        $this->modelShowAttribute = 'asText';
+        $this->modelClassName = CmsContract::class;
+        // Every employee: the data are limited by forManager(), not by a section permission.
+        $this->permissionNames = [CmsManager::PERMISSION_ADMIN_ACCESS => 'Доступ к системе администрирования'];
+        $this->generateAccessActions = false;
+
+        $this->modelHeader = function () {
+            return $this->renderPartial('@skeeks/cms/views/admin-cms-contract/_model_header', [
+                'model' => $this->model,
+            ]);
+        };
+
+        parent::init();
+    }
+
+    public function actions()
+    {
+        $can = fn(string $action) => fn() => $this->model && ContractService::instance()->can($action, $this->model);
+
+        $actions = ArrayHelper::merge(parent::actions(), [
+            'index' => [
+                'emptyState' => [
+                    'title' => 'Договоров пока нет',
+                    'description' => 'Ведите договоры с клиентами в одном месте: файлы, отметки отправки и подписи, сроки, приложения и доп. соглашения.',
+                    'icon' => 'fas fa-file-signature',
+                    'action' => ['backendAction' => 'create', 'label' => 'Новый договор'],
+                ],
+                'noResultsState' => [
+                    'title' => 'Договоры не найдены',
+                    'description' => 'Измените запрос или выбранные фильтры.',
+                    'icon' => 'fa fa-search',
+                ],
+                'filters' => $this->indexFilters(),
+                'grid' => $this->indexGrid(),
+            ],
+
+            'create' => [
+                'fields' => [$this, 'updateFields'],
+            ],
+
+            'view' => [
+                'class' => BackendModelViewAction::class,
+                'name' => 'Договор',
+                'icon' => 'fas fa-file-signature',
+                'priority' => 1,
+                'defaultView' => '@skeeks/cms/views/admin-cms-contract/view',
+            ],
+
+            'update' => [
+                'fields' => [$this, 'updateFields'],
+                'priority' => 10,
+                'accessCallback' => $can(ContractService::ACTION_UPDATE),
+            ],
+
+            'delete' => [
+                'accessCallback' => $can(ContractService::ACTION_DELETE),
+            ],
+        ]);
+        // Contracts are removed one by one, by their rules.
+        ArrayHelper::remove($actions, 'delete-multi');
+
+        // The actions of a record: hidden windows over ContractActionForm.
+        foreach ([
+            ContractService::ACTION_SENT => ['Отметить отправку', 'Отправка отмечена'],
+            ContractService::ACTION_SIGN_OUR => ['Подписан нами', 'Подпись отмечена'],
+            ContractService::ACTION_SIGN_PARTY => ['Подписан контрагентом', 'Подпись отмечена'],
+            ContractService::ACTION_REFUSE => ['Заявлен отказ', 'Отказ отмечен'],
+            ContractService::ACTION_TERMINATE => ['Расторгнуть', 'Договор расторгнут'],
+            ContractService::ACTION_REOPEN => ['Вернуть в работу', 'Договор возвращён в работу'],
+        ] as $id => [$name, $message]) {
+            $actions[$id] = [
+                'class' => BackendModelUpdateAction::class,
+                'name' => $name,
+                'isVisible' => false,
+                'size' => BackendModelUpdateAction::SIZE_SMALL,
+                'buttons' => ['save'],
+                'successMessage' => $message,
+                'accessCallback' => $can($id),
+                'fields' => function ($action) use ($id) {
+                    return $this->actionFields($id, $action->formModels['act']);
+                },
+                'on initFormModels' => function (Event $event) use ($id) {
+                    // Only the form of the action is validated: unrelated fields of the contract cannot block it.
+                    $event->sender->formModels = ['act' => new ContractActionForm(['contract' => $this->model, 'action' => $id])];
+                },
+                'on beforeSave' => function (Event $event) {
+                    $event->sender->isSaveFormModels = false;
+                    $event->sender->formModels['act']->apply();
+                },
+            ];
+        }
+
+        // «Доступны сотруднику»: the contracts the chosen employee sees (administrator only).
+        $actions['index'] = WorkerVisibilityFilter::apply($actions['index']);
+
+        return $actions;
+    }
+
+    /**
+     * The tab «Договоры» of a company or a client card (a related grid of this
+     * section, in its `on gridInit`): the button «Новый договор» of the card
+     * block, main contracts only, no filters and saved views.
+     *
+     * @param \skeeks\cms\backend\actions\BackendGridModelRelatedAction $action
+     * @param CmsCompany|\skeeks\cms\models\User $record the card record
+     */
+    public static function cardTab($action, $record): void
+    {
+        \skeeks\cms\crm\CrmCardTabs::createOver($action, $record, 'contract', 'Новый договор');
+        $index = $action->relatedIndexAction;
+        $index->backendShowings = false;
+        $index->filters = false;
+        $init = $index->grid['on init'] ?? null;
+        $index->grid['on init'] = static function ($e) use ($init) {
+            if ($init) {
+                $init($e);
+            }
+            $e->sender->dataProvider->query->main();
+        };
+        $index->grid['visibleColumns'] = array_values(array_diff((array)$index->grid['visibleColumns'], ['client', 'checkbox']));
+    }
+
+    // ------------------------------------------------------------------ list
+
+    protected function indexFilters(): array
+    {
+        $table = CmsContract::tableName();
+        $select = static function (string $label, array $items, callable $apply): array {
+            return [
+                'class' => SelectField::class,
+                'label' => $label,
+                'items' => $items,
+                'on apply' => static function (QueryFiltersEvent $e) use ($apply) {
+                    if ($e->field->value !== null && $e->field->value !== '' && $e->field->value !== []) {
+                        $apply($e->dataProvider->query, $e->field->value);
+                    }
+                },
+            ];
+        };
+        $client = static function (string $label, string $attribute, string $modelClass): array {
+            return [
+                'class' => WidgetField::class,
+                'label' => $label,
+                'widgetClass' => AjaxSelectModel::class,
+                'widgetConfig' => [
+                    'modelClass' => $modelClass,
+                    'searchQuery' => static function ($word = '') use ($modelClass) {
+                        $query = $modelClass::find()->forManager();
+                        if ($word) {
+                            $query->search($word);
+                        }
+
+                        return $query;
+                    },
+                ],
+                'on apply' => static function (QueryFiltersEvent $e) use ($attribute) {
+                    if ((int)$e->field->value > 0) {
+                        $e->dataProvider->query->andWhere([CmsContract::tableName().'.'.$attribute => (int)$e->field->value]);
+                    }
+                },
+            ];
+        };
+
+        return [
+            // Appendices and agreements are hidden unless asked for; the rule holds for a view saved without the field too.
+            'on apply' => function (QueryFiltersEvent $e) {
+                $model = $e->widget ? $e->widget->filtersModel : null;
+                if (!$model || !$model->{self::FILTER_CHILDREN}) {
+                    $e->dataProvider->query->main();
+                }
+            },
+            'visibleFilters' => ['q', 'state', 'cms_contract_type_id', 'sign', 'control', 'send_method', 'company', 'client', 'worker', 'end', 'our_contractor', self::FILTER_CHILDREN],
+            'filtersModel' => [
+                'rules' => [
+                    [['q', 'state', 'cms_contract_type_id', 'sign', 'control', 'send_method', 'company', 'client', 'worker', 'end', 'our_contractor', self::FILTER_CHILDREN], 'safe'],
+                ],
+                'attributeDefines' => ['q', 'state', 'cms_contract_type_id', 'sign', 'control', 'send_method', 'company', 'client', 'worker', 'end', 'our_contractor', self::FILTER_CHILDREN],
+                'fields' => [
+                    'q' => [
+                        'label' => 'Поиск',
+                        'elementOptions' => ['placeholder' => 'Номер, сторона или ИНН'],
+                        'on apply' => static function (QueryFiltersEvent $e) {
+                            if ($e->field->value) {
+                                $e->dataProvider->query->search($e->field->value);
+                            }
+                        },
+                    ],
+                    'state' => $select('Состояние', CmsContract::states(), static fn($query, $value) => $query->state((string)$value)),
+                    'cms_contract_type_id' => $select('Вид договора', CmsContractType::ready() ? CmsContractType::options() : [],
+                        static fn($query, $value) => $query->andWhere([$table.'.cms_contract_type_id' => (int)$value])),
+                    'sign' => $select('Подпись', CmsContract::signStates(), static fn($query, $value) => $query->signed((string)$value)),
+                    'control' => $select('Контроль', CmsContractQuery::controls(), static fn($query, $value) => $query->control((string)$value)),
+                    'send_method' => $select('Способ отправки', CmsContractSend::methods(),
+                        static fn($query, $value) => $query->andWhere([$table.'.send_method' => (string)$value])),
+                    'company' => $client('Компания', 'cms_company_id', CmsCompany::class),
+                    'client' => $client('Клиент', 'cms_user_id', CmsUser::class),
+                    'worker' => $select('Ответственный', ArrayHelper::map(CmsUser::find()->isWorker()->andWhere([CmsUser::tableName().'.is_active' => 1])->all(), 'id', 'asText'),
+                        static fn($query, $value) => $query->andWhere([$table.'.worker_id' => (int)$value])),
+                    'end' => [
+                        'class' => WidgetField::class,
+                        'label' => 'Срок окончания',
+                        'widgetClass' => DaterangeInputWidget::class,
+                        'widgetConfig' => ['options' => ['placeholder' => 'Диапазон дат']],
+                        'on apply' => static function (QueryFiltersEvent $e) use ($table) {
+                            if ($e->field->value && ($range = DaterangeInputWidget::parseRange($e->field->value))) {
+                                $e->dataProvider->query->andWhere(['between', $table.'.end_at', (int)$range[0], (int)$range[1]]);
+                            }
+                        },
+                    ],
+                    'our_contractor' => $select('Наш контрагент', $this->ourContractorOptions(),
+                        static fn($query, $value) => $query->andWhere([$table.'.our_contractor_id' => (int)$value])),
+                    self::FILTER_CHILDREN => [
+                        'class' => BoolField::class,
+                        'label' => 'Показывать приложения и соглашения',
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    protected function indexGrid(): array
+    {
+        $muted = static fn(string $text) => Html::tag('span', Html::encode($text), ['class' => 'sx-collection-cell__secondary']);
+        $date = static fn($time) => CmsContract::formatDay((int)$time);
+
+        return [
+            'on init' => function (Event $e) {
+                /** @var CmsContractQuery $query */
+                $query = $e->sender->dataProvider->query;
+                $query->forManager()->cmsSite();
+                $query->with(['company', 'user', 'worker', 'contractType', 'parent', 'contractor']);
+            },
+            'rowOptions' => static function (CmsContract $model) {
+                $state = $model->state;
+                if ($state === CmsContract::STATE_EXPIRED) {
+                    return ['class' => 'sx-collection-item--danger'];
+                }
+                if ($state === CmsContract::STATE_REFUSAL) {
+                    return ['class' => 'sx-collection-item--warning'];
+                }
+
+                return [];
+            },
+            'defaultOrder' => ['id' => SORT_DESC],
+            'visibleColumns' => ['checkbox', 'actions', 'number', 'client', 'state', 'sign', 'sent', 'term', 'worker_id'],
+            'columns' => [
+                'number' => [
+                    'label' => 'Договор',
+                    'attribute' => 'number',
+                    'format' => 'raw',
+                    'value' => static function (CmsContract $model) {
+                        $link = BackendEntityLink::widget([
+                            'controllerId' => '/cms/admin-cms-contract',
+                            'modelId' => $model->id,
+                            'label' => $model->asText,
+                            'options' => ['class' => 'sx-collection-cell__primary', 'aria-label' => (string)$model->asText],
+                        ]);
+                        $kind = $model->parent_id && $model->parent
+                            ? 'к: '.$model->parent->asText
+                            : ($model->contractType ? $model->contractType->name : '');
+                        $media = BackendEntityLink::widget([
+                            'controllerId' => '/cms/admin-cms-contract',
+                            'modelId' => $model->id,
+                            'content' => BackendEntityMedia::widget([
+                                'image' => $model->company ? $model->company->cmsImage : null,
+                                'icon' => 'file',
+                            ]),
+                            'options' => ['class' => 'sx-preview-card__media-link', 'aria-label' => (string)$model->asText],
+                        ]);
+
+                        return Html::tag('div',
+                            Html::tag('div', $media, ['class' => 'sx-preview-card__media'])
+                            .Html::tag('div',
+                                ($kind !== '' ? Html::tag('small', Html::encode($kind), ['class' => 'sx-collection-cell__subtle']) : '').$link,
+                                ['class' => 'sx-preview-card__content sx-collection-cell sx-collection-cell--stack']),
+                            ['class' => 'sx-preview-card']
+                        );
+                    },
+                ],
+                'cms_contract_type_id' => [
+                    'label' => 'Вид',
+                    'value' => static fn(CmsContract $model) => $model->contractType ? $model->contractType->name : '',
+                ],
+                'client' => [
+                    'label' => 'Сторона',
+                    'format' => 'raw',
+                    'value' => static function (CmsContract $model) use ($muted) {
+                        $lines = [];
+                        if ($model->company) {
+                            $lines[] = BackendEntityLink::widget([
+                                'controllerId' => '/cms/admin-cms-company',
+                                'modelId' => $model->company->id,
+                                'content' => '<i class="fas fa-users"></i> '.Html::encode($model->company->asText),
+                                'options' => ['class' => 'sx-preview-card__related', 'aria-label' => (string)$model->company->asText],
+                            ]);
+                        } elseif ($model->user) {
+                            $lines[] = BackendEntityLink::widget([
+                                'controllerId' => '/cms/admin-user',
+                                'modelId' => $model->user->id,
+                                'content' => '<i class="fas fa-user"></i> '.Html::encode($model->user->asText),
+                                'options' => ['class' => 'sx-preview-card__related', 'aria-label' => (string)$model->user->asText],
+                            ]);
+                        }
+                        $party = $model->partyRequisites;
+                        if (!empty($party['name'])) {
+                            $lines[] = $muted($party['name'].(!empty($party['inn']) ? ', ИНН '.$party['inn'] : ''));
+                        }
+
+                        return Html::tag('div', implode('', $lines), ['class' => 'sx-collection-cell sx-collection-cell--stack']);
+                    },
+                ],
+                'state' => [
+                    'label' => 'Состояние',
+                    'format' => 'raw',
+                    'value' => static function (CmsContract $model) {
+                        $state = $model->state;
+                        $tone = CmsContract::stateTone($state);
+
+                        return Html::tag('span', Html::encode(CmsContract::stateName($state)), ['class' => trim('sx-status '.($tone ? 'sx-status--'.$tone : ''))]);
+                    },
+                ],
+                'sign' => [
+                    'label' => 'Подпись',
+                    'format' => 'raw',
+                    'value' => static function (CmsContract $model) use ($muted, $date) {
+                        $mark = static fn(string $who, $at) => $at
+                            ? Html::tag('span', '<i class="fas fa-check sx-text--success" aria-hidden="true"></i> '.Html::encode($who.' '.$date($at)))
+                            : $muted($who.' — нет');
+
+                        return Html::tag('div', $mark('Мы', $model->signed_our_at).$mark('Контрагент', $model->signed_party_at),
+                            ['class' => 'sx-collection-cell sx-collection-cell--stack']);
+                    },
+                ],
+                'sent' => [
+                    'label' => 'Отправка',
+                    'attribute' => 'sent_at',
+                    'format' => 'raw',
+                    'value' => static function (CmsContract $model) use ($muted, $date) {
+                        if (!$model->sent_at) {
+                            return $muted('Не отправлен');
+                        }
+
+                        return Html::tag('div',
+                            Html::tag('span', Html::encode($date($model->sent_at)))
+                            .$muted((string)(CmsContractSend::methodShortNames()[$model->send_method] ?? $model->send_method)),
+                            ['class' => 'sx-collection-cell sx-collection-cell--stack']);
+                    },
+                ],
+                'term' => [
+                    'label' => 'Срок',
+                    'attribute' => 'end_at',
+                    'format' => 'raw',
+                    'value' => static function (CmsContract $model) use ($muted, $date) {
+                        if ($model->parent_id) {
+                            return '';
+                        }
+                        $lastDay = $model->lastDay;
+                        if (!$lastDay) {
+                            return $muted($model->start_at ? 'с '.$date($model->start_at).', бессрочно' : 'Бессрочно');
+                        }
+                        $lines = Html::tag('span', Html::encode('по '.$date($lastDay)));
+                        if ($model->is_auto_prolong && $model->status === CmsContract::STATUS_ACTIVE) {
+                            $lines .= $muted('автопродление');
+                        }
+
+                        return Html::tag('div', $lines, ['class' => 'sx-collection-cell sx-collection-cell--stack']);
+                    },
+                ],
+                'worker_id' => [
+                    'label' => 'Ответственный',
+                    'value' => static fn(CmsContract $model) => $model->worker ? $model->worker->shortDisplayName : '',
+                ],
+            ],
+        ];
+    }
+
+    // ------------------------------------------------------------------ form
+
+    /** @return array id => name of our contractors of the site */
+    protected function ourContractorOptions(): array
+    {
+        $options = [];
+        foreach (CmsContractor::find()->our()->cmsSite()->orderBy(['name' => SORT_ASC])->all() as $contractor) {
+            $options[(int)$contractor->id] = $contractor->asShortText;
+        }
+
+        return $options;
+    }
+
+    public function updateFields($action)
+    {
+        /** @var CmsContract $model */
+        $model = $action->model;
+        $request = \Yii::$app->request;
+        $isReload = (bool)$request->post(RequestResponse::DYNAMIC_RELOAD_NOT_SUBMIT);
+        if ($model->isNewRecord) {
+            $model->load($request->get());
+            // A child document: the side and the kind are those of its contract.
+            if ($model->parent_id && ($parent = CmsContract::find()->forManager()->andWhere([CmsContract::tableName().'.id' => (int)$model->parent_id])->one())) {
+                foreach (['cms_company_id', 'cms_user_id', 'our_contractor_id', 'contractor_id', 'cms_contract_type_id'] as $attribute) {
+                    $model->{$attribute} = $parent->{$attribute};
+                }
+            } elseif ($model->parent_id) {
+                $model->parent_id = null;
+            }
+            // A client given in the address but hidden from the employee is not carried by the form.
+            if (!$model->parent_id && !$request->isPost) {
+                if ($model->cms_company_id && !CmsCompany::find()->forManager()->andWhere([CmsCompany::tableName().'.id' => (int)$model->cms_company_id])->exists()) {
+                    $model->cms_company_id = null;
+                }
+                if ($model->cms_user_id && !CmsUser::find()->forManager()->andWhere([CmsUser::tableName().'.id' => (int)$model->cms_user_id])->exists()) {
+                    $model->cms_user_id = null;
+                }
+            }
+            if (!$request->isPost) {
+                if (!$model->cms_contract_type_id && ($types = CmsContractType::options())) {
+                    $model->cms_contract_type_id = (int)array_key_first($types);
+                }
+                if (!$model->our_contractor_id) {
+                    $model->our_contractor_id = CmsContract::defaultOurContractorId();
+                }
+                if (!$model->parent_id) {
+                    $model->applyTypeDefaults();
+                }
+                if (!$model->contract_date) {
+                    $model->contract_date = (new \DateTimeImmutable('today', CmsContract::dayTimeZone()))->format('Y-m-d');
+                }
+                if (!$model->worker_id) {
+                    $model->worker_id = (int)\Yii::$app->user->id;
+                }
+            } elseif ($isReload && !$model->parent_id && $request->post('sx-contract-type-changed')) {
+                // The kind was changed in the form: its term and prolongation replace the shown ones.
+                $model->applyTypeDefaults();
+            }
+        }
+
+        $dateField = static fn(array $config = []) => [
+            'class' => WidgetField::class,
+            'widgetClass' => DateTimeInputWidget::class,
+            'widgetConfig' => ['type' => DateTimeInputWidget::TYPE_DATE] + $config,
+        ];
+        $reload = ['data' => ['form-reload' => 'true']];
+        $isChild = (bool)$model->parent_id;
+        $statusField = $model->isNewRecord ? [
+            'class' => SelectField::class,
+            'allowNull' => false,
+            'items' => [
+                CmsContract::STATUS_DRAFT => 'Черновик — ещё не подписан',
+                CmsContract::STATUS_ACTIVE => $isChild ? 'Действует — уже подписан обеими сторонами' : 'Действует — уже подписанный договор',
+            ],
+            'hint' => $isChild
+                ? 'Уже подписанный документ можно внести сразу действующим.'
+                : 'Старый договор, который уже действует, можно внести сразу действующим.',
+        ] : null;
+
+        // The number is typed by hand: the last one of the kind is a hint, a repeated one is a warning.
+        $numberHints = [];
+        if (!$isChild) {
+            if (($last = $model->lastNumberOfType()) !== null) {
+                $numberHints[] = 'Последний номер этого вида: '.Html::encode($last);
+            }
+            if ($model->hasNumberDuplicate()) {
+                $numberHints[] = Html::tag('span', 'Такой номер уже есть у другого договора этого вида.', ['class' => 'sx-text--danger']);
+            }
+        }
+
+        $main = [
+            'cms_contract_type_id' => $isChild ? null : [
+                'class' => SelectField::class,
+                'allowNull' => false,
+                'items' => CmsContractType::options($model->cms_contract_type_id ? (int)$model->cms_contract_type_id : null),
+                'elementOptions' => $model->isNewRecord ? ['data' => ['form-reload' => 'true', 'sx-contract-type' => 'true']] : [],
+            ],
+            'child_kind' => $isChild ? [
+                'class' => SelectField::class,
+                'allowNull' => false,
+                'items' => CmsContract::childKinds(),
+                'elementOptions' => $model->isNewRecord ? $reload : ['disabled' => true],
+            ] : null,
+            'number' => ['hint' => $numberHints ? implode('<br>', $numberHints) : null],
+            'contract_date' => $dateField(['saveFormat' => 'php:Y-m-d']),
+            'subject' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 3]],
+            'status' => $statusField,
+        ];
+
+        $result = [];
+        if ($isChild) {
+            $parent = $model->parent;
+            $result[] = [
+                'class' => HtmlBlock::class,
+                'content' => Html::tag('div',
+                    Html::tag('p', 'К договору: '.Html::tag('strong', Html::encode($parent ? $parent->asText : '')).'. Сторона и контрагенты — как в основном договоре.'),
+                    ['class' => 'col-12'])
+                    .Html::activeHiddenInput($model, 'parent_id'),
+            ];
+        }
+        $result['main'] = [
+            'class' => FieldSet::class,
+            'name' => $isChild ? 'Документ' : 'Договор',
+            'fields' => array_filter($main),
+        ];
+
+        if ($isChild) {
+            if ($model->child_kind === CmsContract::CHILD_ADDENDUM && $parent) {
+                $term = ($parent->start_at ? 'с '.CmsContract::formatDay((int)$parent->start_at) : 'начало не указано')
+                    .($parent->end_at ? ' по '.CmsContract::formatDay((int)$parent->end_at) : ', бессрочно');
+                $result['parentTerm'] = [
+                    'class' => FieldSet::class,
+                    'name' => 'Изменить срок основного договора',
+                    'fields' => [
+                        [
+                            'class' => HtmlBlock::class,
+                            'content' => Html::tag('div', Html::tag('p',
+                                'Необязательно. Сейчас договор действует '.Html::encode($term).'. Заполненные даты запишутся в основной договор, в его ленте появится запись об этом. Остальные условия соглашения в договор не переносятся.'),
+                                ['class' => 'col-12']),
+                        ],
+                        'parentStartAt' => $dateField(),
+                        'parentEndAt' => $dateField(),
+                    ],
+                ];
+            }
+        } else {
+            $this->registerSideSwitcher($model);
+            $frozen = !$model->isNewRecord && ($model->snapshot_at || $model->getChildren()->exists());
+            $result['side'] = [
+                'class' => FieldSet::class,
+                'name' => 'Стороны',
+                'fields' => array_filter([
+                    $frozen ? [
+                        'class' => HtmlBlock::class,
+                        'content' => Html::tag('div', Html::tag('p', $model->snapshot_at
+                            ? 'Стороны зафиксированы при отправке или подписании. Чтобы их исправить, администратор возвращает договор в работу.'
+                            : 'У договора есть приложения или соглашения: стороны не меняются.'), ['class' => 'col-12']),
+                    ] : [
+                        'class' => HtmlBlock::class,
+                        'content' => '<div class="col-12 form-group sx-contract-side" role="group" aria-label="С кем договор">'
+                            .Html::button('Компания', ['class' => 'btn btn-default sx-contract-side__btn', 'data-side' => 'cms_company_id'])
+                            .Html::button('Клиент', ['class' => 'btn btn-default sx-contract-side__btn', 'data-side' => 'cms_user_id'])
+                            .'</div>',
+                    ],
+                    // Both selects are always rendered with fixed ids: an AJAX search answers from a re-rendered page.
+                    'cms_company_id' => $this->sideField(CmsCompany::class, 'sx-contract-company', $frozen),
+                    'cms_user_id' => $this->sideField(CmsUser::class, 'sx-contract-client', $frozen),
+                    'contractor_id' => [
+                        'class' => SelectField::class,
+                        'items' => $this->partyContractorOptions($model),
+                        'elementOptions' => $frozen ? ['disabled' => true] : [],
+                        'hint' => 'Из реквизитов выбранной стороны. Нет нужных — добавьте их в карточке компании или клиента.',
+                    ],
+                    'our_contractor_id' => [
+                        'class' => SelectField::class,
+                        'items' => $this->ourContractorOptions(),
+                        'elementOptions' => $frozen ? ['disabled' => true] : ($model->isNewRecord ? $reload : []),
+                    ],
+                    'replaces_contract_id' => ($replaceable = $this->replaceableOptions($model)) || $model->replaces_contract_id ? [
+                        'class' => SelectField::class,
+                        'items' => $replaceable,
+                        'hint' => 'Если этот договор заключён взамен прежнего.',
+                    ] : null,
+                ]),
+            ];
+
+            $result['term'] = [
+                'class' => FieldSet::class,
+                'name' => 'Срок',
+                'fields' => [
+                    'start_at' => $dateField(),
+                    'end_at' => $dateField(),
+                    'is_auto_prolong' => ['class' => BoolField::class, 'allowNull' => false],
+                    'prolong_months' => ['class' => NumberField::class],
+                    'notice_days' => ['class' => NumberField::class],
+                    'remind_days' => ['class' => NumberField::class],
+                ],
+            ];
+        }
+
+        $files = [];
+        foreach ($this->formFileRoles($model) as $role => $label) {
+            $id = 'sx-contract-files-'.$role;
+            $files[] = [
+                'class' => HtmlBlock::class,
+                'content' => Html::tag('div',
+                    Html::tag('label', Html::encode($label), ['class' => 'control-label'])
+                    .Html::tag('div',
+                        AttachmentsInputWidget::widget([
+                            'id' => $id,
+                            'name' => Html::getInputName($model, 'roleFiles').'['.$role.']',
+                            'value' => $model->isNewRecord ? [] : $model->roleFileIds($role),
+                            // Several fields in one form: a dropped file has no single target.
+                            'drop' => false,
+                        ])
+                        .AttachmentsInputWidget::button(['for' => $id]),
+                        ['class' => 'sx-contract-form-files']),
+                    ['class' => 'col-12 form-group']),
+            ];
+        }
+        $result['files'] = [
+            'class' => FieldSet::class,
+            'name' => 'Файлы',
+            'fields' => $files,
+        ];
+
+        $result['other'] = [
+            'class' => FieldSet::class,
+            'name' => 'Ответственный и комментарий',
+            'fields' => [
+                'worker_id' => [
+                    'class' => SelectField::class,
+                    'items' => ArrayHelper::map(CmsUser::find()->isWorker()->andWhere(['or', [CmsUser::tableName().'.is_active' => 1],
+                        [CmsUser::tableName().'.id' => (int)$model->worker_id]])->all(), 'id', 'asText'),
+                ],
+                'comment' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 3]],
+            ],
+        ];
+
+        return $result;
+    }
+
+    /** The roles a form offers: a signed copy is attached by its action, here only when the contract is entered as ready. */
+    protected function formFileRoles(CmsContract $model): array
+    {
+        $roles = CmsContractFile::roles();
+        if ($model->isNewRecord) {
+            return array_intersect_key($roles, array_flip([CmsContractFile::ROLE_DRAFT, CmsContractFile::ROLE_SIGNED_BOTH, CmsContractFile::ROLE_SCAN, CmsContractFile::ROLE_OTHER]));
+        }
+
+        return $roles;
+    }
+
+    protected function sideField(string $modelClass, string $id, bool $frozen): array
+    {
+        return [
+            'class' => WidgetField::class,
+            'widgetClass' => AjaxSelectModel::class,
+            'widgetConfig' => [
+                'id' => $id,
+                'options' => ['data' => ['form-reload' => 'true'], 'disabled' => $frozen],
+                'modelClass' => $modelClass,
+                'searchQuery' => static function ($word = '') use ($modelClass) {
+                    $query = $modelClass::find()->forManager();
+                    if ($word) {
+                        $query->search($word);
+                    }
+
+                    return $query;
+                },
+            ],
+        ];
+    }
+
+    /** @return array id => name: the requisites of the chosen side */
+    protected function partyContractorOptions(CmsContract $model): array
+    {
+        $client = $model->getClient();
+        $contractors = $client instanceof CmsCompany ? $client->contractors : ($client ? $client->cmsContractors : []);
+        $options = [];
+        foreach ($contractors as $contractor) {
+            $options[(int)$contractor->id] = $contractor->asShortText.($contractor->inn ? ', ИНН '.$contractor->inn : '');
+        }
+        if ($model->contractor_id && !isset($options[(int)$model->contractor_id]) && $model->contractor) {
+            $options[(int)$model->contractor_id] = $model->contractor->asShortText;
+        }
+
+        return $options;
+    }
+
+    /** @return array id => name: other main contracts of the same side the employee sees */
+    protected function replaceableOptions(CmsContract $model): array
+    {
+        if (!$model->cms_company_id && !$model->cms_user_id) {
+            return [];
+        }
+        $table = CmsContract::tableName();
+        $query = CmsContract::find()->forManager()->main()->orderBy([$table.'.id' => SORT_DESC])->limit(100)
+            ->andWhere($model->cms_company_id
+                ? [$table.'.cms_company_id' => (int)$model->cms_company_id]
+                : [$table.'.cms_company_id' => null, $table.'.cms_user_id' => (int)$model->cms_user_id]);
+        if (!$model->isNewRecord) {
+            $query->andWhere(['!=', $table.'.id', (int)$model->id]);
+        }
+
+        return ArrayHelper::map($query->all(), 'id', 'asText');
+    }
+
+    /**
+     * «Компания / Клиент»: one of the two selects is shown; the kind of a new
+     * contract reloads the form with a mark, so its defaults replace the term.
+     */
+    protected function registerSideSwitcher(CmsContract $model): void
+    {
+        $side = $model->cms_user_id && !$model->cms_company_id ? 'cms_user_id' : 'cms_company_id';
+        $this->view->registerCss(<<<CSS
+.sx-contract-side { display: flex; gap: 8px; }
+.sx-contract-side__btn.sx-active { border-color: var(--sx-color-accent); color: var(--sx-color-accent); font-weight: 600; }
+.field-cmscontract-cms_company_id, .field-cmscontract-cms_user_id { display: none; }
+.sx-contract-form-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+CSS
+        );
+        $this->view->registerJs(<<<JS
+(function () {
+    var show = function (side, clear) {
+        var other = side === 'cms_company_id' ? 'cms_user_id' : 'cms_company_id';
+        $('.sx-contract-side__btn').removeClass('sx-active').filter('[data-side="' + side + '"]').addClass('sx-active');
+        $('.field-cmscontract-' + side).show();
+        $('.field-cmscontract-' + other).hide();
+        if (clear) {
+            var input = $('#cmscontract-' + other);
+            if (input.val()) {
+                input.val(null).trigger('change');
+            }
+        }
+    };
+    var init = function () {
+        if (!$('.sx-contract-side').length) {
+            show('{$side}', false);
+            return;
+        }
+        var current = $('#cmscontract-cms_user_id').val() && !$('#cmscontract-cms_company_id').val() ? 'cms_user_id' : ($('.sx-contract-side').data('side') || '{$side}');
+        show(current, false);
+    };
+    $('body').off('click.sxContractSide').on('click.sxContractSide', '.sx-contract-side__btn', function () {
+        $('.sx-contract-side').data('side', $(this).data('side'));
+        show($(this).data('side'), true);
+        return false;
+    });
+    // The kind of a new contract: the reload carries a mark, the server then applies the defaults of the kind.
+    $('body').off('change.sxContractType').on('change.sxContractType', '[data-sx-contract-type]', function () {
+        var form = $(this).closest('form');
+        if (!form.find('input[name="sx-contract-type-changed"]').length) {
+            form.append('<input type="hidden" name="sx-contract-type-changed" value="1">');
+        }
+    });
+    init();
+    $(document).off('pjax:complete.sxContractSide').on('pjax:complete.sxContractSide', function () { setTimeout(init, 50); });
+})();
+JS
+        );
+    }
+
+    /** The fields of an action window. */
+    public function actionFields(string $id, ContractActionForm $form): array
+    {
+        $dateField = static fn() => [
+            'class' => WidgetField::class,
+            'widgetClass' => DateTimeInputWidget::class,
+            'widgetConfig' => ['type' => DateTimeInputWidget::TYPE_DATE, 'allowClear' => false],
+        ];
+        $filesField = function (string $label, string $hint = '') use ($form): array {
+            $fieldId = 'sx-contract-action-files';
+
+            return [
+                'class' => HtmlBlock::class,
+                'content' => Html::tag('div',
+                    Html::tag('label', Html::encode($label), ['class' => 'control-label'])
+                    .Html::tag('div',
+                        AttachmentsInputWidget::widget(['id' => $fieldId, 'name' => Html::getInputName($form, 'files')])
+                        .AttachmentsInputWidget::button(['for' => $fieldId]),
+                        ['style' => 'display: flex; flex-wrap: wrap; align-items: center; gap: 8px;'])
+                    .($hint !== '' ? Html::tag('div', Html::encode($hint), ['class' => 'hint-block']) : ''),
+                    ['class' => 'col-12 form-group']),
+            ];
+        };
+        $note = static fn(string $text): array => [
+            'class' => HtmlBlock::class,
+            'content' => Html::tag('div', Html::tag('p', Html::encode($text)), ['class' => 'col-12']),
+        ];
+        /** @var CmsContract $contract */
+        $contract = $form->contract;
+
+        switch ($id) {
+            case ContractService::ACTION_SENT:
+                $methodId = Html::getInputId($form, 'method');
+                $edoClass = '.field-'.Html::getInputId($form, 'edo_operator').', .field-'.Html::getInputId($form, 'edo_external_id');
+                $edo = CmsContractSend::METHOD_EDO;
+                $this->view->registerJs(<<<JS
+(function () {
+    var toggle = function () { $('{$edoClass}').toggle($('#{$methodId}').val() === '{$edo}'); };
+    $('body').off('change.sxContractSend').on('change.sxContractSend', '#{$methodId}', toggle);
+    toggle();
+})();
+JS
+                );
+                $existing = $form->contractFileOptions();
+
+                return array_filter([
+                    'act.date' => $dateField(),
+                    'act.method' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractSend::methods()],
+                    'act.edo_operator' => ['elementOptions' => ['placeholder' => 'Диадок, СБИС, Контур…']],
+                    'act.edo_external_id' => [],
+                    'act.recipient' => ['elementOptions' => ['placeholder' => 'Почта, ФИО или должность получателя']],
+                    'act.storage_file_id' => $existing ? ['class' => SelectField::class, 'items' => $existing, 'hint' => 'Или прикрепите отправленный файл ниже.'] : null,
+                    'files' => $filesField('Отправленный файл', $contract->snapshot_at ? '' : 'При первой отправке реквизиты сторон фиксируются в договоре.'),
+                    'act.comment' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 2]],
+                ], static fn($field) => $field !== null);
+            case ContractService::ACTION_SIGN_OUR:
+            case ContractService::ACTION_SIGN_PARTY:
+                $other = $id === ContractService::ACTION_SIGN_OUR ? $contract->signed_party_at : $contract->signed_our_at;
+                $activates = $other && $contract->status === CmsContract::STATUS_DRAFT;
+
+                return [
+                    $note($activates
+                        ? 'Это вторая подпись: '.($contract->parent_id ? 'документ' : 'договор').' станет действующим.'
+                        : 'Действующим '.($contract->parent_id ? 'документ' : 'договор').' станет, когда будут отмечены обе подписи.'),
+                    'act.date' => $dateField(),
+                    'files' => $filesField('Подписанный экземпляр', 'Необязательно. Роль файла проставится сама.'),
+                ];
+            case ContractService::ACTION_REFUSE:
+                return [
+                    $note('Договор продолжает действовать до указанной даты, продление после неё не выполняется.'),
+                    'act.date' => $dateField(),
+                    'act.side' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContract::sides()],
+                    'act.ends_at' => $dateField() + ['hint' => 'По умолчанию — конец текущего срока.'],
+                ];
+            case ContractService::ACTION_TERMINATE:
+                $drafts = (int)$contract->getChildren()->andWhere(['status' => CmsContract::STATUS_DRAFT])->count();
+
+                return array_filter([
+                    $drafts ? $note('Неподписанные приложения и соглашения ('.$drafts.') будут закрыты вместе с договором.') : null,
+                    'act.date' => $dateField(),
+                    'act.reason' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 3]],
+                ]);
+            case ContractService::ACTION_REOPEN:
+                return [
+                    $note('Договор снова станет черновиком: отметки подписей, отказа и расторжения будут сняты, стороны можно будет исправить. История отправок и файлы останутся.'),
+                    // The standard form needs a field of the model to submit.
+                    ['class' => HtmlBlock::class, 'content' => Html::activeHiddenInput($form, 'comment')],
+                ];
+        }
+
+        return [];
+    }
+}

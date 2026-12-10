@@ -1,0 +1,356 @@
+<?php
+/**
+ * The card of a contract: tiles (state, signatures, sending, term), actions,
+ * the sides, files by roles, child documents, the history of sendings, the feed.
+ *
+ * @var yii\web\View $this
+ * @var \skeeks\cms\models\CmsContract $model
+ */
+
+use skeeks\cms\backend\helpers\BackendIcon;
+use skeeks\cms\backend\helpers\BackendUrlHelper;
+use skeeks\cms\backend\widgets\BackendEntityLink;
+use skeeks\cms\backend\widgets\BackendSurfaceWidget;
+use skeeks\cms\contract\ContractService;
+use skeeks\cms\models\CmsContract;
+use skeeks\cms\models\CmsContractFile;
+use skeeks\cms\models\CmsContractSend;
+use skeeks\cms\widgets\admin\CmsLogListWidget;
+use yii\helpers\Html;
+use yii\helpers\Json;
+use yii\helpers\Url;
+
+$service = ContractService::instance();
+$date = static fn($time) => CmsContract::formatDay($time ? (int)$time : null);
+$muted = static fn(string $text) => Html::tag('span', Html::encode($text), ['class' => 'sx-contract-muted']);
+$window = static function (array $route, ?string $size = null): array {
+    $url = (string)BackendUrlHelper::createByParams($route)->enableEmptyLayout()->enableNoActions()->enableNoModelActions()->url;
+
+    return [$url, 'new sx.classes.backend.widgets.Action('.Json::encode(array_filter(['isOpenNewWindow' => true, 'url' => $url, 'size' => $size])).').go(); return false;'];
+};
+$button = static function (string $label, array $route, string $variant = 'secondary', ?string $size = 'small', string $icon = '') use ($window): string {
+    [$url, $onclick] = $window($route, $size);
+
+    return Html::a(($icon !== '' ? '<i class="'.$icon.'" aria-hidden="true"></i> ' : '').Html::encode($label), $url, [
+        'class' => 'sx-button sx-button--'.$variant.' sx-button--sm',
+        'onclick' => $onclick,
+        'data-pjax' => 0,
+    ]);
+};
+
+$state = $model->state;
+$stateTone = CmsContract::stateTone($state);
+$isChild = (bool)$model->parent_id;
+$parent = $isChild ? $model->parent : null;
+$word = $isChild ? 'Документ' : 'Договор';
+
+// Tiles.
+$signLines = [
+    ($model->signed_our_at ? 'Нами: '.$date($model->signed_our_at) : 'Нами: нет'),
+    ($model->signed_party_at ? 'Контрагентом: '.$date($model->signed_party_at) : 'Контрагентом: нет'),
+];
+$sentLine = $model->sent_at
+    ? $date($model->sent_at).', '.(CmsContractSend::methodShortNames()[$model->send_method] ?? $model->send_method)
+    : 'Не отправлен';
+$lastDay = $model->lastDay;
+if ($isChild) {
+    $termLine = $model->contract_date ? 'от '.date('d.m.Y', strtotime($model->contract_date)) : 'Дата не указана';
+    $termHint = '';
+} else {
+    $termLine = ($model->start_at ? 'с '.$date($model->start_at) : 'Начало не указано').($lastDay ? ' по '.$date($lastDay) : ', бессрочно');
+    $termHint = '';
+    if ($model->status === CmsContract::STATUS_REFUSAL && $model->refusal_at) {
+        $termHint = 'Отказ заявлен '.$date($model->refusal_at).' ('.($model->refusal_side === CmsContract::SIDE_OUR ? 'нами' : 'контрагентом').')';
+    } elseif ($model->status === CmsContract::STATUS_TERMINATED && $model->terminated_at) {
+        $termHint = 'Расторгнут '.$date($model->terminated_at);
+    } elseif ($model->is_auto_prolong && $model->end_at) {
+        $termHint = 'Автопродление'.($model->prolong_months ? ' на '.(int)$model->prolong_months.' мес.' : '')
+            .($model->notice_days !== null ? ', отказ — за '.(int)$model->notice_days.' дн.' : '');
+    }
+}
+
+// The actions of the record, by ContractService::can().
+$actions = [];
+$pk = (int)$model->id;
+foreach ([
+    ContractService::ACTION_SENT => ['Отметить отправку', 'fas fa-paper-plane', $model->sent_at ? 'secondary' : 'primary'],
+    ContractService::ACTION_SIGN_OUR => ['Подписан нами', 'fas fa-signature', 'secondary'],
+    ContractService::ACTION_SIGN_PARTY => ['Подписан контрагентом', 'fas fa-signature', 'secondary'],
+    ContractService::ACTION_REFUSE => ['Заявлен отказ', 'fas fa-hourglass-half', 'secondary'],
+    ContractService::ACTION_TERMINATE => ['Расторгнуть', 'fas fa-ban', 'secondary'],
+    ContractService::ACTION_REOPEN => ['Вернуть в работу', 'fas fa-undo', 'secondary'],
+] as $id => [$label, $icon, $variant]) {
+    if ($service->can($id, $model)) {
+        $actions[] = $button($label, ['/cms/admin-cms-contract/'.$id, 'pk' => $pk], $variant, 'small', $icon);
+    }
+}
+
+$sideCard = static function (string $title, array $requisites, $link = '') use ($muted): string {
+    if (!$requisites) {
+        return Html::tag('div',
+            Html::tag('div', Html::encode($title), ['class' => 'sx-contract-label']).$muted('Не указан').$link,
+            ['class' => 'sx-surface sx-contract-side-card']);
+    }
+    $rows = [];
+    foreach (['inn' => 'ИНН', 'kpp' => 'КПП', 'ogrn' => 'ОГРН'] as $key => $label) {
+        if (trim((string)($requisites[$key] ?? '')) !== '') {
+            $rows[] = $label.' '.$requisites[$key];
+        }
+    }
+    // The address often starts with the postcode already.
+    $address = trim((string)($requisites['address'] ?? ''));
+    $postcode = trim((string)($requisites['mailing_postcode'] ?? ''));
+    if ($postcode !== '' && mb_strpos($address, $postcode) === false) {
+        $address = trim($postcode.', '.$address, ', ');
+    }
+
+    return Html::tag('div',
+        Html::tag('div', Html::encode($title).(!empty($requisites['is_snapshot'])
+            ? ' '.Html::tag('span', 'зафиксировано', ['class' => 'sx-status', 'title' => 'Реквизиты на момент отправки или подписания: правка контрагента их не меняет', 'data-toggle' => 'tooltip'])
+            : ''), ['class' => 'sx-contract-label'])
+        .Html::tag('div', Html::encode((string)($requisites['full_name'] ?: $requisites['name'])), ['class' => 'sx-contract-side-card__name'])
+        .($rows ? Html::tag('div', Html::encode(implode(' · ', $rows)), ['class' => 'sx-contract-muted']) : '')
+        .($address !== '' ? Html::tag('div', Html::encode($address), ['class' => 'sx-contract-muted']) : '')
+        .$link,
+        ['class' => 'sx-surface sx-contract-side-card']);
+};
+$clientLink = '';
+if ($model->company) {
+    $clientLink = BackendEntityLink::widget([
+        'controllerId' => '/cms/admin-cms-company',
+        'modelId' => $model->company->id,
+        'content' => '<i class="fas fa-users" aria-hidden="true"></i> '.Html::encode($model->company->asText),
+        'options' => ['class' => 'sx-contract-side-card__link'],
+    ]);
+} elseif ($model->user) {
+    $clientLink = BackendEntityLink::widget([
+        'controllerId' => '/cms/admin-user',
+        'modelId' => $model->user->id,
+        'content' => '<i class="fas fa-user" aria-hidden="true"></i> '.Html::encode($model->user->asText),
+        'options' => ['class' => 'sx-contract-side-card__link'],
+    ]);
+}
+
+$contractLink = static fn(CmsContract $contract): string => BackendEntityLink::widget([
+    'controllerId' => '/cms/admin-cms-contract',
+    'modelId' => $contract->id,
+    'label' => $contract->asText,
+]);
+$stateBadge = static function (CmsContract $contract): string {
+    $state = $contract->state;
+    $tone = CmsContract::stateTone($state);
+
+    return Html::tag('span', Html::encode(CmsContract::stateName($state)), ['class' => trim('sx-status '.($tone ? 'sx-status--'.$tone : ''))]);
+};
+$fileLink = static function ($storageFile): string {
+    return Html::a(
+        BackendIcon::render('file', ['size' => 14])
+        .Html::tag('span', Html::encode((string)($storageFile->original_name ?: $storageFile->fileName)), ['class' => 'sx-contract-file__name'])
+        .Html::tag('span', Html::encode(Yii::$app->formatter->asShortSize($storageFile->size)), ['class' => 'sx-contract-muted']),
+        Url::to(['/cms/admin-storage-files/download', 'pk' => $storageFile->id]),
+        ['class' => 'sx-contract-file', 'target' => '_blank', 'data-pjax' => 0, 'title' => 'Скачать']
+    );
+};
+
+$this->registerCss(<<<CSS
+.sx-contract-section { padding: var(--sx-surface-padding); border-bottom: 1px solid var(--sx-color-border); }
+.sx-contract-section:last-child { border-bottom: 0; }
+.sx-contract-section__title { margin: 0 0 12px; font-size: 16px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.sx-contract-section__title > span:first-child { margin-right: auto; }
+.sx-contract-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.sx-contract-tile { min-height: 82px; padding: 14px; }
+.sx-contract-label { color: var(--sx-color-text-subtle); font-size: 12px; margin-bottom: 4px; }
+.sx-contract-tile__value { color: var(--sx-color-text); font-weight: 600; overflow-wrap: anywhere; }
+.sx-contract-muted { color: var(--sx-color-text-muted); font-size: 13px; }
+.sx-contract-tile .sx-contract-muted { display: block; margin-top: 4px; }
+.sx-contract-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.sx-contract-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.sx-contract-side-card { padding: 14px; display: flex; flex-direction: column; gap: 4px; }
+.sx-contract-side-card__name { font-weight: 600; overflow-wrap: anywhere; }
+.sx-contract-side-card__link { margin-top: 6px; }
+.sx-contract-files { display: grid; gap: 10px; }
+.sx-contract-files__role { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.sx-contract-files__role > .sx-contract-label { flex: 0 0 200px; margin: 0; }
+.sx-contract-file { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; color: var(--sx-color-text); }
+.sx-contract-file__name { overflow-wrap: anywhere; }
+.sx-contract-rows { display: grid; gap: 8px; }
+.sx-contract-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.sx-contract-row > :first-child { margin-right: auto; }
+.sx-contract-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sx-contract-feed { margin-top: 12px; }
+@media (max-width: 1100px) { .sx-contract-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) {
+    .sx-contract-tiles, .sx-contract-sides { grid-template-columns: 1fr; }
+    .sx-contract-files__role > .sx-contract-label { flex-basis: 100%; }
+}
+CSS
+);
+?>
+
+<?php BackendSurfaceWidget::begin(['raised' => true, 'clip' => true, 'bodyFlush' => true, 'options' => ['class' => 'sx-contract-card']]); ?>
+    <section class="sx-contract-section">
+        <?php if ($parent) : ?>
+            <p class="sx-contract-muted">К договору: <?= $contractLink($parent); ?></p>
+        <?php endif; ?>
+        <div class="sx-contract-tiles">
+            <div class="sx-surface sx-contract-tile">
+                <div class="sx-contract-label">Состояние</div>
+                <div class="sx-contract-tile__value">
+                    <?= Html::tag('span', Html::encode(CmsContract::stateName($state)), ['class' => trim('sx-status '.($stateTone ? 'sx-status--'.$stateTone : ''))]); ?>
+                </div>
+                <?php if ($state === CmsContract::STATE_DRAFT) : ?>
+                    <?= $muted($word.' станет действующим после двух подписей'); ?>
+                <?php endif; ?>
+            </div>
+            <div class="sx-surface sx-contract-tile">
+                <div class="sx-contract-label">Подпись</div>
+                <div class="sx-contract-tile__value"><?= Html::encode(CmsContract::signStates()[$model->signState]); ?></div>
+                <?= $muted(implode(' · ', $signLines)); ?>
+            </div>
+            <div class="sx-surface sx-contract-tile">
+                <div class="sx-contract-label">Отправка</div>
+                <div class="sx-contract-tile__value"><?= Html::encode($sentLine); ?></div>
+            </div>
+            <div class="sx-surface sx-contract-tile">
+                <div class="sx-contract-label"><?= $isChild ? 'Дата' : 'Срок'; ?></div>
+                <div class="sx-contract-tile__value"><?= Html::encode($termLine); ?></div>
+                <?= $termHint !== '' ? $muted($termHint) : ''; ?>
+            </div>
+        </div>
+        <?php if ($actions) : ?>
+            <div class="sx-contract-actions"><?= implode('', $actions); ?></div>
+        <?php endif; ?>
+    </section>
+
+    <section class="sx-contract-section">
+        <h3 class="sx-contract-section__title"><span>Стороны</span></h3>
+        <div class="sx-contract-sides">
+            <?= $sideCard('Мы', $model->ourRequisites); ?>
+            <?= $sideCard('Контрагент', $model->partyRequisites, $clientLink); ?>
+        </div>
+        <?php if (!$model->partyRequisites && $clientLink) : ?>
+            <p class="sx-contract-muted" style="margin: 10px 0 0;">Контрагент стороны не выбран: укажите его в договоре, чтобы реквизиты попали в документы.</p>
+        <?php endif; ?>
+    </section>
+
+    <?php if (trim((string)$model->subject) !== '') : ?>
+        <section class="sx-contract-section">
+            <h3 class="sx-contract-section__title"><span>Предмет</span></h3>
+            <p class="sx-contract-text"><?= Html::encode($model->subject); ?></p>
+        </section>
+    <?php endif; ?>
+
+    <section class="sx-contract-section">
+        <h3 class="sx-contract-section__title"><span>Файлы</span></h3>
+        <?php if ($filesByRole = $model->filesByRole) : ?>
+            <div class="sx-contract-files">
+                <?php foreach ($filesByRole as $role => $files) : ?>
+                    <div class="sx-contract-files__role">
+                        <div class="sx-contract-label"><?= Html::encode(CmsContractFile::roleName($role)); ?></div>
+                        <?php foreach ($files as $file) : ?>
+                            <?= $file->storageFile ? $fileLink($file->storageFile) : ''; ?>
+                        <?php endforeach; ?>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        <?php else : ?>
+            <?= $muted('Файлов нет. Прикрепите проект в форме договора; подписанные экземпляры добавляются при отметке подписи.'); ?>
+        <?php endif; ?>
+    </section>
+
+    <?php if (!$isChild) : ?>
+        <section class="sx-contract-section">
+            <h3 class="sx-contract-section__title">
+                <span>Приложения и соглашения</span>
+                <?php if ($model->status !== CmsContract::STATUS_TERMINATED) : ?>
+                    <?php foreach ([CmsContract::CHILD_APPENDIX => 'Приложение', CmsContract::CHILD_ADDENDUM => 'Доп. соглашение', CmsContract::CHILD_TERMINATION => 'Соглашение о расторжении'] as $kind => $label) : ?>
+                        <?= $button($label, ['/cms/admin-cms-contract/create', 'CmsContract' => ['parent_id' => $pk, 'child_kind' => $kind]], 'secondary', null, 'fa fa-plus'); ?>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </h3>
+            <?php if ($children = $model->children) : ?>
+                <div class="sx-contract-rows">
+                    <?php foreach ($children as $child) : ?>
+                        <div class="sx-contract-row">
+                            <?= $contractLink($child); ?>
+                            <?= $muted(CmsContract::signStates()[$child->signState]); ?>
+                            <?= $stateBadge($child); ?>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php else : ?>
+                <?= $muted('Приложений и соглашений нет.'); ?>
+            <?php endif; ?>
+        </section>
+
+        <?php $replacedBy = $model->replacedBy; ?>
+        <?php if ($model->replacesContract || $replacedBy) : ?>
+            <section class="sx-contract-section">
+                <h3 class="sx-contract-section__title"><span>Замена договора</span></h3>
+                <div class="sx-contract-rows">
+                    <?php if ($model->replacesContract) : ?>
+                        <div class="sx-contract-row"><span>Заменяет: <?= $contractLink($model->replacesContract); ?></span><?= $stateBadge($model->replacesContract); ?></div>
+                    <?php endif; ?>
+                    <?php foreach ($replacedBy as $newer) : ?>
+                        <div class="sx-contract-row"><span>Заменён: <?= $contractLink($newer); ?></span><?= $stateBadge($newer); ?></div>
+                    <?php endforeach; ?>
+                </div>
+            </section>
+        <?php endif; ?>
+    <?php endif; ?>
+
+    <section class="sx-contract-section">
+        <h3 class="sx-contract-section__title"><span>История отправок</span></h3>
+        <?php if ($sends = $model->sends) : ?>
+            <div class="sx-data-table-wrapper">
+                <table class="table sx-data-table">
+                    <thead>
+                    <tr><th>Дата</th><th>Способ</th><th>Кому</th><th>Файл</th><th>Отметил</th></tr>
+                    </thead>
+                    <tbody>
+                    <?php foreach ($sends as $send) : ?>
+                        <tr>
+                            <td><?= Html::encode($date($send->sent_at)); ?></td>
+                            <td>
+                                <?= Html::encode($send->methodName); ?>
+                                <?php if ($send->method === CmsContractSend::METHOD_EDO && ($send->edo_operator || $send->edo_external_id)) : ?>
+                                    <div class="sx-contract-muted"><?= Html::encode(trim($send->edo_operator.($send->edo_external_id ? ' № '.$send->edo_external_id : ''))); ?></div>
+                                <?php endif; ?>
+                                <?php if ($send->comment) : ?>
+                                    <div class="sx-contract-muted"><?= Html::encode($send->comment); ?></div>
+                                <?php endif; ?>
+                            </td>
+                            <td><?= Html::encode((string)$send->recipient); ?></td>
+                            <td><?= $send->storageFile ? $fileLink($send->storageFile) : ''; ?></td>
+                            <td><?= $send->createdBy ? Html::encode($send->createdBy->shortDisplayName) : ''; ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                    </tbody>
+                </table>
+            </div>
+        <?php else : ?>
+            <?= $muted($word.' ещё не отправлялся.'); ?>
+        <?php endif; ?>
+    </section>
+
+    <?php if ($model->status === CmsContract::STATUS_TERMINATED && trim((string)$model->termination_reason) !== '') : ?>
+        <section class="sx-contract-section">
+            <h3 class="sx-contract-section__title"><span>Причина расторжения</span></h3>
+            <p class="sx-contract-text"><?= Html::encode($model->termination_reason); ?></p>
+        </section>
+    <?php endif; ?>
+
+    <?php if (trim((string)$model->comment) !== '') : ?>
+        <section class="sx-contract-section">
+            <h3 class="sx-contract-section__title"><span>Комментарий</span></h3>
+            <p class="sx-contract-text"><?= Html::encode($model->comment); ?></p>
+        </section>
+    <?php endif; ?>
+<?php BackendSurfaceWidget::end(); ?>
+
+<div class="sx-contract-feed">
+    <?= CmsLogListWidget::widget([
+        'query' => $model->getLogs(),
+        'is_show_model' => false,
+    ]); ?>
+</div>

@@ -122,6 +122,14 @@ class CmsCompany extends ActiveRecord
                 ['model_code' => (new CmsDeal())->skeeksModelCode],
                 ['model_id' => queries\CmsLogQuery::feedIds($this->getDeals()->select(['id']))],
             ])
+            // Договоры: the changes of the contracts themselves (their marks are written to the client, ContractFeed).
+            ->orWhere([
+                'and',
+                ['model_code' => CmsContract::class],
+                ['model_id' => CmsContract::ready()
+                    ? queries\CmsLogQuery::feedIds(CmsContract::find()->select(['id'])->andWhere(['cms_company_id' => $this->id]))
+                    : []],
+            ])
             ->orWhere([
                 'and',
                 ['model_code' => (new ShopBill())->skeeksModelCode],

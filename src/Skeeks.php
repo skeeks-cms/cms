@@ -98,6 +98,17 @@ class Skeeks extends Component implements BootstrapInterface
         }
         $this->setActivityLogTypes([\skeeks\cms\crm\CrmAccessLog::LOG_TYPE]);
 
+        // Договоры: the marks of a contract («Отправлен», «Подписан…») in the feeds of the client and the contract.
+        foreach (\skeeks\cms\contract\ContractFeed::labels() as $logType => $label) {
+            if (!isset($this->logRenderers[$logType])) {
+                $this->logRenderers[$logType] = \skeeks\cms\log\ContractLogRenderer::class;
+            }
+            if (!isset($this->_logTypes[$logType])) {
+                $this->_logTypes[$logType] = $label;
+            }
+        }
+        $this->setActivityLogTypes(\skeeks\cms\contract\ContractFeed::types());
+
         // П2д: the protection of a client follows its payments (cms-shop, when installed) and services.
         $protection = static function (callable $callback) {
             try {
@@ -383,6 +394,16 @@ class Skeeks extends Component implements BootstrapInterface
             'name'       => 'Услуги',
             'name_one'   => 'Услуга',
             'controller' => 'cms/admin-cms-deal',
+        ],
+        \skeeks\cms\models\CmsContract::class => [
+            'name'       => 'Договоры',
+            'name_one'   => 'Договор',
+            'controller' => 'cms/admin-cms-contract',
+        ],
+        \skeeks\cms\models\CmsContractType::class => [
+            'name'       => 'Виды договоров',
+            'name_one'   => 'Вид договора',
+            'controller' => 'cms/admin-cms-contract-type',
         ],
         CmsProject::class        => [
             'name'       => 'Проекты',

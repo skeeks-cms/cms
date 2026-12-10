@@ -370,6 +370,14 @@ return array_merge(dashboardsMenu(), [
                 "img"      => ['\skeeks\cms\assets\CmsAsset', 'images/icons/admin-menu/bill.svg'],
                 "url"      => ["cms/admin-cms-bill"],
             ],
+            // Договоры (Д1): between the bills and the documents; shown once the tables exist.
+            [
+                'label'          => 'Договоры',
+                'priority'       => 140,
+                "img"            => ['\skeeks\cms\assets\CmsAsset', 'images/icons/admin-menu/bill.svg'],
+                "url"            => ["cms/admin-cms-contract"],
+                'accessCallback' => static fn() => \skeeks\cms\models\CmsContract::ready(),
+            ],
             [
                 'label'    => \Yii::t('skeeks/cms', 'Документы'),
                 'priority' => 150,
@@ -502,6 +510,13 @@ return array_merge(dashboardsMenu(), [
                             'priority' => 900,
                             "img"   => ['\skeeks\cms\assets\CmsAsset', 'images/icons/admin-menu/deal.svg'],
                             /*"img"   => ['\skeeks\cms\assets\CmsAsset', 'images/icons/ru.png'],*/
+                        ],
+                        [
+                            "label" => "Виды договоров",
+                            "url"   => ["cms/admin-cms-contract-type"],
+                            'priority' => 900,
+                            "img"   => ['\skeeks\cms\assets\CmsAsset', 'images/icons/admin-menu/bill.svg'],
+                            'accessCallback' => static fn() => \skeeks\cms\models\CmsContract::ready(),
                         ],
                         [
                             "label" => "Роли доступа клиентов",

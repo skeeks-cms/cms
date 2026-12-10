@@ -783,6 +783,23 @@ HTML
             ],
 
 
+            // Договоры (Д1): the section with its own scope (forManager()); without the tables — no tab.
+            'contracts' => [
+                'class'           => BackendGridModelRelatedAction::class,
+                'priority'        => \skeeks\cms\crm\CrmCardTabs::PRIORITY_CONTRACTS,
+                'name'            => 'Договоры',
+                'icon'            => 'fas fa-file-signature',
+                'controllerRoute' => "/cms/admin-cms-contract",
+                'relation'        => ['cms_company_id' => 'id'],
+                "accessCallback"  => function () {
+                    return \skeeks\cms\models\CmsContract::ready()
+                        && \Yii::$app->user->can("cms/admin-company/manage", ['model' => $this->model]);
+                },
+                'on gridInit'     => function ($e) {
+                    AdminCmsContractController::cardTab($e->sender, $this->model);
+                },
+            ],
+
             'bills' => [
                 'class'    => BackendGridModelRelatedAction::class,
                 'priority' => \skeeks\cms\crm\CrmCardTabs::PRIORITY_BILLS,

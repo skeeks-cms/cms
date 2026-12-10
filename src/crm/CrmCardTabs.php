@@ -29,6 +29,7 @@ class CrmCardTabs
     // Профиль / Карточка сделки — the view action, before these.
     const PRIORITY_LEADS = 100;
     const PRIORITY_SERVICES = 200;
+    const PRIORITY_CONTRACTS = 250;
     const PRIORITY_BILLS = 300;
     const PRIORITY_PAYMENTS = 400;
     const PRIORITY_DOCUMENTS = 500;
