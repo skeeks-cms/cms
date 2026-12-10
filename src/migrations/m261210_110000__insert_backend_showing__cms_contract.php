@@ -78,6 +78,7 @@ class m261210_110000__insert_backend_showing__cms_contract extends Migration
         if ($this->db->getTableSchema('{{%backend_showing}}', true) === null) {
             return;
         }
-        $this->delete('{{%backend_showing}}', ['key' => self::KEY, 'cms_user_id' => null, 'name' => array_keys(self::TABS)]);
+        // Only the tabs this migration inserted (they have no author): a public tab a person made under the same name stays.
+        $this->delete('{{%backend_showing}}', ['key' => self::KEY, 'cms_user_id' => null, 'created_by' => null, 'name' => array_keys(self::TABS)]);
     }
 }

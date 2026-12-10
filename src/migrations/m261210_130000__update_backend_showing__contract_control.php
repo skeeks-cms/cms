@@ -95,7 +95,8 @@ class m261210_130000__update_backend_showing__contract_control extends Migration
         if ($this->db->getTableSchema('{{%backend_showing}}', true) === null) {
             return;
         }
-        $this->delete('{{%backend_showing}}', ['key' => self::DEAL_KEY, 'cms_user_id' => null, 'name' => array_keys(self::DEAL_TABS)]);
+        // Only the tabs this migration inserted (they have no author): a public tab a person made under the same name stays.
+        $this->delete('{{%backend_showing}}', ['key' => self::DEAL_KEY, 'cms_user_id' => null, 'created_by' => null, 'name' => array_keys(self::DEAL_TABS)]);
 
         $without = static fn(string $value): callable => static fn(array $list) => array_values(array_diff($list, [$value]));
         $this->change(self::DEAL_KEY, $without(self::DEAL_COLUMN), $without(self::DEAL_FILTER));
