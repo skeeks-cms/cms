@@ -379,6 +379,9 @@ try {
         // Д1-2: the employee's own service is under the administrator's contract — the service is seen, its contract is not named.
         if ($contractA && CmsDeal::hasContractColumn()) {
             CmsDeal::updateAll(['cms_contract_id' => (int)$contractA->id], ['id' => [(int)$linked['own']['service']->id, (int)$service->id]]);
+            // Д1-3: the own bill and document of that service — their cards show «Договор» only to who sees the contract.
+            $db->createCommand()->insert('cms_deal2bill', ['shop_bill_id' => $linked['own']['bill']->id, 'cms_deal_id' => $linked['own']['service']->id, 'created_at' => time()])->execute();
+            $db->createCommand()->insert('shop_document2bill', ['shop_document_id' => $linked['own']['document']->id, 'shop_bill_id' => $linked['own']['bill']->id, 'created_at' => time()])->execute();
         }
     }
 
@@ -707,6 +710,9 @@ try {
                 $page('Своя услуга под чужим договором: '.$label, '/~sxx/cms/admin-cms-deal/'.$actionId.'?pk='.$ownService->id);
             }
             $page('Услуги: выбор договора в форме (поиск по компании)', '/~sxx/cms/admin-cms-deal/create?'.http_build_query(['CmsDeal' => ['cms_company_id' => $A->id]]));
+            // Д1-3: the bill and the document of that service (cms-shop BillContracts::visible()).
+            $page('Свой счёт услуги под чужим договором: карточка', '/~sxx/cms/admin-cms-bill/view?pk='.$linked['own']['bill']->id);
+            $page('Свой документ услуги под чужим договором: карточка', '/~sxx/cms/admin-cms-document/view?pk='.$linked['own']['document']->id);
         }
         if ($contractOwn) {
             $mustSee('Договоры: свой (ответственный)', '/~sxx/cms/admin-cms-contract/index?'.http_build_query(['findex' => ['q' => $uniq]]), $contractOwn->number);
@@ -887,6 +893,10 @@ try {
             'cms_task_get' => ['id' => $taskForeign->id], 'cms_telephony_call_get' => ['id' => $callId], 'cms_comm_message_get' => ['id' => $letterForeign],
             'cms_company_get' => ['id' => $protected->id],
         ];
+        if ($contractA) {
+            // Д1-4: a contract of another employee is not given by id.
+            $byId['cms_contract_get'] = ['id' => $contractA->id];
+        }
         $byIdProtected = ['shop_bill_get' => ['id' => $billProt->id], 'shop_payment_get' => ['id' => $payProt->id], 'cms_task_get' => ['id' => $taskProt->id]];
         foreach ($byIdProtected as $name => $args) {
             [$status] = $tool($name, $args);
@@ -914,6 +924,13 @@ try {
             'cms_crm_client_overview_get' => ['record_type' => 'company', 'record_id' => $A->id],
             'cms_crm_client_overview_list' => ['q' => $uniq],
         ];
+        if ($contractA && in_array('cms_contract_list', $names, true)) {
+            // Д1-4: the contracts of the client, and his own service under the administrator's contract (the contract is not named).
+            $lists['cms_contract_list'] = ['cms_company_id' => $A->id, 'with_children' => 1];
+            if ($leadLinks && CmsDeal::hasContractColumn()) {
+                $lists['cms_deal_get'] = ['id' => $linked['own']['service']->id];
+            }
+        }
         foreach ($lists as $name => $args) {
             if (!in_array($name, $names, true)) {
                 $report('MCP '.$name, 'нет такого инструмента', false, 'пропущен');

@@ -427,6 +427,12 @@ JS
                     <?php foreach ($model->deals as $deal) : ?>
                         <?= $entityLink('/cms/admin-cms-deal', $deal, 'Услуга', '', 'fa fa-file'); ?>
                     <?php endforeach; ?>
+                    <?php // Договоры услуг (cms-shop): только те, что сотрудник видит; недоступный не называется. ?>
+                    <?php if (class_exists('\skeeks\cms\shop\contract\BillContracts')) : ?>
+                        <?php foreach (\skeeks\cms\shop\contract\BillContracts::visible($model) as $contractRow) : ?>
+                            <?= $entityLink('/cms/admin-cms-contract', $contractRow['contract'], 'Договор', $contractRow['note'], 'fa fa-file-signature'); ?>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
                 </div>
             </div>
         <?php endif; ?>
