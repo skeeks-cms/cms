@@ -1,0 +1,239 @@
+<?php
+/**
+ * Договоры (Д1-1): the shown state of a contract is one function of its status and dates —
+ * CmsContract::getState() — and the list filter CmsContractQuery::state() gives the same answer
+ * in SQL; the transitions of contract\ContractService: a mark of sending (a history row, the
+ * summary, the snapshot), the two signatures (both → a draft becomes active), a refusal, a
+ * termination with the draft children, «Вернуть в работу», the term of the parent changed by an
+ * additional agreement. The stand database, rolled back.
+ *
+ * Not here: the daily job (auto-prolongation, a refusal that reached its date → terminated) —
+ * step Д1-2.
+ *
+ * CONTRACT_STATES_TEST=local php tests/contract-states.php
+ */
+if (getenv('CONTRACT_STATES_TEST') !== 'local') {
+    throw new RuntimeException('Set CONTRACT_STATES_TEST=local.');
+}
+$stand = require __DIR__.'/support/contract-stand.php';
+
+use skeeks\cms\contract\ContractException;
+use skeeks\cms\contract\ContractService;
+use skeeks\cms\models\CmsContract;
+use skeeks\cms\models\CmsContractSend;
+use skeeks\cms\models\CmsLog;
+
+$db = Yii::$app->db;
+$transaction = $db->beginTransaction();
+try {
+    $stand->actAs($stand->admin);
+    $service = ContractService::instance();
+    $company = $stand->company('состояния');
+    $our = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Наша сторона»']);
+    $party = $stand->contractor(['name' => 'ООО «Контрагент»'], $company);
+    $day = 86400;
+    $now = strtotime('2026-12-10 12:00:00');
+    $today = strtotime('2026-12-10 00:00:00');
+
+    // 1. The shown state by the status and the dates; the SQL filter agrees with the function.
+    $base = ['cms_company_id' => $company->id, 'our_contractor_id' => $our->id, 'contractor_id' => $party->id];
+    $cases = [
+        'черновик' => [['status' => CmsContract::STATUS_DRAFT], CmsContract::STATE_DRAFT],
+        'действует, начало в будущем' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today + 5 * $day], CmsContract::STATE_PENDING],
+        'действует, бессрочный' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day], CmsContract::STATE_ACTIVE],
+        'действует, без дат' => [['status' => CmsContract::STATUS_ACTIVE], CmsContract::STATE_ACTIVE],
+        'действует, последний день срока' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day, 'end_at' => $today], CmsContract::STATE_ACTIVE],
+        'действует, срок прошёл' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day, 'end_at' => $today - $day], CmsContract::STATE_EXPIRED],
+        'заявлен отказ, дата впереди' => [['status' => CmsContract::STATUS_REFUSAL, 'start_at' => $today - 30 * $day, 'end_at' => $today + 60 * $day,
+            'refusal_at' => $today, 'refusal_side' => CmsContract::SIDE_PARTY, 'ends_at_planned' => $today + 20 * $day], CmsContract::STATE_REFUSAL],
+        'заявлен отказ, дата прекращения прошла' => [['status' => CmsContract::STATUS_REFUSAL, 'start_at' => $today - 90 * $day, 'end_at' => $today + 60 * $day,
+            'refusal_at' => $today - 40 * $day, 'refusal_side' => CmsContract::SIDE_OUR, 'ends_at_planned' => $today - $day], CmsContract::STATE_EXPIRED],
+        'заявлен отказ, срок договора прошёл' => [['status' => CmsContract::STATUS_REFUSAL, 'start_at' => $today - 90 * $day, 'end_at' => $today - 2 * $day,
+            'refusal_at' => $today - 40 * $day, 'refusal_side' => CmsContract::SIDE_OUR], CmsContract::STATE_EXPIRED],
+        'расторгнут' => [['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today - $day], CmsContract::STATE_TERMINATED],
+    ];
+    $ids = [];
+    foreach ($cases as $label => [$attributes, $expected]) {
+        // Statuses other than draft and active are not set through a form: the fixture writes them directly.
+        $formStatus = in_array($attributes['status'], [CmsContract::STATUS_DRAFT, CmsContract::STATUS_ACTIVE], true);
+        $contract = $stand->contract(['number' => 'С-'.count($ids)] + ($formStatus ? [] : ['status' => CmsContract::STATUS_ACTIVE]) + $base + $attributes);
+        if (!$formStatus) {
+            $db->createCommand()->update(CmsContract::tableName(), $attributes, ['id' => $contract->id])->execute();
+            $contract = CmsContract::findOne($contract->id);
+        }
+        $ids[$label] = (int)$contract->id;
+        $stand->check($contract->getState($now) === $expected, "состояние: $label → ".CmsContract::stateName($expected).' ('.$contract->getState($now).')');
+    }
+    foreach (array_keys(CmsContract::states()) as $state) {
+        $expected = array_values(array_map(static fn($label) => $ids[$label], array_keys(array_filter($cases, static fn($case) => $case[1] === $state))));
+        $found = array_map('intval', CmsContract::find()->state($state, $now)->andWhere([CmsContract::tableName().'.id' => array_values($ids)])
+            ->select(CmsContract::tableName().'.id')->orderBy([CmsContract::tableName().'.id' => SORT_ASC])->column());
+        sort($expected);
+        $stand->check($found === $expected, 'фильтр списка «'.CmsContract::stateName($state).'» совпадает с функцией модели ('.implode(',', $found).')');
+    }
+
+    // The days are midnights of the formatter's time zone (the date field), whatever PHP's default zone is.
+    $zone = CmsContract::dayTimeZone();
+    $phpZone = date_default_timezone_get();
+    date_default_timezone_set($zone->getName() === 'UTC' ? 'Asia/Vladivostok' : 'UTC');
+    $day = (new DateTimeImmutable('2026-12-10 00:00:00', $zone))->getTimestamp();
+    $stand->check(CmsContract::formatDay($day) === '10.12.2026' && CmsContract::formatDay(CmsContract::today()) === (new DateTimeImmutable('now', $zone))->format('d.m.Y'),
+        'день показывается в часовом поясе поля даты, а не PHP');
+    $stand->check(CmsContract::formatDay(CmsContract::termEnd($day, 12)) === '09.12.2027' && CmsContract::formatDay(CmsContract::termEnd($day, 1)) === '09.01.2027',
+        'срок вида: год с 10.12.2026 — по 09.12.2027');
+    date_default_timezone_set($phpZone);
+    $day = 86400;
+
+    // 2. A new contract is a draft or active at once; other statuses only through the service.
+    $bad = new CmsContract($base + ['cms_contract_type_id' => $stand->type()->id, 'status' => CmsContract::STATUS_TERMINATED]);
+    $stand->check(!$bad->validate() && $bad->hasErrors('status'), 'новый договор: «расторгнут» в форме создания не принимается');
+    $draft = $stand->contract($base + ['number' => 'Д-1']);
+    $stand->check($draft->status === CmsContract::STATUS_DRAFT, 'новый договор по умолчанию — черновик');
+    $draft->status = CmsContract::STATUS_ACTIVE;
+    $stand->check(!$draft->validate() && $draft->hasErrors('status'), 'правкой формы статус не меняется: только действиями');
+    $draft->refresh();
+
+    // 3. «Отметить отправку»: a history row per sending, the summary of the last one, the snapshot once.
+    $logsBefore = (int)CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_SENT, 'sub_model_id' => $draft->id])->count();
+    $service->markSent($draft, ['sent_at' => $today - 3 * $day, 'method' => CmsContractSend::METHOD_EMAIL, 'recipient' => 'buh@example.test']);
+    $draft->refresh();
+    $stand->check((int)$draft->getSends()->count() === 1 && (int)$draft->sent_at === $today - 3 * $day && $draft->send_method === CmsContractSend::METHOD_EMAIL,
+        'отправка: строка истории и сводка в договоре');
+    $stand->check($draft->snapshot_at && $draft->contractor_name === 'ООО «Контрагент»' && $draft->our_contractor_name === 'ООО «Наша сторона»',
+        'первая отправка фиксирует снимок реквизитов обеих сторон');
+    $snapshotAt = (int)$draft->snapshot_at;
+    $service->markSent($draft, ['sent_at' => $today - $day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'abc-1']);
+    $draft->refresh();
+    $stand->check((int)$draft->getSends()->count() === 2 && $draft->send_method === CmsContractSend::METHOD_EDO && (int)$draft->sent_at === $today - $day
+        && (int)$draft->snapshot_at === $snapshotAt, 'повторная отправка: вторая строка, сводка — последняя, снимок прежний');
+    $stand->check((int)CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_SENT, 'sub_model_id' => $draft->id])->count() === $logsBefore + 2,
+        'каждая отправка — запись ленты «Отправлен»');
+    $stand->check($draft->status === CmsContract::STATUS_DRAFT, 'отправка не меняет статус');
+
+    // 4. Signatures: one — still a draft; both — active, the start is the day of the second one.
+    $service->signOur($draft, $today - $day);
+    $draft->refresh();
+    $stand->check($draft->status === CmsContract::STATUS_DRAFT && (int)$draft->signed_our_at === $today - $day && $draft->signState === CmsContract::SIGN_OUR,
+        'подписан нами: остаётся черновиком');
+    $refused = null;
+    try {
+        $service->signOur($draft, $today);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused !== null, 'повторная отметка «Подписан нами» отклоняется ('.$refused.')');
+    $service->signParty($draft, $today);
+    $draft->refresh();
+    $stand->check($draft->status === CmsContract::STATUS_ACTIVE && (int)$draft->start_at === $today && $draft->signState === CmsContract::SIGN_BOTH,
+        'обе подписи: черновик стал действующим, начало — дата второй подписи');
+    $stand->check($draft->getState($now) === CmsContract::STATE_ACTIVE, 'после двух подписей состояние «Действует»');
+
+    $withStart = $stand->contract($base + ['number' => 'Д-2', 'start_at' => $today + 10 * $day, 'end_at' => $today + 375 * $day]);
+    $service->signParty($withStart, $today);
+    $service->signOur($withStart, $today);
+    $withStart->refresh();
+    $stand->check($withStart->status === CmsContract::STATUS_ACTIVE && (int)$withStart->start_at === $today + 10 * $day
+        && $withStart->getState($now) === CmsContract::STATE_PENDING, 'заданное начало не переписывается: «Ожидает вступления в силу»');
+
+    // 5. A refusal: by default it ends with the current term; a termination closes the draft children.
+    $service->refuse($withStart, $today, CmsContract::SIDE_PARTY);
+    $withStart->refresh();
+    $stand->check($withStart->status === CmsContract::STATUS_REFUSAL && (int)$withStart->ends_at_planned === $today + 375 * $day
+        && $withStart->refusal_side === CmsContract::SIDE_PARTY, 'заявлен отказ: дата прекращения по умолчанию — конец текущего срока');
+    $refused = null;
+    try {
+        $service->refuse($draft, $today, CmsContract::SIDE_OUR);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused !== null, 'отказ по бессрочному договору без даты прекращения отклоняется ('.$refused.')');
+
+    $appendix = $stand->contract(['parent_id' => $draft->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => '1']);
+    $stand->check((int)$appendix->cms_company_id === (int)$company->id && (int)$appendix->contractor_id === (int)$party->id
+        && (int)$appendix->our_contractor_id === (int)$our->id, 'приложение: сторона и контрагенты скопированы с основного договора');
+    $nested = new CmsContract(['parent_id' => $appendix->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'cms_contract_type_id' => $stand->type()->id]);
+    $stand->check(!$nested->validate() && $nested->hasErrors('parent_id'), 'вложенность — один уровень: документ к приложению не создаётся');
+    $signedChild = $stand->contract(['parent_id' => $draft->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'number' => '2', 'status' => CmsContract::STATUS_ACTIVE]);
+
+    // 6. The term of the parent changed by an additional agreement.
+    $service->changeParentTerm($signedChild, null, $today + 400 * $day);
+    $draft->refresh();
+    $stand->check((int)$draft->end_at === $today + 400 * $day && (int)$draft->start_at === $today, 'доп. соглашение меняет срок основного договора');
+    $stand->check(CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_TERM_CHANGED, 'sub_model_id' => $draft->id])->exists(),
+        'в ленте основного договора — «срок изменён доп. соглашением»');
+    $refused = null;
+    try {
+        $service->changeParentTerm($appendix, null, $today + 500 * $day);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused !== null, 'срок основного договора меняет только доп. соглашение ('.$refused.')');
+
+    $service->terminate($draft, $today, 'По соглашению сторон');
+    $draft->refresh();
+    $appendix->refresh();
+    $signedChild->refresh();
+    $stand->check($draft->status === CmsContract::STATUS_TERMINATED && (int)$draft->terminated_at === $today && $draft->termination_reason === 'По соглашению сторон',
+        'расторгнут: дата и причина');
+    $stand->check($appendix->status === CmsContract::STATUS_TERMINATED && $signedChild->status === CmsContract::STATUS_ACTIVE,
+        'расторжение закрывает дочерние черновики, подписанные документы не трогает');
+    $refused = null;
+    try {
+        $service->signOur($appendix, $today);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused !== null, 'расторгнутый документ не подписывается ('.$refused.')');
+
+    // 7. «Вернуть в работу» — an administrator only.
+    $stand->actAs($stand->worker);
+    $stand->check(!$service->can(ContractService::ACTION_REOPEN, $draft), 'вернуть в работу: обычному сотруднику нельзя');
+    $stand->actAs($stand->admin);
+    $stand->check($service->can(ContractService::ACTION_REOPEN, $draft), 'вернуть в работу: администратору можно');
+    $service->reopen($draft);
+    $draft->refresh();
+    $stand->check($draft->status === CmsContract::STATUS_DRAFT && !$draft->signed_our_at && !$draft->signed_party_at && !$draft->terminated_at
+        && !$draft->snapshot_at && (int)$draft->getSends()->count() === 2, 'возвращён в работу: черновик без подписей и снимка, история отправок остаётся');
+
+    // 7a. The selections of the ready tabs (CmsContractQuery::control()).
+    $in = static function (string $control, CmsContract $model) use ($now): bool {
+        return CmsContract::find()->control($control, $now)->andWhere([CmsContract::tableName().'.id' => (int)$model->id])->exists();
+    };
+    $q = \skeeks\cms\models\queries\CmsContractQuery::class;
+    $sent = $stand->contract($base + ['number' => 'К-1']);
+    $stand->check(!$in($q::CONTROL_SENT_UNSIGNED, $sent) && !$in($q::CONTROL_NO_PARTY_SIGN, $sent) && !$in($q::CONTROL_NO_OUR_COPY, $sent), 'новый черновик не попадает в выборки контроля');
+    $service->markSent($sent, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_PAPER]);
+    $stand->check($in($q::CONTROL_SENT_UNSIGNED, $sent), '«Отправлены, не подписаны»: отправлен без подписей');
+    $service->signOur($sent, $today);
+    $stand->check($in($q::CONTROL_SENT_UNSIGNED, $sent) && $in($q::CONTROL_NO_PARTY_SIGN, $sent), '«Нет подписи контрагента»: подписан только нами');
+    $service->signParty($sent, $today);
+    $stand->check(!$in($q::CONTROL_SENT_UNSIGNED, $sent) && !$in($q::CONTROL_NO_PARTY_SIGN, $sent) && $in($q::CONTROL_NO_OUR_COPY, $sent),
+        '«Нет нашего экземпляра»: подписан обеими, файла с обеими подписями нет');
+    $storageFileId = (int)(new yii\db\Query())->select('id')->from('{{%cms_storage_file}}')->orderBy(['id' => SORT_DESC])->limit(1)->scalar();
+    $db->createCommand()->insert('{{%cms_contract_file}}', ['cms_contract_id' => $sent->id, 'storage_file_id' => $storageFileId, 'role' => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH])->execute();
+    $stand->check(!$in($q::CONTROL_NO_OUR_COPY, $sent), 'с файлом «Подписан обеими сторонами» договор уходит из выборки');
+    // The deadline to refuse the prolongation is `notice_days` before the end; the reminder starts `remind_days` before it.
+    $prolonged = static fn(int $endInDays, array $more = []) => $stand->contract($more + $base + ['number' => 'К-П'.$endInDays.count($more), 'status' => CmsContract::STATUS_ACTIVE,
+        'start_at' => $today - 300 * $day, 'end_at' => $today + $endInDays * $day, 'is_auto_prolong' => 1, 'notice_days' => 30, 'remind_days' => 10]);
+    $stand->check($in($q::CONTROL_REFUSAL_SOON, $prolonged(35)), '«Срок отказа близко»: до крайнего срока отказа меньше remind_days');
+    $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(60)), 'срок отказа ещё далеко: не в выборке');
+    $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(20)), 'срок отказа уже прошёл: не в выборке');
+    $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(35, ['is_auto_prolong' => 0])), 'без автопродления отказываться не от чего: не в выборке');
+    $stand->check(!$in('unknown', $sent), 'неизвестная выборка ничего не показывает');
+
+    // 8. Deleting: a draft without children only.
+    $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');
+    $lonely = $stand->contract($base + ['number' => 'Д-3']);
+    $stand->check($lonely->deleteError() === null && $lonely->delete() !== false, 'черновик без дочерних удаляется');
+    $stand->check($withStart->deleteError() !== null, 'не черновик не удаляется');
+
+    echo 'OK contract-states: '.$stand->checks." checks\n";
+} catch (\Throwable $e) {
+    echo get_class($e).': '.$e->getMessage().' ('.$e->getFile().':'.$e->getLine().")\n";
+    $transaction->rollBack();
+    exit(1);
+} finally {
+    if ($transaction->isActive) {
+        $transaction->rollBack();
+    }
+}

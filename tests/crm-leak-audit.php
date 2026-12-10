@@ -44,6 +44,7 @@ use skeeks\cms\crm\CrmAccess;
 use skeeks\cms\models\CmsCompany;
 use skeeks\cms\models\CmsCompany2manager;
 use skeeks\cms\models\CmsCompany2user;
+use skeeks\cms\models\CmsContract;
 use skeeks\cms\models\CmsDeal;
 use skeeks\cms\models\CmsLead;
 use skeeks\cms\models\CmsLog;
@@ -76,6 +77,10 @@ $clean = static function (?string $uniq = null) use ($db) {
     $people = CmsUser::find()->select('id')->andWhere(['like', 'first_name', $named, false])->column();
     $leads = CmsLead::find()->select('id')->andWhere(['or', $like, ['cms_company_id' => $companies ?: [0]], ['cms_user_id' => $people ?: [0]]])->column();
     $deals = CmsDeal::find()->select('id')->andWhere(['or', $like, ['cms_company_id' => $companies ?: [0]], ['cms_user_id' => $people ?: [0]]])->column();
+    // Договоры (Д1): found by the subject mark and by the audit clients; files and sendings go with them (cascade).
+    $contracts = CmsContract::ready()
+        ? CmsContract::find()->select('id')->andWhere(['or', ['like', 'subject', $named, false], ['cms_company_id' => $companies ?: [0]], ['cms_user_id' => $people ?: [0]]])->column()
+        : [];
     $bills = ShopBill::find()->select('id')->andWhere(['or', ['like', 'description', $named, false], ['cms_company_id' => $companies ?: [0]], ['cms_user_id' => $people ?: [0]]])->column();
     $payments = ShopPayment::find()->select('id')->andWhere(['or', ['like', 'comment', $named, false], ['cms_company_id' => $companies ?: [0]], ['cms_user_id' => $people ?: [0]]])->column();
     $documents = ShopDocument::find()->select('id')->andWhere(['or', ['like', 'description', $named, false], ['cms_company_id' => $companies ?: [0]], ['cms_user_id' => $people ?: [0]]])->column();
@@ -92,6 +97,7 @@ $clean = static function (?string $uniq = null) use ($db) {
         (new CmsLead())->skeeksModelCode => $leads, (new CmsDeal())->skeeksModelCode => $deals,
         (new ShopBill())->skeeksModelCode => $bills, (new ShopPayment())->skeeksModelCode => $payments,
         (new ShopDocument())->skeeksModelCode => $documents, (new CmsTask())->skeeksModelCode => $tasks,
+        CmsContract::class => $contracts,
         'skeeks\cms\proposal\models\CmsProposal' => $proposals,
         'skeeks\cms\communication\models\CmsCommMessage' => $messages,
         'skeeks\cms\communication\models\CmsCommConversation' => $conversations,
@@ -168,6 +174,9 @@ $clean = static function (?string $uniq = null) use ($db) {
     }
     if ($deals) {
         CmsDeal::deleteAll(['id' => $deals]);
+    }
+    if ($contracts) {
+        CmsContract::deleteAll(['id' => $contracts]);
     }
     if ($leads) {
         $del('cms_lead_stage_history', ['cms_lead_id' => $leads]);
@@ -305,6 +314,21 @@ try {
     $serviceP = new CmsDeal(['name' => $name('услуга клиента Б'), 'description' => '', 'cms_user_id' => $person->id, 'cms_deal_type_id' => 13,
         'start_at' => time() - 86400, 'amount' => 4322, 'currency_code' => 'RUB', 'is_periodic' => 0, 'is_active' => 1]);
     $serviceP->save(false);
+
+    // Договоры (Д1): contracts of A and of Б of the administrator, and one of A the employee is responsible for («свой»).
+    $contractOf = static function (array $client, string $what, string $tag, int $workerId) use ($name, $uniq, $siteId) {
+        if (!CmsContract::ready()) {
+            return null;
+        }
+        $model = new CmsContract($client + ['cms_site_id' => $siteId, 'number' => 'ДГ-'.$uniq.'-'.$tag, 'subject' => $name($what), 'worker_id' => $workerId,
+            'cms_contract_type_id' => (int)\skeeks\cms\models\CmsContractType::find()->cmsSite()->select('id')->orderBy(['id' => SORT_ASC])->scalar(),
+            'status' => CmsContract::STATUS_ACTIVE, 'start_at' => time() - 86400 * 30]);
+        $model->save(false);
+        return $model;
+    };
+    $contractA = $contractOf(['cms_company_id' => $A->id], 'договор', 'А', (int)$admin->id);
+    $contractP = $contractOf(['cms_user_id' => $person->id], 'договор клиента Б', 'Б', (int)$admin->id);
+    $contractOwn = $contractOf(['cms_company_id' => $A->id], 'свой договор', 'СВОЙ', (int)$worker->id);
 
     $bill = static function (array $client, float $amount, string $what) use ($name) {
         $model = new ShopBill($client + ['amount' => $amount, 'currency_code' => 'RUB', 'shop_pay_system_id' => 8,
@@ -451,6 +475,7 @@ try {
     $serviceV = new CmsDeal(['name' => $name('личная услуга В'), 'description' => '', 'cms_user_id' => $V->id, 'cms_deal_type_id' => 13,
         'start_at' => time() - 86400, 'amount' => 4323, 'currency_code' => 'RUB', 'is_periodic' => 0, 'is_active' => 1]);
     $serviceV->save(false);
+    $contractV = $contractOf(['cms_user_id' => $V->id], 'личный договор В', 'В', (int)$admin->id);
     $billV = $bill(['cms_user_id' => $V->id], 92337.71, 'личный счёт В');
     $db->createCommand()->insert('cms_deal2bill', ['shop_bill_id' => $billV->id, 'cms_deal_id' => $serviceV->id, 'created_at' => time()])->execute();
     $payV = $payment(['cms_user_id' => $V->id], 82337.71, 'личный платёж В');
@@ -544,6 +569,11 @@ try {
             'защищённая компания' => ['admin-cms-company', $protected->id],
             'письмо компании' => ['admin-cms-comm-message', $letterCompany],
         ];
+        if ($contractA) {
+            // A contract is «свой» by its author or responsible: the ones of the administrator are hidden with «Свои сделки» and "edit".
+            $foreignMarkers += ['договор А' => $contractA->number, 'договор Б' => $contractP->number];
+            $routes += ['договор А' => ['admin-cms-contract', $contractA->id], 'договор Б' => ['admin-cms-contract', $contractP->id]];
+        }
         if ($leadLinks) {
             $foreignMarkers += [
                 'услуга чужой сделки' => $linked['foreign']['service']->name, 'счёт чужой сделки' => '91 341',
@@ -628,6 +658,9 @@ try {
             'Чеки' => '/~sxx/shop/admin-shop-check/index',
             'Запросы доступа' => '/~sxx/cms/admin-cms-crm-access-request/index?scope=all',
             'Услуги' => '/~sxx/cms/admin-cms-deal/index',
+            'Договоры' => '/~sxx/cms/admin-cms-contract/index',
+            'Договоры: с приложениями' => '/~sxx/cms/admin-cms-contract/index?'.http_build_query(['findex' => ['with_children' => 1]]),
+            'Виды договоров' => '/~sxx/cms/admin-cms-contract-type/index',
             'Задачи' => '/~sxx/cms/admin-cms-task/index',
             'Задачи: календарь' => '/~sxx/cms/admin-cms-task/calendar',
             'Звонки' => '/~sxx/cms/admin-cms-telephony-call/index',
@@ -656,6 +689,10 @@ try {
         $mustSee('Сделки: канбан, поиск своей', '/~sxx/cms/admin-cms-lead/kanban?q='.urlencode($uniq), $own->name);
         $mustSee('Сделки: таблица, поиск своей', '/~sxx/cms/admin-cms-lead/index?'.http_build_query(['findex' => ['q' => $uniq]]), $own->name);
         $mustSee('Компании: поиск своей', '/~sxx/cms/admin-cms-company/index?'.http_build_query(['findex' => ['q' => $uniq]]), $A->name);
+        if ($contractOwn) {
+            $mustSee('Договоры: свой (ответственный)', '/~sxx/cms/admin-cms-contract/index?'.http_build_query(['findex' => ['q' => $uniq]]), $contractOwn->number);
+            $mustSee('Свой договор: карточка', '/~sxx/cms/admin-cms-contract/view?pk='.$contractOwn->id, $contractOwn->number);
+        }
 
         // --- cards of the foreign records by a direct address ---
         $cards = [
@@ -696,12 +733,20 @@ try {
             'Платёж клиента Б' => ['/~sxx/shop/admin-payment/view?pk='.$payP->id, ''],
             'Документ клиента Б' => ['/~sxx/cms/admin-cms-document/view?pk='.$docP->id, ''],
         ];
+        if ($contractA) {
+            foreach (['view' => 'карточка', 'update' => 'изменить', 'sent' => 'отметить отправку', 'sign-our' => 'подписан нами', 'sign-party' => 'подписан контрагентом',
+                         'refuse' => 'заявлен отказ', 'terminate' => 'расторгнуть', 'reopen' => 'вернуть в работу', 'delete' => 'удалить'] as $actionId => $label) {
+                $cards['Договор: '.$label] = ['/~sxx/cms/admin-cms-contract/'.$actionId.'?pk='.$contractA->id, $actionId === 'view' ? $contractA->number : ''];
+            }
+            $cards['Договор клиента Б'] = ['/~sxx/cms/admin-cms-contract/view?pk='.$contractP->id, ''];
+            $cards['Приложение к чужому договору: форма'] = ['/~sxx/cms/admin-cms-contract/create?'.http_build_query(['CmsContract' => ['parent_id' => $contractA->id, 'child_kind' => 'appendix']]), $contractA->number];
+        }
         foreach ($cards as $place => [$path, $marker]) {
             $closed($place, $path, $marker);
         }
 
         // --- the card of company A and its tabs (the company itself is allowed) ---
-        $tabs = ['view' => 'Профиль и лента', 'leads' => 'Сделки', 'deals' => 'Услуги', 'bills' => 'Счета', 'documents' => 'Документы',
+        $tabs = ['view' => 'Профиль и лента', 'leads' => 'Сделки', 'deals' => 'Услуги', 'contracts' => 'Договоры', 'bills' => 'Счета', 'documents' => 'Документы',
             'payments' => 'Платежи', 'tasks' => 'Задачи', 'projects' => 'Проекты', 'telephony' => 'Звонки', 'log' => 'Журнал', 'crm-access' => 'Доступ'];
         foreach ($tabs as $tab => $label) {
             $page('Компания А: вкладка «'.$label.'»', '/~sxx/cms/admin-cms-company/'.$tab.'?pk='.$A->id);
@@ -931,16 +976,16 @@ try {
         'личный документ В' => $docV->description, 'личное КП В' => AUDIT_PREFIX.'личное КП В '.$uniq, 'сумма сделки В' => '923 377',
         'коммент. личной сделки В' => AUDIT_PREFIX.'комментарий личной сделки В '.$uniq, 'коммент. личного счёта В' => AUDIT_PREFIX.'комментарий личного счёта В '.$uniq,
         'клиент Г' => $G->first_name, 'платёж Г' => '82 340', 'сделка Д' => $leadD->name, 'клиент Ж' => $Zh->first_name, 'платёж Ж' => '82 341',
-    ];
+    ] + ($contractV ? ['личный договор В' => $contractV->number] : []);
     $routes = [
         'личная сделка В' => ['admin-cms-lead', $leadV->id], 'личная услуга В' => ['admin-cms-deal', $serviceV->id],
         'личный счёт В' => ['admin-cms-bill', $billV->id], 'личный платёж В' => ['admin-payment', $payV->id],
         'личный документ В' => ['admin-cms-document', $docV->id], 'личное КП В' => ['admin-cms-proposal', $kpV],
         'клиент Г' => ['admin-user', $G->id], 'платёж Г' => ['admin-payment', $payG->id],
         'сделка Д' => ['admin-cms-lead', $leadD->id], 'клиент Ж' => ['admin-user', $Zh->id], 'платёж Ж' => ['admin-payment', $payZh->id],
-    ];
+    ] + ($contractV ? ['личный договор В' => ['admin-cms-contract', $contractV->id]] : []);
     $personV = ['личная сделка В', 'личная услуга В', 'личный счёт В', 'личный платёж В', 'личный документ В', 'личное КП В', 'сумма сделки В',
-        'коммент. личной сделки В', 'коммент. личного счёта В'];
+        'коммент. личной сделки В', 'коммент. личного счёта В', 'личный договор В'];
     CmsCompany2manager::updateAll(['access_level' => CrmAccess::LEVEL_DEAL], ['cms_company_id' => $A->id, 'cms_user_id' => $worker->id]);
     $mustSeeClient = static function (string $place, string $path, string $marker) use ($http, $report) {
         [$code, $body] = $http($path);
@@ -972,15 +1017,16 @@ try {
         $mustFail('Клиент В: правка данных', 'GET admin-user/update → '.$code, ($code === 200) === $mayEdit, $mayEdit ? 'правка не открывается' : 'правка открывается');
 
         // ... but none of his personal orders
-        foreach (['view' => 'Профиль и лента', 'leads' => 'Сделки', 'bills' => 'Счета', 'payments' => 'Платежи', 'tasks' => 'Задачи', 'log' => 'Журнал', 'crm-access' => 'Доступ'] as $tab => $label) {
+        foreach (['view' => 'Профиль и лента', 'leads' => 'Сделки', 'contracts' => 'Договоры', 'bills' => 'Счета', 'payments' => 'Платежи', 'tasks' => 'Задачи', 'log' => 'Журнал', 'crm-access' => 'Доступ'] as $tab => $label) {
             $page('Клиент В: вкладка «'.$label.'»', '/~sxx/cms/admin-user/'.$tab.'?pk='.$V->id, $personV);
         }
-        foreach (['view' => 'Профиль и лента', 'leads' => 'Сделки', 'deals' => 'Услуги', 'bills' => 'Счета', 'documents' => 'Документы',
+        foreach (['view' => 'Профиль и лента', 'leads' => 'Сделки', 'deals' => 'Услуги', 'contracts' => 'Договоры', 'bills' => 'Счета', 'documents' => 'Документы',
                      'payments' => 'Платежи', 'tasks' => 'Задачи', 'log' => 'Журнал'] as $tab => $label) {
             $page('Компания А: вкладка «'.$label.'», личное В', '/~sxx/cms/admin-cms-company/'.$tab.'?pk='.$A->id, $personV);
         }
         foreach (['Сделки: канбан' => '/~sxx/cms/admin-cms-lead/kanban?q='.urlencode($uniq), 'Сделки: таблица' => '/~sxx/cms/admin-cms-lead/index',
-                     'Услуги' => '/~sxx/cms/admin-cms-deal/index', 'Счета' => '/~sxx/cms/admin-cms-bill/index', 'Платежи' => '/~sxx/shop/admin-payment/index',
+                     'Услуги' => '/~sxx/cms/admin-cms-deal/index', 'Договоры' => '/~sxx/cms/admin-cms-contract/index',
+                     'Счета' => '/~sxx/cms/admin-cms-bill/index', 'Платежи' => '/~sxx/shop/admin-payment/index',
                      'Документы' => '/~sxx/cms/admin-cms-document/index', 'Предложения' => '/~sxx/cmsProposal/admin-cms-proposal/index',
                      'Клиенты' => '/~sxx/cms/admin-user/index'] as $place => $path) {
             [$code, $body] = $page('Раздел «'.$place.'»', $path);
@@ -994,6 +1040,7 @@ try {
         foreach ([
                      'Личная сделка В' => '/~sxx/cms/admin-cms-lead/view?pk='.$leadV->id,
                      'Личная услуга В' => '/~sxx/cms/admin-cms-deal/view?pk='.$serviceV->id,
+                     'Личный договор В' => '/~sxx/cms/admin-cms-contract/view?pk='.($contractV ? $contractV->id : 0),
                      'Личный счёт В' => '/~sxx/cms/admin-cms-bill/view?pk='.$billV->id,
                      'Личный счёт В: изменить' => '/~sxx/cms/admin-cms-bill/update?pk='.$billV->id,
                      'Личный платёж В' => '/~sxx/shop/admin-payment/view?pk='.$payV->id,

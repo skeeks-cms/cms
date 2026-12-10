@@ -463,6 +463,33 @@ keeps grants changed by hand). UI: «Роли доступа клиентов»
 skeeks-cms-package-development references/deal-client-access.md.
 Test: tests/deal-client-access.php (Composer autoload, SQLite memory).
 
+## Contracts («Договоры», step Д1-1, 10.12.2026)
+
+`CmsContract` (`cms_contract`, migration m261210_100000) is a contract of a
+company or a person client; an appendix, an additional agreement and a
+termination agreement are its children (`parent_id` + `child_kind`, one
+level). Kinds — `CmsContractType`; files with a role — `CmsContractFile`;
+sendings — `CmsContractSend`. The stored `status` changes only through
+`contract\ContractService` (sent, signed by us / by the party, refusal,
+termination, reopen, the term of the parent by an addendum); what a person
+sees is `CmsContract::getState()`, the same rule in SQL is
+`CmsContractQuery::state()`. Day values are made and printed only by
+`CmsContract::today()` / `formatDay()` / `termEnd()` (the formatter's time
+zone). The snapshot of requisites is `traits\ContractorSnapshotTrait`. Marks
+are feed entries of the client with the contract as the sub-record
+(`contract\ContractFeed`, `log\ContractLogRenderer`). Sections:
+`cms/admin-cms-contract` (every employee, data by `forManager()`, hidden
+record 404) and `cms/admin-cms-contract-type` (administrators); the tab
+«Договоры» of the company and client cards. Ready list tabs — m261210_110000.
+Not here yet (Д1-2): `cms_deal.cms_contract_id`, the daily job, reminders.
+Contract: skill `references/crm-contracts.md`; plan: platform-plan
+`crm/contracts-technical.md`. Tests: tests/contract-states.php
+(CONTRACT_STATES_TEST=local), contract-access-stand.php
+(CONTRACT_ACCESS_STAND_TEST=local), contract-snapshot.php
+(CONTRACT_SNAPSHOT_TEST=local), contract-migrations-repeat-stand.php
+(CONTRACT_MIGRATIONS_TEST=local, a separate database); contracts are part of
+crm-leak-audit.php.
+
 ## Contractor delivery address
 
 cms_contractor.delivery_address (m261015_020000, varchar 255, null) is the
