@@ -376,6 +376,10 @@ try {
                 'shop_payment_id' => $linked[$whose]['payment']->id, 'created_at' => time()])->execute();
             $linked[$whose]['document'] = $document(['cms_company_id' => $A->id, 'cms_lead_id' => $linkLead->id], 'документ '.$tag);
         }
+        // Д1-2: the employee's own service is under the administrator's contract — the service is seen, its contract is not named.
+        if ($contractA && CmsDeal::hasContractColumn()) {
+            CmsDeal::updateAll(['cms_contract_id' => (int)$contractA->id], ['id' => [(int)$linked['own']['service']->id, (int)$service->id]]);
+        }
     }
 
     $proposal = static function (array $fields, string $what) use ($name, $siteId, $admin, $db) {
@@ -658,6 +662,12 @@ try {
             'Чеки' => '/~sxx/shop/admin-shop-check/index',
             'Запросы доступа' => '/~sxx/cms/admin-cms-crm-access-request/index?scope=all',
             'Услуги' => '/~sxx/cms/admin-cms-deal/index',
+            // Д1-2: the control of services without a contract — the lists and the ready filters of clients.
+            'Услуги: с договором' => '/~sxx/cms/admin-cms-deal/index?'.http_build_query(['findex' => ['contract_control' => 'has']]),
+            'Услуги: действующие без договора' => '/~sxx/cms/admin-cms-deal/index?'.http_build_query(['findex' => ['contract_control' => 'active_none']]),
+            'Услуги: договор истёк или расторгнут' => '/~sxx/cms/admin-cms-deal/index?'.http_build_query(['findex' => ['contract_control' => 'ended']]),
+            'Компании: есть услуги без договора' => '/~sxx/cms/admin-cms-company/index?'.http_build_query(['findex' => ['custom' => 'deals_no_contract']]),
+            'Клиенты: есть услуги без договора' => '/~sxx/cms/admin-user/index?'.http_build_query(['findex' => ['deals_no_contract' => 1]]),
             'Договоры' => '/~sxx/cms/admin-cms-contract/index',
             'Договоры: с приложениями' => '/~sxx/cms/admin-cms-contract/index?'.http_build_query(['findex' => ['with_children' => 1]]),
             'Виды договоров' => '/~sxx/cms/admin-cms-contract-type/index',
@@ -689,6 +699,15 @@ try {
         $mustSee('Сделки: канбан, поиск своей', '/~sxx/cms/admin-cms-lead/kanban?q='.urlencode($uniq), $own->name);
         $mustSee('Сделки: таблица, поиск своей', '/~sxx/cms/admin-cms-lead/index?'.http_build_query(['findex' => ['q' => $uniq]]), $own->name);
         $mustSee('Компании: поиск своей', '/~sxx/cms/admin-cms-company/index?'.http_build_query(['findex' => ['q' => $uniq]]), $A->name);
+        if ($leadLinks && $contractA && CmsDeal::hasContractColumn()) {
+            // Д1-2: the own service under a hidden contract — its card, form and the window of the contract do not name the contract.
+            $ownService = $linked['own']['service'];
+            $mustSee('Своя услуга под чужим договором: карточка', '/~sxx/cms/admin-cms-deal/view?pk='.$ownService->id, $ownService->name);
+            foreach (['view' => 'карточка', 'update' => 'форма', 'contract' => 'окно «Договор услуги»', 'log' => 'лента'] as $actionId => $label) {
+                $page('Своя услуга под чужим договором: '.$label, '/~sxx/cms/admin-cms-deal/'.$actionId.'?pk='.$ownService->id);
+            }
+            $page('Услуги: выбор договора в форме (поиск по компании)', '/~sxx/cms/admin-cms-deal/create?'.http_build_query(['CmsDeal' => ['cms_company_id' => $A->id]]));
+        }
         if ($contractOwn) {
             $mustSee('Договоры: свой (ответственный)', '/~sxx/cms/admin-cms-contract/index?'.http_build_query(['findex' => ['q' => $uniq]]), $contractOwn->number);
             $mustSee('Свой договор: карточка', '/~sxx/cms/admin-cms-contract/view?pk='.$contractOwn->id, $contractOwn->number);

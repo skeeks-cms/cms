@@ -8,7 +8,7 @@
  * client or attached to a hidden contract, and only its author or an administrator deletes it.
  * The stand database, rolled back.
  *
- * Not here: choosing a contract in a service (step Д1-2); the walk of the site by HTTP is in
+ * Not here: choosing a contract in a service (contract-deal-link-stand.php); the walk of the site by HTTP is in
  * crm-leak-audit.php.
  *
  * CONTRACT_ACCESS_STAND_TEST=local php tests/contract-access-stand.php

@@ -481,7 +481,22 @@ are feed entries of the client with the contract as the sub-record
 `cms/admin-cms-contract` (every employee, data by `forManager()`, hidden
 record 404) and `cms/admin-cms-contract-type` (administrators); the tab
 «Договоры» of the company and client cards. Ready list tabs — m261210_110000.
-Not here yet (Д1-2): `cms_deal.cms_contract_id`, the daily job, reminders.
+Step Д1-2 (10.12.2026): a service points to its contract —
+`cms_deal.cms_contract_id` (m261210_120000, SET NULL; read it only behind
+`CmsDeal::hasContractColumn()`). The rule is `CmsDeal::validateContract()`: a
+main contract of the same company (of the same person for a service without a
+company); what an employee may choose is `CmsDeal::availableContracts()` (the
+contracts he sees, someone else's draft is not offered). A contract the
+employee does not see is never named in a service (list, card, form, window,
+feed — the feed logs the id). Control lists: `CmsDealQuery::contractControl()`
+(the filter «Договор» and two ready tabs of «Услуги», m261210_130000), the
+ready filter «Есть услуги без договора» and the column «Договоры» of the
+company list, the filter of the client list. The daily job
+`contract\ContractDaily` (agent `cms/contract/daily`, job type
+`cms.contract-daily`, console `php yii cms/contract/daily`):
+`ContractService::prolong()` / `endRefusal()` and four notification kinds
+`contract.*` (core kinds, `ContractDaily::notifyKinds()`) to the responsible,
+otherwise the author, each event once by `eventKey`.
 Both signatures only with a confirmation (`CmsContract::hasSignProof()`: a file
 «Подписан обеими» / «Скан» or an ЭДО sending with a document number); the rule
 is asked by the model, by `ContractActionForm` and by `ContractService::sign()`
@@ -491,7 +506,9 @@ Contract: skill `references/crm-contracts.md`; plan: platform-plan
 (CONTRACT_STATES_TEST=local), contract-access-stand.php
 (CONTRACT_ACCESS_STAND_TEST=local), contract-snapshot.php
 (CONTRACT_SNAPSHOT_TEST=local), contract-migrations-repeat-stand.php
-(CONTRACT_MIGRATIONS_TEST=local, a separate database); contracts are part of
+(CONTRACT_MIGRATIONS_TEST=local, a separate database),
+contract-deal-link-stand.php (CONTRACT_DEAL_LINK_TEST=local),
+contract-daily.php (CONTRACT_DAILY_TEST=local); contracts are part of
 crm-leak-audit.php.
 
 ## Contractor delivery address

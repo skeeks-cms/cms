@@ -111,6 +111,92 @@ try {
         'повтор: вкладки не дублируются, переименованная остаётся');
     $config = json_decode((string)(new yii\db\Query())->select('config_jsoned')->from('backend_showing')->where(['key' => $key, 'cms_site_id' => 2, 'name' => 'Истекли'])->scalar($db), true);
     $expect(($config['skeeks\\cms\\backend\\widgets\\FiltersWidget'][$key]['filterValues']['state'] ?? null) === 'expired', 'вкладка «Истекли» хранит фильтр состояния');
+
+    // ============ Д1-2: `cms_deal.cms_contract_id` — every interruption point, the rollback guard, the foreign key rule.
+    $dealClass = 'm261210_120000__alter_table__cms_deal_contract';
+    $controlClass = 'm261210_130000__update_backend_showing__contract_control';
+    require_once dirname(__DIR__).'/src/migrations/'.$dealClass.'.php';
+    require_once dirname(__DIR__).'/src/migrations/'.$controlClass.'.php';
+    // The stand table may already have the column: the copy starts without it, as a site before the migration.
+    $db->createCommand("CREATE TABLE `cms_deal` LIKE `$source`.`cms_deal`")->execute();
+    if ($db->getTableSchema('cms_deal', true)->getColumn('cms_contract_id')) {
+        $db->createCommand('ALTER TABLE `cms_deal` DROP COLUMN `cms_contract_id`')->execute();
+    }
+    $hasColumn = static fn() => $db->getTableSchema('cms_deal', true)->getColumn('cms_contract_id') !== null;
+    $expect(!$hasColumn(), 'услуги: копия таблицы без колонки договора');
+    $harness->check($db, $dealClass, ['cms_deal'], $expect);
+    $error = $harness->run($db, $dealClass, 'safeUp');
+    $dealSchema = $harness->snapshot($db, ['cms_deal']);
+    $rule = (new yii\db\Query())->select('DELETE_RULE')->from('information_schema.REFERENTIAL_CONSTRAINTS')
+        ->where(['CONSTRAINT_SCHEMA' => $name, 'TABLE_NAME' => 'cms_deal', 'CONSTRAINT_NAME' => 'cms_deal__cms_contract_id'])->scalar($db);
+    $expect($error === null && $hasColumn() && $rule === 'SET NULL', 'услуги: колонка договора с внешним ключом, удаление договора — пусто ('.var_export($rule, true).')'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $dealClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, ['cms_deal']) === $dealSchema, 'услуги: повторный up ничего не меняет'.($error ? ' — '.$error : ''));
+
+    // A service linked to a contract: the rollback is refused before the first DDL (own rows of the test).
+    $db->createCommand()->insert('cms_contract', ['id' => 900002, 'cms_site_id' => 1, 'cms_contract_type_id' => $typeId, 'cms_company_id' => 900001, 'number' => 'Услуга'])->execute();
+    $db->createCommand("SET SESSION sql_mode = ''")->execute();
+    $db->createCommand()->insert('cms_deal', ['id' => 900001, 'name' => 'Проверка', 'cms_company_id' => 900001, 'cms_contract_id' => 900002])->execute();
+    $error = $harness->run($db, $dealClass, 'safeDown');
+    $expect($error !== null && strpos($error, 'Откат невозможен') !== false && strpos($error, 'услуги с договором: 1') !== false && $harness->snapshot($db, ['cms_deal']) === $dealSchema,
+        'услуга с договором: откат отклонён, схема не изменена'.($error ? ' — '.mb_substr($error, 0, 90) : ' — отказа не было'));
+    $db->createCommand()->update('cms_deal', ['cms_contract_id' => null], ['id' => 900001])->execute();
+    $error = $harness->run($db, $dealClass, 'safeDown');
+    $expect($error === null && !$hasColumn() && $count('cms_deal') === 1, 'услуги без договоров: откат убирает колонку, услуги остаются'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $dealClass, 'safeDown');
+    $expect($error === null, 'услуги: повторный откат безопасен'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $dealClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, ['cms_deal']) === $dealSchema, 'услуги: up возвращает ту же схему'.($error ? ' — '.$error : ''));
+    $db->createCommand()->delete('cms_deal')->execute();
+    $db->createCommand()->delete('cms_contract')->execute();
+
+    // ============ Д1-2: the control tabs of «Услуги» and the columns and filters of the saved views.
+    $grid = 'skeeks\\cms\\backend\\widgets\\GridViewWidget';
+    $filters = 'skeeks\\cms\\backend\\widgets\\FiltersWidget';
+    $dealKey = 'cms/admin-cms-deal/index';
+    $companyKey = 'cms/admin-cms-company/index';
+    $clientKey = 'cms/admin-user/index';
+    $view = static function (int $id, int $site, string $viewKey, ?string $viewName, array $config, ?int $userId = null) use ($db) {
+        $db->createCommand()->insert('backend_showing', ['id' => $id, 'cms_site_id' => $site, 'cms_user_id' => $userId, 'key' => $viewKey, 'name' => $viewName,
+            'is_default' => $viewName === null ? 1 : 0, 'priority' => 100, 'config_jsoned' => json_encode($config)])->execute();
+    };
+    $view(910001, 1, $dealKey, null, [$grid => [$dealKey => ['visibleColumns' => ['checkbox', 'actions', 'customName', 'amount', 'client']]],
+        $filters => [$dealKey => ['visibleFilters' => ['id', 'name'], 'filterValues' => ['name' => 'сайт']]]]);
+    // An export view of one column and a personal view without the anchor column: no column is forced in.
+    $view(910002, 1, $dealKey, 'Выгрузка', [$grid => [$dealKey => ['visibleColumns' => ['customName']]]], 900001);
+    $view(910003, 1, $companyKey, 'Клиенты', [$grid => [$companyKey => ['visibleColumns' => ['custom', 'countDeals', 'countNotPaidBills']]],
+        $filters => [$companyKey => ['visibleFilters' => ['q', 'custom']]]]);
+    $view(910004, 2, $clientKey, null, [$filters => [$clientKey => ['visibleFilters' => ['q', 'is_active']]]]);
+    $view(910005, 2, $dealKey, 'Действующие без договора', [], null);
+    $stored = static fn(int $id) => json_decode((string)(new yii\db\Query())->select('config_jsoned')->from('backend_showing')->where(['id' => $id])->scalar($db), true);
+    $tabs = static fn(int $site) => (new yii\db\Query())->select('name')->from('backend_showing')
+        ->where(['key' => $dealKey, 'cms_site_id' => $site, 'cms_user_id' => null])->andWhere(['not', ['name' => null]])->orderBy(['priority' => SORT_ASC, 'id' => SORT_ASC])->column($db);
+
+    $error = $harness->run($db, $controlClass, 'safeUp');
+    $expect($error === null && $tabs(1) === ['Действующие без договора', 'Договор истёк или расторгнут'], 'услуги: две готовые вкладки контроля на сайте'.($error ? ' — '.$error : ''));
+    $expect($tabs(2) === ['Действующие без договора', 'Договор истёк или расторгнут'] && $count('backend_showing', ['key' => $dealKey, 'cms_site_id' => 2, 'name' => 'Действующие без договора']) === 1,
+        'услуги: вкладка с таким именем уже есть — вторая не добавляется');
+    $tab = json_decode((string)(new yii\db\Query())->select('config_jsoned')->from('backend_showing')
+        ->where(['key' => $dealKey, 'cms_site_id' => 1, 'name' => 'Договор истёк или расторгнут'])->scalar($db), true);
+    $expect(($tab[$filters][$dealKey]['filterValues']['contract_control'] ?? null) === 'ended' && in_array('contract_control', $tab[$filters][$dealKey]['visibleFilters'], true),
+        'услуги: вкладка хранит значение фильтра «Договор»');
+    $expect($stored(910001)[$grid][$dealKey]['visibleColumns'] === ['checkbox', 'actions', 'customName', 'amount', 'client', 'contract']
+        && $stored(910001)[$filters][$dealKey]['visibleFilters'] === ['id', 'name', 'contract_control'] && $stored(910001)[$filters][$dealKey]['filterValues'] === ['name' => 'сайт'],
+        'услуги: сохранённый вид получил колонку «Договор» после клиента и фильтр, остальные настройки на месте');
+    $expect($stored(910002)[$grid][$dealKey]['visibleColumns'] === ['customName'], 'услуги: вид без колонки клиента (выгрузка) не меняется');
+    $expect($stored(910003)[$grid][$companyKey]['visibleColumns'] === ['custom', 'countDeals', 'countContracts', 'countNotPaidBills']
+        && $stored(910003)[$filters][$companyKey]['visibleFilters'] === ['q', 'custom'], 'компании: колонка «Договоры» после просроченных услуг, фильтры не тронуты');
+    $expect($stored(910004)[$filters][$clientKey]['visibleFilters'] === ['q', 'is_active', 'deals_no_contract'], 'клиенты: фильтр «Есть услуги без договора» добавлен в сохранённый вид');
+
+    $before = (new yii\db\Query())->select(['id', 'name', 'config_jsoned'])->from('backend_showing')->orderBy(['id' => SORT_ASC])->all($db);
+    $error = $harness->run($db, $controlClass, 'safeUp');
+    $expect($error === null && (new yii\db\Query())->select(['id', 'name', 'config_jsoned'])->from('backend_showing')->orderBy(['id' => SORT_ASC])->all($db) === $before,
+        'контроль: повтор миграции ничего не добавляет дважды'.($error ? ' — '.$error : ''));
+
+    $error = $harness->run($db, $controlClass, 'safeDown');
+    $expect($error === null && $tabs(1) === [] && $stored(910001)[$grid][$dealKey]['visibleColumns'] === ['checkbox', 'actions', 'customName', 'amount', 'client']
+        && $stored(910001)[$filters][$dealKey]['visibleFilters'] === ['id', 'name'] && $stored(910003)[$grid][$companyKey]['visibleColumns'] === ['custom', 'countDeals', 'countNotPaidBills']
+        && $stored(910004)[$filters][$clientKey]['visibleFilters'] === ['q', 'is_active'], 'контроль: откат убирает вкладки, колонки и фильтры'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();
