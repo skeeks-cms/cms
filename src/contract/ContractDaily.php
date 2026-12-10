@@ -30,8 +30,12 @@ use yii\db\Expression;
  * its author, and only to an employee who still sees the contract
  * (CmsContractQuery::forManager($user)). `eventKey` keeps one event from being
  * told twice, so a repeated or retried run changes and tells nothing new.
- * Works for every site of the installation and without cms-job (the console
- * command runs it directly).
+ * The schedule is a cms-job one, as every core agent with a `jobType`:
+ * cms-agent pushes the job and refuses such a schedule without the `jobs`
+ * component — it never runs the name as a command
+ * (CmsAgentModel::validateJobConfiguration()). On an installation without
+ * cms-job the work is started by an own cron entry of the console command
+ * `php yii cms/contract/daily`. Works for every site of the installation.
  */
 class ContractDaily
 {
@@ -49,6 +53,16 @@ class ContractDaily
      * removed by the retention of read ones must not come back.
      */
     const EXPIRED_WINDOW_DAYS = 30;
+
+    /**
+     * «Отправлен и не подписан» is reminded for this many days after the
+     * sending (12 weekly reminders): an old forgotten document does not
+     * remind forever — it stays in the list «Отправлены, не подписаны».
+     */
+    const UNSIGNED_WINDOW_DAYS = 84;
+
+    /** The contracts of a step are read by this many. */
+    const BATCH = 200;
 
     /** @return array code => kind config of components.notifications.kinds (Notifications::coreKinds()) */
     public static function notifyKinds(string $category, string $audience, int $important): array
@@ -80,18 +94,17 @@ class ContractDaily
         $over = static fn(string $column) => ['and', ['not', [$table.'.'.$column => null]], ['<=', new Expression($table.'.'.$column.' + '.$day), $now]];
 
         // 1. A refusal whose planned last day has passed.
-        foreach ($this->ids(CmsContract::find()->andWhere([$table.'.status' => CmsContract::STATUS_REFUSAL])->andWhere($over('ends_at_planned'))) as $id) {
-            $contract = CmsContract::findOne($id);
-            if ($contract && $service->endRefusal($contract, $now)) {
+        foreach ($this->each(CmsContract::find()->andWhere([$table.'.status' => CmsContract::STATUS_REFUSAL])->andWhere($over('ends_at_planned'))) as $contract) {
+            if ($service->endRefusal($contract, $now)) {
                 $result['terminated']++;
             }
         }
 
         // 2. Auto-prolongation.
         $prolongable = ['and', [$table.'.is_auto_prolong' => 1], ['>=', $table.'.prolong_months', 1]];
-        foreach ($this->ids(CmsContract::find()->main()->andWhere([$table.'.status' => CmsContract::STATUS_ACTIVE])->andWhere($prolongable)->andWhere($over('end_at'))) as $id) {
-            $contract = CmsContract::findOne($id);
-            $end = $contract ? $service->prolong($contract, $now) : null;
+        foreach ($this->each(CmsContract::find()->main()->andWhere([$table.'.status' => CmsContract::STATUS_ACTIVE])->andWhere($prolongable)->andWhere($over('end_at'))) as $contract) {
+            $id = (int)$contract->id;
+            $end = $service->prolong($contract, $now);
             if ($end === null) {
                 continue;
             }
@@ -106,32 +119,29 @@ class ContractDaily
         $expired = CmsContract::find()->main()->andWhere([$table.'.status' => CmsContract::STATUS_ACTIVE])->andWhere($notProlongable)
             ->andWhere($over('end_at'))
             ->andWhere(['>', new Expression($table.'.end_at + '.$day), $now - self::EXPIRED_WINDOW_DAYS * $day]);
-        foreach ($this->ids($expired) as $id) {
-            if ($contract = CmsContract::findOne($id)) {
-                $result['notified'] += $this->notify($contract, self::KIND_EXPIRED,
-                    'Срок договора истёк '.CmsContract::formatDay((int)$contract->end_at), 'contract.expired:'.$id.':'.(int)$contract->end_at);
-            }
+        foreach ($this->each($expired) as $contract) {
+            $result['notified'] += $this->notify($contract, self::KIND_EXPIRED,
+                'Срок договора истёк '.CmsContract::formatDay((int)$contract->end_at), 'contract.expired:'.(int)$contract->id.':'.(int)$contract->end_at);
         }
 
         // 4. The deadline to refuse the prolongation comes.
-        foreach ($this->ids(CmsContract::find()->main()->control(CmsContractQuery::CONTROL_REFUSAL_SOON, $now)) as $id) {
-            if ($contract = CmsContract::findOne($id)) {
-                $result['notified'] += $this->notify($contract, self::KIND_REFUSAL_DEADLINE,
-                    'Договор продлится автоматически: отказаться от продления можно по '.CmsContract::formatDay(self::refusalDeadline($contract)),
-                    'contract.refusal_deadline:'.$id.':'.(int)$contract->end_at);
-            }
+        foreach ($this->each(CmsContract::find()->main()->control(CmsContractQuery::CONTROL_REFUSAL_SOON, $now)) as $contract) {
+            $result['notified'] += $this->notify($contract, self::KIND_REFUSAL_DEADLINE,
+                'Договор продлится автоматически: отказаться от продления можно по '.CmsContract::formatDay(self::refusalDeadline($contract)),
+                'contract.refusal_deadline:'.(int)$contract->id.':'.(int)$contract->end_at);
         }
 
         // 5. Sent and not signed: after 7 days, then once every 7 days (the step is a part of the key).
         $step = self::UNSIGNED_DAYS * $day;
-        $unsigned = CmsContract::find()->control(CmsContractQuery::CONTROL_SENT_UNSIGNED, $now)->andWhere(['<=', $table.'.sent_at', $now - $step]);
-        foreach ($this->ids($unsigned) as $id) {
-            if ($contract = CmsContract::findOne($id)) {
-                $steps = intdiv($now - (int)$contract->sent_at, $step);
-                $result['notified'] += $this->notify($contract, self::KIND_UNSIGNED,
-                    'Договор отправлен '.CmsContract::formatDay((int)$contract->sent_at).' и не подписан: прошло '.self::days(intdiv($now - (int)$contract->sent_at, $day)),
-                    'contract.unsigned:'.$id.':'.(int)$contract->sent_at.':'.$steps);
-            }
+        // Child documents too (a sent agreement waits for its signatures); the text names what was sent.
+        $unsigned = CmsContract::find()->control(CmsContractQuery::CONTROL_SENT_UNSIGNED, $now)->andWhere(['<=', $table.'.sent_at', $now - $step])
+            ->andWhere(['>', $table.'.sent_at', $now - (self::UNSIGNED_WINDOW_DAYS + 1) * $day]);
+        foreach ($this->each($unsigned) as $contract) {
+            $id = (int)$contract->id;
+            $steps = intdiv($now - (int)$contract->sent_at, $step);
+            $result['notified'] += $this->notify($contract, self::KIND_UNSIGNED,
+                $contract->asText().': отправлен '.CmsContract::formatDay((int)$contract->sent_at).' и не подписан, прошло '.self::days(intdiv($now - (int)$contract->sent_at, $day)),
+                'contract.unsigned:'.$id.':'.(int)$contract->sent_at.':'.$steps);
         }
 
         return $result;
@@ -177,10 +187,25 @@ class ContractDaily
         return count(\Yii::$app->notifications->notify($userId, $kind, ['name' => $text, 'model' => $contract, 'eventKey' => $eventKey]));
     }
 
-    /** @return int[] ids first: the rows change while the list is walked */
-    private function ids(CmsContractQuery $query): array
+    /**
+     * The contracts of a selection, read by batches in the order of the id.
+     * The rows change while the list is walked (a prolonged or terminated
+     * contract leaves its selection), so the next batch starts after the last
+     * id read, not from an offset.
+     *
+     * @return \Generator|CmsContract[]
+     */
+    private function each(CmsContractQuery $query): \Generator
     {
-        return array_map('intval', $query->select(CmsContract::tableName().'.id')->orderBy([CmsContract::tableName().'.id' => SORT_ASC])->column());
+        $table = CmsContract::tableName();
+        $last = 0;
+        do {
+            $batch = (clone $query)->andWhere(['>', $table.'.id', $last])->orderBy([$table.'.id' => SORT_ASC])->limit(self::BATCH)->all();
+            foreach ($batch as $contract) {
+                $last = (int)$contract->id;
+                yield $contract;
+            }
+        } while (count($batch) === self::BATCH);
     }
 
     /**

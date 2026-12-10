@@ -11,6 +11,7 @@ use skeeks\cms\crm\CrmAccess;
 use skeeks\cms\models\CmsCompany;
 use skeeks\cms\models\CmsContract;
 use skeeks\cms\models\CmsContractor;
+use skeeks\cms\models\CmsUser;
 use skeeks\cms\models\User;
 use skeeks\cms\query\CmsActiveQuery;
 use skeeks\cms\rbac\CmsManager;
@@ -56,8 +57,8 @@ class CmsContractQuery extends CmsActiveQuery
 
     /**
      * The number, the name and the INN of the other side (the snapshot, the
-     * live contractor of a contract not fixed yet, the company): every word
-     * must match somewhere.
+     * live contractor of a contract not fixed yet, the company, the name of a
+     * person client): every word must match somewhere.
      *
      * @return $this
      */
@@ -78,6 +79,9 @@ class CmsContractQuery extends CmsActiveQuery
                 [$table.'.contractor_id' => CmsContractor::find()->select(CmsContractor::tableName().'.id')
                     ->andWhere(['or', ['like', 'name', $one], ['like', 'full_name', $one], ['like', 'inn', $one], ['like', 'last_name', $one]])],
                 [$table.'.cms_company_id' => CmsCompany::find()->select(CmsCompany::tableName().'.id')->andWhere(['like', 'name', $one])],
+                // A person client without requisites is found by his name.
+                ['and', [$table.'.cms_company_id' => null], [$table.'.cms_user_id' => CmsUser::find()->select(CmsUser::tableName().'.id')
+                    ->andWhere(['or', ['like', 'last_name', $one], ['like', 'first_name', $one], ['like', 'patronymic', $one]])]],
             ];
             if ($id = $this->searchIdCondition($one)) {
                 $condition[] = $id;
@@ -161,11 +165,14 @@ class CmsContractQuery extends CmsActiveQuery
 
     /**
      * The selections a person works through (lists, not notifications):
-     * - sent_unsigned — sent and not signed by both sides yet;
+     * - sent_unsigned — sent and not signed by both sides yet (child documents too: a sent agreement
+     *   waits for its signatures as a contract does);
      * - no_party_sign — signed by us, not by the other side;
      * - no_our_copy   — signed by both sides or active, but no file «Подписан обеими сторонами» or «Скан»;
-     * - refusal_soon  — an auto-prolonged active contract whose deadline to refuse the prolongation
-     *   (`end_at − notice_days`) is within `remind_days` and has not passed.
+     * - refusal_soon  — an auto-prolonged active contract whose last day to refuse the prolongation
+     *   (`end_at − notice_days`) is within `remind_days` days and has not passed: with the term through
+     *   31.12, notice 10 and remind 7 the last day is 21.12 and the contract is here from 14.12 through
+     *   21.12. Zero `remind_days` — only on the last day; zero `notice_days` — the last day of the term.
      * Terminated contracts are never in them. An unknown selection gives nothing.
      *
      * @return $this
@@ -191,15 +198,18 @@ class CmsContractQuery extends CmsActiveQuery
                     ['not in', $table.'.id', $copies]]);
             case self::CONTROL_REFUSAL_SOON:
                 $day = CmsContract::DAY;
-                // The last day to refuse: `notice_days` before the term is over.
+                // The moment the last day to refuse is over: `notice_days` before the term is.
                 $deadline = "($table.end_at + $day - COALESCE($table.notice_days, 0) * $day)";
+                // The first day of the reminder is `remind_days` before the last day to refuse — a day that
+                // starts one more day before the moment above.
+                $remind = "(COALESCE($table.remind_days, ".self::DEFAULT_REMIND_DAYS.") + 1)";
 
                 return $this->andWhere(['and',
                     self::stateCondition(CmsContract::STATE_ACTIVE, $table, $now),
                     [$table.'.is_auto_prolong' => 1],
                     ['not', [$table.'.end_at' => null]],
                     ['>', new \yii\db\Expression($deadline), $now],
-                    ['<=', new \yii\db\Expression("$deadline - COALESCE($table.remind_days, ".self::DEFAULT_REMIND_DAYS.") * $day"), $now],
+                    ['<=', new \yii\db\Expression("$deadline - $remind * $day"), $now],
                 ]);
         }
 

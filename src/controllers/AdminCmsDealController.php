@@ -357,9 +357,16 @@ class AdminCmsDealController extends BackendModelStandartController
                             'format' => 'raw',
                             'label'  => 'Договор',
                             'attribute' => 'cms_contract_id',
-                            'value'  => function (CmsDeal $cmsDeal) {
+                            'value'  => function (CmsDeal $cmsDeal, $key = null, $index = null, $column = null) {
                                 $muted = static fn(string $text) => Html::tag('span', Html::encode($text), ['class' => 'sx-collection-cell__secondary']);
-                                $contract = CmsDeal::hasContractColumn() && $cmsDeal->cms_contract_id ? $cmsDeal->contract : null;
+                                if (!CmsDeal::hasContractColumn() || !$cmsDeal->cms_contract_id) {
+                                    return $muted('Без договора');
+                                }
+                                // The contracts of the whole page in two queries, not two per row.
+                                if ($column && $column->grid && $column->grid->dataProvider) {
+                                    $this->primeContracts($column->grid->dataProvider->getModels());
+                                }
+                                $contract = $cmsDeal->contract;
                                 if (!$contract) {
                                     return $muted('Без договора');
                                 }
@@ -731,17 +738,48 @@ class AdminCmsDealController extends BackendModelStandartController
         return $result;
     }
 
+    /** @var bool[] contract id => the employee sees it */
+    private $_seenContracts = [];
+
     /** The contract is opened only by an employee who sees it (CmsContractQuery::forManager()); memoized per request. */
     public function seesContract(\skeeks\cms\models\CmsContract $contract): bool
     {
-        static $memo = [];
         $id = (int)$contract->id;
-        if (!isset($memo[$id])) {
-            $memo[$id] = \skeeks\cms\models\CmsContract::find()->forManager()
+        if (!isset($this->_seenContracts[$id])) {
+            $this->_seenContracts[$id] = \skeeks\cms\models\CmsContract::find()->forManager()
                 ->andWhere([\skeeks\cms\models\CmsContract::tableName().'.id' => $id])->exists();
         }
 
-        return $memo[$id];
+        return $this->_seenContracts[$id];
+    }
+
+    /**
+     * The contracts of a page of services at once: the records for the rows
+     * and what the employee sees of them — for the list column.
+     *
+     * @param CmsDeal[] $deals
+     */
+    public function primeContracts(array $deals): void
+    {
+        $missing = [];
+        foreach ($deals as $deal) {
+            if ($deal instanceof CmsDeal && $deal->cms_contract_id && !$deal->isRelationPopulated('contract')) {
+                $missing[(int)$deal->cms_contract_id][] = $deal;
+            }
+        }
+        if (!$missing) {
+            return;
+        }
+        $class = \skeeks\cms\models\CmsContract::class;
+        $contracts = $class::find()->andWhere([$class::tableName().'.id' => array_keys($missing)])->indexBy('id')->all();
+        $seen = array_flip(array_map('intval', $class::find()->forManager()->andWhere([$class::tableName().'.id' => array_keys($missing)])
+            ->select($class::tableName().'.id')->column()));
+        foreach ($missing as $id => $rows) {
+            $this->_seenContracts[$id] = isset($seen[$id]);
+            foreach ($rows as $deal) {
+                $deal->populateRelation('contract', $contracts[$id] ?? null);
+            }
+        }
     }
 
     /** \return array contract id => «Договор № 12 от 10.12.2026 — действует» of the client of the service */

@@ -278,7 +278,9 @@ return [
                     'interval' => 3600 * 24,
                 ],
 
-                // Договоры (Д1-2): works without cms-job too — then the scheduler runs the console command itself.
+                // Договоры (Д1-2): a cms-job schedule, as the agents above. Without the `jobs` component cms-agent
+                // refuses a schedule with a jobType and never runs its name as a command; such an installation
+                // starts `php yii cms/contract/daily` by its own cron entry.
                 'cms/contract/daily' => [
                     'jobType' => 'cms.contract-daily',
                     'class' => \skeeks\cms\agent\CmsAgent::class,
