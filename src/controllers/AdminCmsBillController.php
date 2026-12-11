@@ -184,6 +184,20 @@ class AdminCmsBillController extends BackendModelStandartController
                     return $action->model && !$action->model->closed_at && class_exists('\skeeks\cms\shop\payment\PayerCheck');
                 },
             ],
+            // «Обновить основание» в карточке счёта (Д1-10): основание-договор записано в счёт
+            // при выставлении; действие записывает его заново по текущему состоянию договоров. POST only.
+            'contract-basis' => [
+                'class'          => BackendModelAction::class,
+                'name'           => 'Обновить основание',
+                'isVisible'      => false,
+                'callback'       => [$this, 'contractBasisAction'],
+                'accessCallback' => function (BackendModelAction $action) {
+                    // Право правки счёта.
+                    $update = $action->model ? $this->createAction('update') : null;
+
+                    return $update && $update->isAllow && $this->hasContractBasis();
+                },
+            ],
             'item-deals' => [
                 'class'          => BackendModelAction::class,
                 'name'           => 'Распределение по услугам',
@@ -1194,8 +1208,46 @@ HTML
                     $items[$itemId]->updateAttributes(['cms_deal_id' => $dealId]);
                 }
                 (new \skeeks\cms\shop\payment\PaymentAllocator())->refreshDealShares($model);
+                // Услуги строк — состав счёта: записанное основание-договор считается заново.
+                if ($this->hasContractBasis()) {
+                    \skeeks\cms\shop\contract\BillContracts::fix($model);
+                }
             });
             \Yii::$app->session->setFlash('success', 'Распределение по услугам сохранено.');
+        }
+
+        return $this->redirect(Url::to(['view', $this->requestPkParamName => $model->id]));
+    }
+
+    /** cms-shop записывает основание-договор в счёт (contract\BillContracts::fix(), колонка есть). */
+    protected function hasContractBasis(): bool
+    {
+        $class = '\skeeks\cms\shop\contract\BillContracts';
+
+        return class_exists($class) && method_exists($class, 'refresh') && $class::hasRecordColumn();
+    }
+
+    /**
+     * «Обновить основание»: записать основание-договор счёта по текущему состоянию
+     * договоров (счёт выставлен до подписания договора; счёт без записи). В ленту счёта —
+     * запись без номеров договоров: ленту читают и те, кому договор недоступен.
+     */
+    public function contractBasisAction(BackendModelAction $action)
+    {
+        /** @var ShopBill $model */
+        $model = $action->model;
+        if (\Yii::$app->request->isPost) {
+            $result = \skeeks\cms\shop\contract\BillContracts::refresh($model);
+            $log = new \skeeks\cms\models\CmsLog();
+            $log->log_type = \skeeks\cms\models\CmsLog::LOG_TYPE_COMMENT;
+            $log->model_code = $model->skeeksModelCode;
+            $log->model_id = $model->id;
+            $log->model_as_text = $model->asText;
+            $log->comment = 'Основание счёта обновлено по текущему состоянию договоров: '
+                .($result['changed'] ? ($result['after'] !== '' ? 'в счёте печатается основание-договор.' : 'основание-договор больше не печатается.') : 'основание прежнее.');
+            $log->is_pinned = 0;
+            $log->save();
+            \Yii::$app->session->setFlash('success', $result['changed'] ? 'Основание счёта обновлено.' : 'Основание счёта не изменилось.');
         }
 
         return $this->redirect(Url::to(['view', $this->requestPkParamName => $model->id]));

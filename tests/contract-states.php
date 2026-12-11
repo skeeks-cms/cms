@@ -51,6 +51,16 @@ try {
         'заявлен отказ, срок договора прошёл' => [['status' => CmsContract::STATUS_REFUSAL, 'start_at' => $today - 90 * $day, 'end_at' => $today - 2 * $day,
             'refusal_at' => $today - 40 * $day, 'refusal_side' => CmsContract::SIDE_OUR], CmsContract::STATE_EXPIRED],
         'расторгнут' => [['status' => CmsContract::STATUS_TERMINATED, 'terminated_at' => $today - $day], CmsContract::STATE_TERMINATED],
+        // Step Д1-10: a contract replaced by another one ends the day before that one starts.
+        'заменён, день замены прошёл' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day, 'replaced_end_at' => $today - $day], CmsContract::STATE_REPLACED],
+        'заменяется, сегодня последний день' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day, 'replaced_end_at' => $today], CmsContract::STATE_ACTIVE],
+        'заменён в последний день своего срока' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day, 'end_at' => $today - $day,
+            'replaced_end_at' => $today - $day], CmsContract::STATE_REPLACED],
+        'срок закончился раньше замены' => [['status' => CmsContract::STATUS_ACTIVE, 'start_at' => $today - 30 * $day, 'end_at' => $today - 2 * $day,
+            'replaced_end_at' => $today - $day], CmsContract::STATE_EXPIRED],
+        'заявлен отказ, заменён раньше даты прекращения' => [['status' => CmsContract::STATUS_REFUSAL, 'start_at' => $today - 90 * $day,
+            'refusal_at' => $today - 5 * $day, 'refusal_side' => CmsContract::SIDE_OUR, 'ends_at_planned' => $today + 20 * $day,
+            'replaced_end_at' => $today - $day], CmsContract::STATE_REPLACED],
     ];
     $ids = [];
     foreach ($cases as $label => [$attributes, $expected]) {
@@ -792,6 +802,211 @@ try {
     $signForm->load(['ContractAction' => ['date' => (string)$today, 'files' => '', 'proof' => 'edo', 'edo_operator' => 'astral', 'edo_external_id' => 'S-9']]);
     $stand->check($signForm->apply() === true && CmsContract::findOne((int)$opSign->id)->status === CmsContract::STATUS_ACTIVE
         && $opSign->edoDocument()->edo_operator === 'astral', 'окно подписи: подтверждение ЭДО с оператором из списка — договор действует');
+
+    // 7h. A replacement (step Д1-10, owner's decision 11.12.2026): when the replacing contract becomes active, the
+    // replaced one ends on the day before its start; until then it acts as before.
+    $feedCount = static fn(string $type, CmsContract $contract): int => (int)CmsLog::find()->andWhere(['log_type' => $type, 'sub_model_id' => (int)$contract->id])->count();
+    $feedLast = static fn(string $type, CmsContract $contract): ?CmsLog => CmsLog::find()->andWhere(['log_type' => $type, 'sub_model_id' => (int)$contract->id])->orderBy(['id' => SORT_DESC])->one();
+    $types = \skeeks\cms\contract\ContractFeed::class;
+    $real = CmsContract::today();
+    $rCompany = $stand->company('замена');
+    $rParty = $stand->contractor(['name' => 'ООО «Замена»'], $rCompany);
+    $rBase = ['cms_company_id' => $rCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $rParty->id];
+    $oldOne = $stand->contract($rBase + ['number' => 'З-СТАРЫЙ', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day, 'end_at' => $real + 200 * $day]);
+    $newOne = $stand->contract($rBase + ['number' => 'З-НОВЫЙ', 'replaces_contract_id' => $oldOne->id, 'start_at' => $real + 10 * $day]);
+    $stand->check(CmsContract::findOne((int)$oldOne->id)->replacedLastDay === null, 'замена: новый — черновик, старый действует как прежде');
+    $service->markSent($newOne, ['sent_at' => $real, 'method' => CmsContractSend::METHOD_EMAIL, 'files' => [$token('new.pdf')]]);
+    $service->signOur($newOne, $real, [$token('new-our.pdf')]);
+    $oldOne->refresh();
+    $stand->check($oldOne->replacedLastDay === null && $oldOne->getState() === CmsContract::STATE_ACTIVE, 'замена: новый отправлен и подписан одной стороной — старый действует');
+    $service->signParty($newOne, $real, [$token('new-both.pdf')]);
+    $oldOne->refresh();
+    $newOne->refresh();
+    $stand->check($newOne->status === CmsContract::STATUS_ACTIVE && (int)$oldOne->replaced_end_at === $real + 9 * $day && (int)$oldOne->end_at === $real + 200 * $day,
+        'замена: новый подписан — старый прекращается днём раньше начала нового, его собственный срок не переписан');
+    $stand->check($oldOne->lastDay === $real + 9 * $day && $oldOne->getState() === CmsContract::STATE_ACTIVE
+        && $oldOne->getState($real + 10 * $day - 1) === CmsContract::STATE_ACTIVE && $oldOne->getState($real + 10 * $day) === CmsContract::STATE_REPLACED,
+        'замена: начало нового в будущем — старый действует по день перед ним, с начала нового «Заменён»');
+    $oldLog = $feedLast($types::TYPE_REPLACED, $oldOne);
+    $newLog = $feedLast($types::TYPE_REPLACES, $newOne);
+    $stand->check($oldLog && $newLog && $feedCount($types::TYPE_REPLACED, $oldOne) === 1 && mb_strpos($oldLog->comment, CmsContract::formatDay($real + 10 * $day)) !== false,
+        'замена: запись в ленте старого («Заменён … с даты») и в ленте нового');
+    $stand->check(mb_strpos($oldLog->comment, 'З-НОВЫЙ') === false && mb_strpos($newLog->comment, 'З-СТАРЫЙ') === false
+        && (int)$oldLog->data['other_contract_id'] === (int)$newOne->id && (int)$newLog->data['other_contract_id'] === (int)$oldOne->id,
+        'замена: тексты лент другой договор не называют (он в данных записи — для того, кто его видит)');
+    $renderer = new \skeeks\cms\log\ContractLogRenderer();
+    $rendered = implode(' ', $renderer->entry($oldLog)->details);
+    $stand->check(mb_strpos($rendered, 'З-НОВЫЙ') !== false, 'замена: администратору лента называет новый договор ссылкой');
+
+    // The start of the new one has come already: without `start_at` it is the day the contract became active.
+    $oldNow = $stand->contract($rBase + ['number' => 'З-СТАРЫЙ-2', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day]);
+    $newNow = $stand->contract($rBase + ['number' => 'З-НОВЫЙ-2', 'replaces_contract_id' => $oldNow->id]);
+    $service->signOur($newNow, $real, [$token('n2-our.pdf')]);
+    $service->signParty($newNow, $real, [$token('n2-both.pdf')]);
+    $oldNow->refresh();
+    $stand->check((int)$oldNow->replaced_end_at === CmsContract::dayBefore($real) && $oldNow->getState() === CmsContract::STATE_REPLACED
+        && CmsContract::stateName($oldNow->getState()) === 'Заменён', 'замена: начало нового уже наступило — старый «Заменён» с этого дня');
+    $inFilter = static fn(string $state, CmsContract $contract): bool => CmsContract::find()->state($state)->andWhere([CmsContract::tableName().'.id' => (int)$contract->id])->exists();
+    $stand->check($inFilter(CmsContract::STATE_REPLACED, $oldNow) && !$inFilter(CmsContract::STATE_ACTIVE, $oldNow) && !$inFilter(CmsContract::STATE_EXPIRED, $oldNow)
+        && $inFilter(CmsContract::STATE_ACTIVE, $oldOne) && !$inFilter(CmsContract::STATE_REPLACED, $oldOne), 'замена: фильтр списка — то же правило');
+    $stand->check($service->applyReplacement($newNow) === false && $feedCount($types::TYPE_REPLACED, $oldNow) === 1, 'замена: повтор ничего не меняет и не пишет');
+
+    // The old one ends earlier by its own term: only shortened, never prolonged by the replacement.
+    $oldShort = $stand->contract($rBase + ['number' => 'З-СТАРЫЙ-3', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day, 'end_at' => $real + 3 * $day,
+        'is_auto_prolong' => 1, 'prolong_months' => 12]);
+    $newLater = $stand->contract($rBase + ['number' => 'З-НОВЫЙ-3', 'replaces_contract_id' => $oldShort->id, 'start_at' => $real + 10 * $day]);
+    $service->signOur($newLater, $real, [$token('n3-our.pdf')]);
+    $service->signParty($newLater, $real, [$token('n3-both.pdf')]);
+    $oldShort->refresh();
+    $stand->check($oldShort->lastDay === $real + 3 * $day && (int)$oldShort->end_at === $real + 3 * $day
+        && mb_strpos($feedLast($types::TYPE_REPLACED, $oldShort)->comment, 'заканчивается раньше') !== false,
+        'замена: старый и так заканчивается раньше — его последний день не тронут');
+    // Auto-prolongation goes on until the replacement: the old one acts as before up to the day before the new one.
+    $stand->check($service->prolong($oldShort, $real + 4 * $day + 100) !== null && CmsContract::findOne((int)$oldShort->id)->lastDay === $real + 9 * $day,
+        'замена: автопродление до начала нового действует — последний день всё равно день перед новым');
+    $stand->check($service->prolong(CmsContract::findOne((int)$oldShort->id), $real + 800 * $day) === null, 'замена: заменённый договор дальше не продлевается');
+
+    // Entered as active at once (the form) and the link put into an active contract.
+    $oldForm = $stand->contract($rBase + ['number' => 'З-СТАРЫЙ-4', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day]);
+    $model = new CmsContract();
+    $model->load(['CmsContract' => ['cms_contract_type_id' => (int)$stand->type()->id, 'cms_company_id' => $rCompany->id, 'number' => 'З-НОВЫЙ-4', 'status' => CmsContract::STATUS_ACTIVE,
+        'start_at' => (string)($real + 5 * $day), 'replaces_contract_id' => (string)$oldForm->id, 'newFiles' => [$token('n4-signed.pdf')]]]);
+    $stand->check($model->save() && (int)CmsContract::findOne((int)$oldForm->id)->replaced_end_at === $real + 4 * $day,
+        'замена: новый внесён сразу действующим — старый прекращается днём раньше его начала ('.json_encode($model->errors, JSON_UNESCAPED_UNICODE).')');
+    $oldLinked = $stand->contract($rBase + ['number' => 'З-СТАРЫЙ-5', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day]);
+    $acting = CmsContract::findOne((int)$model->id);
+    $acting->load(['CmsContract' => ['replaces_contract_id' => (string)$oldLinked->id]]);
+    $stand->check($acting->save() && (int)CmsContract::findOne((int)$oldLinked->id)->replaced_end_at === $real + 4 * $day,
+        'замена: ссылка указана в уже действующем договоре — старый прекращается ('.json_encode($acting->errors, JSON_UNESCAPED_UNICODE).')');
+    $oldForm->refresh();
+    $stand->check($oldForm->replacedLastDay !== null && $feedCount($types::TYPE_UNREPLACED, $oldForm) === 1 && $service->can(ContractService::ACTION_UNREPLACE, $oldForm),
+        'замена: ссылка убрана с прежнего старого — он сам не восстановлен, в его ленте подсказка, «Отменить замену» доступно');
+
+    // An employee who does not see the old contract signs the new one: nothing is revealed, nothing is blocked.
+    $oldHidden = $stand->contract($rBase + ['number' => 'З-СКРЫТЫЙ', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day]);
+    $newByWorker = $stand->contract($rBase + ['number' => 'З-НОВЫЙ-6', 'replaces_contract_id' => $oldHidden->id, 'worker_id' => $stand->worker->id]);
+    $service->signOur($newByWorker, $real, [$token('n6-our.pdf')]);
+    $stand->actAs($stand->worker);
+    $stand->check(!CmsContract::find()->forManager($stand->worker)->andWhere([CmsContract::tableName().'.id' => (int)$oldHidden->id])->exists(),
+        'заготовка: сотрудник не видит старый договор');
+    $service->signParty($newByWorker, $real, [$token('n6-both.pdf')]);
+    $oldHidden->refresh();
+    $workerLog = $feedLast($types::TYPE_REPLACES, $newByWorker);
+    $stand->check($oldHidden->replacedLastDay !== null && $workerLog && mb_strpos($workerLog->comment, 'З-СКРЫТЫЙ') === false
+        && mb_strpos(implode(' ', $renderer->entry($workerLog)->details), 'З-СКРЫТЫЙ') === false,
+        'замена: сотрудник без доступа к старому подписал новый — старый прекращён, номер старого ему не назван');
+    $stand->actAs($stand->admin);
+
+    // «Вернуть в работу» of the new one does not restore the old one; «Отменить замену» does.
+    $stand->check(!$service->can(ContractService::ACTION_UNREPLACE, $oldNow) && mb_strpos((string)$service->denyReason(ContractService::ACTION_UNREPLACE, $oldNow), 'З-НОВЫЙ-2') === false,
+        'отменить замену: пока заменивший договор действует — нельзя, причина его не называет');
+    $stand->check(!$service->can(ContractService::ACTION_UNREPLACE, $withStart), 'отменить замену: у незаменённого договора действия нет');
+    $service->reopen($newNow);
+    $oldNow->refresh();
+    $newNow->refresh();
+    $stand->check($newNow->status === CmsContract::STATUS_DRAFT && $oldNow->replacedLastDay !== null && $oldNow->getState() === CmsContract::STATE_REPLACED
+        && $feedCount($types::TYPE_UNREPLACED, $oldNow) === 1, 'возврат нового в работу: старый сам не восстановлен, в его ленте запись');
+    $stand->actAs($stand->worker);
+    $stand->check($service->can(ContractService::ACTION_UNREPLACE, $oldNow), 'отменить замену: доступно тому, кто может править договор');
+    $stand->actAs($stand->admin);
+    $unreplace = new \skeeks\cms\contract\ContractActionForm(['contract' => $oldNow, 'action' => ContractService::ACTION_UNREPLACE]);
+    $stand->check($unreplace->apply() === true && CmsContract::findOne((int)$oldNow->id)->replacedLastDay === null
+        && CmsContract::findOne((int)$oldNow->id)->getState() === CmsContract::STATE_ACTIVE && $feedCount($types::TYPE_UNREPLACED, $oldNow) === 2,
+        'отменить замену: отметка снята, договор снова действует по своему сроку, запись в ленте');
+    // The sides were not changed: the confirmation still stands, the new one is signed again and replaces again.
+    $service->signOur($newNow, $real);
+    $service->signParty($newNow, $real);
+    $stand->check((int)CmsContract::findOne((int)$oldNow->id)->replaced_end_at === CmsContract::dayBefore($real), 'новый подписан снова: старый снова заменён');
+    // A reopened replaced contract is a draft: its own mark goes away.
+    $service->reopen($newNow);
+    $oldNow->refresh();
+    $service->reopen($oldNow);
+    $stand->check(CmsContract::findOne((int)$oldNow->id)->replacedLastDay === null, 'возврат в работу самого заменённого договора снимает его отметку о замене');
+    // Child documents take no part in a replacement.
+    $appendix = $stand->contract(['parent_id' => $newOne->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => 'З-ПРИЛ']);
+    $before = (int)CmsContract::findOne((int)$oldOne->id)->replaced_end_at;
+    $service->signOur($appendix, $real, [$token('app-our.pdf')]);
+    $service->signParty($appendix, $real, [$token('app-both.pdf')]);
+    $stand->check(CmsContract::findOne((int)$appendix->id)->status === CmsContract::STATUS_ACTIVE && $service->applyReplacement($appendix) === false
+        && (int)CmsContract::findOne((int)$oldOne->id)->replaced_end_at === $before && $feedCount($types::TYPE_REPLACED, $oldOne) === 1,
+        'приложения и соглашения замену не задевают');
+
+    // 7i. After «Вернуть в работу» and a change of a side the earlier confirmations confirm nothing (step Д1-10).
+    $pCompany = $stand->company('смена сторон');
+    $pA = $stand->contractor(['name' => 'ООО «Сторона А»'], $pCompany);
+    $pB = $stand->contractor(['name' => 'ООО «Сторона Б»'], $pCompany);
+    $proofs = $stand->contract(['cms_company_id' => $pCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $pA->id, 'number' => 'П-1']);
+    $service->markSent($proofs, ['sent_at' => $real, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'edo_external_id' => 'P-OLD']);
+    $service->signOur($proofs, $real, [$token('p-our.pdf')]);
+    $service->signParty($proofs, $real, [$token('p-both.pdf')]);
+    $service->reopen($proofs);
+    $proofs = CmsContract::findOne((int)$proofs->id);
+    $stand->check($proofs->status === CmsContract::STATUS_DRAFT && $proofs->hasSignProof(), 'возврат в работу: подтверждение (скан и документ ЭДО) пока действует');
+    // The sides stay: the subject is corrected, the confirmation acts, both signatures pass without a new copy.
+    $proofs->load(['CmsContract' => ['subject' => 'Исправленный предмет', 'end_at' => (string)($real + 300 * $day)]]);
+    $stand->check($proofs->save() && $proofs->hasSignProof() && !$proofs->getSends()->andWhere(['not', ['stale_at' => null]])->exists()
+        && $feedCount($types::TYPE_PROOF_RESET, $proofs) === 0, 'без смены сторон (правка срока и предмета) подтверждение действует');
+    $service->signOur($proofs, $real);
+    $service->signParty($proofs, $real);
+    $stand->check(CmsContract::findOne((int)$proofs->id)->status === CmsContract::STATUS_ACTIVE, 'без смены сторон вторая подпись проходит с прежним подтверждением');
+    $service->reopen($proofs);
+    $proofs = CmsContract::findOne((int)$proofs->id);
+    // The requisites of the other side are changed.
+    $proofs->load(['CmsContract' => ['contractor_id' => (string)$pB->id]]);
+    $stand->check($proofs->save(), 'после возврата в работу реквизиты стороны меняются ('.json_encode($proofs->errors, JSON_UNESCAPED_UNICODE).')');
+    $proofs = CmsContract::findOne((int)$proofs->id);
+    $staleFiles = array_filter($proofs->contractFiles, static fn($file) => $file->isStale);
+    $stand->check(!$proofs->hasSignProof() && count($staleFiles) === 2 && count($proofs->contractFiles) === 2 && (int)$proofs->getSends()->count() === 1
+        && $proofs->sends[0]->isStale && $proofs->edoDocument() === null,
+        'смена реквизитов стороны: прежние подписанные экземпляры и документ ЭДО остались с пометкой и подпись не подтверждают');
+    $stand->check(!$proofs->sent_at && $feedCount($types::TYPE_PROOF_RESET, $proofs) === 1, 'смена сторон: договор с новой стороной ещё не отправлен, в ленте запись');
+    $service->signOur($proofs, $real);
+    $refused = null;
+    try {
+        $service->signParty($proofs, $real);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused === CmsContract::SIGN_PROOF_ERROR, 'смена сторон: вторая подпись со старым сканом и старым номером ЭДО отклоняется');
+    $window = new \skeeks\cms\contract\ContractActionForm(['contract' => CmsContract::findOne((int)$proofs->id), 'action' => ContractService::ACTION_SIGN_PARTY]);
+    $stand->check($window->needsProof(), 'смена сторон: окно второй подписи просит новое подтверждение');
+    // The refused attempt left its mark in the object only: the stored contract is read again.
+    $proofs = CmsContract::findOne((int)$proofs->id);
+    $service->signParty($proofs, $real, [$token('p-both-new.pdf')]);
+    $proofs = CmsContract::findOne((int)$proofs->id);
+    $stand->check($proofs->status === CmsContract::STATUS_ACTIVE && $proofs->hasSignProof() && $proofs->contractor_name === 'ООО «Сторона Б»',
+        'смена сторон: с новым экземпляром вторая подпись проходит');
+    $stand->check(!CmsContract::find()->control(\skeeks\cms\models\queries\CmsContractQuery::CONTROL_NO_OUR_COPY)->andWhere([CmsContract::tableName().'.id' => (int)$proofs->id])->exists(),
+        'смена сторон: новый экземпляр — «наш экземпляр» договора');
+    // A new document in ЭДО confirms too; our requisites are a side as well.
+    $service->reopen($proofs);
+    $our2 = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Наша вторая»']);
+    $proofs = CmsContract::findOne((int)$proofs->id);
+    $proofs->load(['CmsContract' => ['our_contractor_id' => (string)$our2->id]]);
+    $stand->check($proofs->save() && !CmsContract::findOne((int)$proofs->id)->hasSignProof(), 'смена наших реквизитов — тоже смена сторон: подтверждение снято');
+    $service->signOur($proofs, $real);
+    $service->signParty($proofs, $real, [], ['edo_operator' => 'sbis', 'edo_external_id' => 'P-NEW']);
+    $stand->check(CmsContract::findOne((int)$proofs->id)->status === CmsContract::STATUS_ACTIVE && $proofs->edoDocument()->edo_external_id === 'P-NEW',
+        'смена сторон: с новым документом в ЭДО вторая подпись проходит');
+    // The company itself is changed.
+    $pCompany2 = $stand->company('смена сторон: другая компания');
+    $pC = $stand->contractor(['name' => 'ООО «Сторона В»'], $pCompany2);
+    $service->reopen($proofs);
+    $proofs = CmsContract::findOne((int)$proofs->id);
+    $proofs->load(['CmsContract' => ['cms_company_id' => (string)$pCompany2->id, 'contractor_id' => (string)$pC->id]]);
+    $stand->check($proofs->save() && !CmsContract::findOne((int)$proofs->id)->hasSignProof() && $feedCount($types::TYPE_PROOF_RESET, $proofs) === 3,
+        'смена компании: подтверждение снято ('.json_encode($proofs->errors, JSON_UNESCAPED_UNICODE).')');
+    // Filling empty requisites of a contract whose sides are fixed is a completion, not a change (the rule of Д1-8).
+    $bareSide = $stand->company('дозаполнение');
+    $bareContract = $stand->contract(['cms_company_id' => $bareSide->id, 'our_contractor_id' => $our->id, 'contractor_id' => null, 'number' => 'П-2']);
+    $db->createCommand()->insert(CmsContractSend::tableName(), ['cms_contract_id' => $bareContract->id, 'sent_at' => $real, 'method' => CmsContractSend::METHOD_EDO,
+        'edo_operator' => 'diadoc', 'edo_external_id' => 'P-BARE'])->execute();
+    $db->createCommand()->update(CmsContract::tableName(), ['snapshot_at' => time(), 'sent_at' => $real, 'send_method' => CmsContractSend::METHOD_EDO], ['id' => $bareContract->id])->execute();
+    $filled = $stand->contractor(['name' => 'ООО «Дозаполнено»'], $bareSide);
+    $bareContract = CmsContract::findOne((int)$bareContract->id);
+    $bareContract->load(['CmsContract' => ['contractor_id' => (string)$filled->id]]);
+    $stand->check($bareContract->save() && CmsContract::findOne((int)$bareContract->id)->hasSignProof() && (int)CmsContract::findOne((int)$bareContract->id)->sent_at === $real
+        && $feedCount($types::TYPE_PROOF_RESET, $bareContract) === 0, 'дозаполнение пустых реквизитов — не смена сторон: подтверждение и отправка на месте');
 
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');

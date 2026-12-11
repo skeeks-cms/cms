@@ -39,6 +39,11 @@ class ContractService
      * gone, and a regular file is the text of the contract — this action is how a signed copy gets there.
      */
     const ACTION_ATTACH_SIGNED = 'attach-signed';
+    /**
+     * «Отменить замену» of a contract marked as replaced whose replacer no longer acts (it was returned to work,
+     * removed, or its link was taken away): the contract acts by its own term again.
+     */
+    const ACTION_UNREPLACE = 'unreplace';
 
     public static function instance(): self
     {
@@ -97,6 +102,18 @@ class ContractService
                 }
 
                 return $status === CmsContract::STATUS_DRAFT ? 'Договор уже в работе.' : null;
+            case self::ACTION_UNREPLACE:
+                if ($contract->getReplacedLastDay() === null) {
+                    return 'Договор не отмечен заменённым.';
+                }
+                if ($status === CmsContract::STATUS_TERMINATED) {
+                    return 'Расторгнутый договор не редактируется.';
+                }
+
+                // The replacer is not named: the employee may not see it.
+                return $contract->actingReplacer()
+                    ? 'Договор заменён другим договором, который действует или действовал. Отменить замену можно, когда тот возвращён в работу или в нём убрана ссылка «Заменяет договор».'
+                    : null;
             case self::ACTION_DELETE:
                 if ($error = $contract->deleteError()) {
                     return $error;
@@ -189,8 +206,8 @@ class ContractService
             throw new ContractException(implode(' ', $send->getFirstErrors()) ?: 'Отправка не сохранена.');
         }
 
-        // The summary is the latest sending by its date, not the last one entered.
-        $last = $contract->getSends()->limit(1)->one() ?: $send;
+        // The summary is the latest sending by its date, not the last one entered (and not one made with other sides).
+        $last = $contract->getSends()->andWhere(CmsContractSend::actualCondition())->limit(1)->one() ?: $send;
         $contract->sent_at = (int)$last->sent_at;
         $contract->send_method = $last->method;
         $contract->ensureSnapshot();
@@ -324,6 +341,135 @@ class ContractService
             .($activated ? '. Подписан обеими сторонами: '.($contract->parent_id ? 'документ' : 'договор').' действует с '.$this->date((int)$contract->start_at) : '');
         ContractFeed::write($contract, $our ? ContractFeed::TYPE_SIGNED_OUR : ContractFeed::TYPE_SIGNED_PARTY, $comment,
             ['signed_at' => $at, 'activated' => $activated]);
+        if ($activated) {
+            // The same transaction: the contract it replaces ends the day before this one starts.
+            $this->applyReplacement($contract);
+        }
+    }
+
+    /**
+     * A contract that replaces another one has become active (owner's
+     * decision 11.12.2026): the replaced contract ends on the day before the
+     * start of the new one — its `start_at`, without one the day it became
+     * active. Only `replaced_end_at` of the old contract is written: its own
+     * term stays, and the earlier of the two acts (CmsContract::getLastDay()),
+     * so a contract that ends earlier anyway is not prolonged by this.
+     *
+     * Called in the transaction of what made the new contract active — the
+     * second signature (applySign()), a contract entered as active at once or
+     * the link put into an active one (CmsContract::afterSave()). The row of
+     * the old contract is locked. The acting employee is not asked whether he
+     * sees the old contract: the replacement was checked when the link was
+     * set (CmsContract::validateReplaces()), and the feeds never name the
+     * other contract in their text.
+     *
+     * @return bool the mark of the old contract was written or changed
+     */
+    public function applyReplacement(CmsContract $new): bool
+    {
+        if ($new->parent_id || !$new->replaces_contract_id || !CmsContract::hasColumn('replaced_end_at')
+            || !in_array($new->status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
+            return false;
+        }
+
+        return (bool)$this->transaction(function () use ($new) {
+            $old = $this->lockedById((int)$new->replaces_contract_id);
+            // Only a main contract that acts: a draft and a terminated one have nothing to end.
+            if (!$old || $old->parent_id || !in_array($old->status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
+                return false;
+            }
+            $start = $new->start_at ? (int)$new->start_at : CmsContract::today();
+            $last = CmsContract::dayBefore($start);
+            if ((int)$old->replaced_end_at === $last) {
+                return false;
+            }
+            $ownLast = $old->getOwnLastDay();
+            $old->replaced_end_at = $last;
+            $this->save($old);
+            // Its own term ends earlier: the replacement changes nothing about its last day.
+            $earlier = $ownLast !== null && $ownLast < $last;
+            $data = ['other_contract_id' => (int)$new->id, 'replaced_from' => $start, 'replaced_end_at' => $last];
+            ContractFeed::write($old, ContractFeed::TYPE_REPLACED,
+                'Заменён другим договором с '.$this->date($start).($earlier
+                    ? '. Срок этого договора заканчивается раньше — '.$this->date($ownLast)
+                    : ': действует по '.$this->date($last)),
+                $data);
+            ContractFeed::write($new, ContractFeed::TYPE_REPLACES,
+                'Заменил прежний договор с '.$this->date($start).($earlier ? '' : ': прежний действует по '.$this->date($last)),
+                ['other_contract_id' => (int)$old->id] + $data);
+
+            return true;
+        });
+    }
+
+    /**
+     * The contract that replaced $oldId no longer acts as its replacer (it
+     * was returned to work, or its link was changed). The old contract is
+     * not restored by itself — a word in its feed says what to do.
+     */
+    public function replacementLeft(int $oldId, string $what): void
+    {
+        $old = $oldId && CmsContract::hasColumn('replaced_end_at') ? CmsContract::findOne($oldId) : null;
+        if (!$old || $old->getReplacedLastDay() === null) {
+            return;
+        }
+        ContractFeed::write($old, ContractFeed::TYPE_UNREPLACED,
+            $what.'. Этот договор остаётся заменённым (действует по '.$this->date((int)$old->replaced_end_at)
+            .'): чтобы он снова действовал по своему сроку, нажмите «Отменить замену» в его карточке.');
+    }
+
+    /** «Отменить замену»: the mark of the replacement is taken away, the contract acts by its own term. */
+    public function unreplace(CmsContract $contract): void
+    {
+        $this->guard(self::ACTION_UNREPLACE, $contract);
+        $this->transaction(function () use ($contract) {
+            $this->lockedGuard(self::ACTION_UNREPLACE, $contract);
+            $was = (int)$contract->replaced_end_at;
+            $contract->replaced_end_at = null;
+            $this->save($contract);
+            $last = $contract->getLastDay();
+            ContractFeed::write($contract, ContractFeed::TYPE_UNREPLACED,
+                'Замена отменена (договор считался заменённым, действовал по '.$this->date($was).'). Договор действует по своему сроку'
+                .($last ? ': по '.$this->date($last) : ', бессрочно'),
+                ['replaced_end_at_before' => $was]);
+        });
+    }
+
+    /**
+     * The sides of the contract were changed (CmsContract::sidesChanged(),
+     * possible only after «Вернуть в работу»): the copies signed before and
+     * the sendings made before were with other sides (owner's decision
+     * 11.12.2026). They stay in the card with a mark (`stale_at`) and no
+     * longer confirm the signatures; the summary of the sending is taken
+     * from what is left. Without a change of the sides nothing is marked.
+     */
+    public function resetProofs(CmsContract $contract): void
+    {
+        $fileTable = CmsContractFile::tableName();
+        $sendTable = CmsContractSend::tableName();
+        if (!CmsContract::hasColumn('stale_at', $fileTable) || !CmsContract::hasColumn('stale_at', $sendTable)) {
+            return;
+        }
+        $this->transaction(function () use ($contract) {
+            $now = time();
+            $files = CmsContractFile::updateAll(['stale_at' => $now],
+                ['cms_contract_id' => (int)$contract->id, 'role' => CmsContractFile::SIGNED_ROLES, 'stale_at' => null]);
+            $sends = CmsContractSend::updateAll(['stale_at' => $now], ['cms_contract_id' => (int)$contract->id, 'stale_at' => null]);
+            if (!$files && !$sends) {
+                return;
+            }
+            if ($sends && ($contract->sent_at || $contract->send_method)) {
+                // The contract with the new side has not been sent yet.
+                $contract->sent_at = null;
+                $contract->send_method = null;
+                $this->save($contract);
+            }
+            unset($contract->contractFiles, $contract->sends);
+            ContractFeed::write($contract, ContractFeed::TYPE_PROOF_RESET,
+                'Стороны договора изменены. Подписанные экземпляры и отправки, сделанные раньше, остались в карточке с пометкой «до смены сторон» и подпись не подтверждают: '
+                .'для подписи нужен новый экземпляр или новый документ в ЭДО',
+                ['files' => (int)$files, 'sends' => (int)$sends]);
+        });
     }
 
     /**
@@ -392,8 +538,16 @@ class ContractService
                 $contract->{$attribute} = null;
             }
             $contract->dropSnapshot();
+            // A draft is not a replaced contract: its own mark of a replacement goes with the other marks.
+            if (CmsContract::hasColumn('replaced_end_at')) {
+                $contract->replaced_end_at = null;
+            }
             $this->save($contract);
             ContractFeed::write($contract, ContractFeed::TYPE_REOPENED, 'Возвращён в работу (был: '.mb_strtolower((string)$was).'). Отметки подписей сняты.');
+            // The contract it replaced is not restored by itself (an interpretation of the architecture session).
+            if (!$contract->parent_id && $contract->replaces_contract_id) {
+                $this->replacementLeft((int)$contract->replaces_contract_id, 'Договор, который заменил этот, возвращён в работу');
+            }
         });
     }
 
@@ -457,6 +611,11 @@ class ContractService
                 || !$contract->end_at || (int)$contract->prolong_months < 1 || $now < CmsContract::dayEnd((int)$contract->end_at)) {
                 return null;
             }
+            // Replaced on or before the last day of its term: there is nothing to prolong.
+            $replaced = $contract->getReplacedLastDay();
+            if ($replaced !== null && $replaced <= (int)$contract->end_at) {
+                return null;
+            }
             $before = (int)$contract->end_at;
             $end = $before;
             $terms = 0;
@@ -493,6 +652,11 @@ class ContractService
                 || $now < CmsContract::dayEnd((int)$contract->ends_at_planned)) {
                 return false;
             }
+            // Replaced before the refusal ends it: it stays «Заменён».
+            $replaced = $contract->getReplacedLastDay();
+            if ($replaced !== null && $replaced <= (int)$contract->ends_at_planned) {
+                return false;
+            }
             $at = (int)$contract->ends_at_planned;
             $contract->status = CmsContract::STATUS_TERMINATED;
             $contract->terminated_at = $at;
@@ -510,12 +674,17 @@ class ContractService
     /** The current row of the contract, locked until the end of the transaction. */
     private function locked(CmsContract $contract): ?CmsContract
     {
+        return $this->lockedById((int)$contract->id);
+    }
+
+    private function lockedById(int $id): ?CmsContract
+    {
         $db = CmsContract::getDb();
         if ($db->driverName === 'mysql') {
-            $db->createCommand('SELECT id FROM '.$db->quoteTableName(CmsContract::tableName()).' WHERE id = :id FOR UPDATE', [':id' => (int)$contract->id])->queryScalar();
+            $db->createCommand('SELECT id FROM '.$db->quoteTableName(CmsContract::tableName()).' WHERE id = :id FOR UPDATE', [':id' => $id])->queryScalar();
         }
 
-        return CmsContract::findOne((int)$contract->id);
+        return CmsContract::findOne($id);
     }
 
     private function closeDraftChildren(CmsContract $contract, int $at): int

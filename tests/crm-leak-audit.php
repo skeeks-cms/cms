@@ -428,6 +428,11 @@ try {
             $db->createCommand()->insert('shop_document2bill', ['shop_document_id' => $linked['own']['document']->id, 'shop_bill_id' => $linked['own']['bill']->id, 'created_at' => time()])->execute();
             // Д1-5: the hidden contract is really printed as the basis of that bill — otherwise its card would have nothing to hide.
             if (class_exists(\skeeks\cms\shop\contract\BillContracts::class)) {
+                // Д1-10: the basis is written into the bill when it is issued; the service was linked past the
+                // save of the bill, so the record is computed again as a change of its services does.
+                if (method_exists(\skeeks\cms\shop\contract\BillContracts::class, 'fix')) {
+                    \skeeks\cms\shop\contract\BillContracts::fix(ShopBill::findOne((int)$linked['own']['bill']->id));
+                }
                 $basisText = \skeeks\cms\shop\contract\BillContracts::billText(ShopBill::findOne((int)$linked['own']['bill']->id));
                 $results[] = ['Заготовка: чужой договор печатается основанием своего счёта', 'BillContracts::billText()',
                     mb_strpos($basisText, (string)$contractA->number) !== false ? 'ok' : 'FAIL', $basisText === '' ? 'основания нет: проверка карточки счёта пуста' : ''];
@@ -836,6 +841,7 @@ try {
             'Счёт: изменить' => ['/~sxx/cms/admin-cms-bill/update?pk='.$billA->id, ''],
             'Счёт: платежи' => ['/~sxx/cms/admin-cms-bill/payments?pk='.$billA->id, ''],
             'Счёт: документы' => ['/~sxx/cms/admin-cms-bill/documents?pk='.$billA->id, ''],
+            'Счёт: обновить основание' => ['/~sxx/cms/admin-cms-bill/contract-basis?pk='.$billA->id, ''],
             'Карточка платежа' => ['/~sxx/shop/admin-payment/view?pk='.$payA->id, '81 337'],
             'Платёж: изменить' => ['/~sxx/shop/admin-payment/update?pk='.$payA->id, ''],
             'Документ: изменить' => ['/~sxx/cms/admin-cms-document/update?pk='.$docA->id, ''],
@@ -861,7 +867,7 @@ try {
         ];
         if ($contractA) {
             foreach (['view' => 'карточка', 'update' => 'изменить', 'sent' => 'отметить отправку', 'sign-our' => 'подписан нами', 'sign-party' => 'подписан контрагентом',
-                         'refuse' => 'заявлен отказ', 'terminate' => 'расторгнуть', 'reopen' => 'вернуть в работу', 'attach' => 'прикрепить файл', 'attach-signed' => 'подписанный экземпляр', 'delete' => 'удалить'] as $actionId => $label) {
+                         'refuse' => 'заявлен отказ', 'terminate' => 'расторгнуть', 'reopen' => 'вернуть в работу', 'unreplace' => 'отменить замену', 'attach' => 'прикрепить файл', 'attach-signed' => 'подписанный экземпляр', 'delete' => 'удалить'] as $actionId => $label) {
                 $cards['Договор: '.$label] = ['/~sxx/cms/admin-cms-contract/'.$actionId.'?pk='.$contractA->id, $actionId === 'view' ? $contractA->number : ''];
             }
             $cards['Договор клиента Б'] = ['/~sxx/cms/admin-cms-contract/view?pk='.$contractP->id, ''];
@@ -927,6 +933,7 @@ try {
         $closed('Защищённая: счёт по ссылке', '/~sxx/cms/admin-cms-bill/view?pk='.$billProt->id, '');
         $closed('Защищённая: платёж по ссылке', '/~sxx/shop/admin-payment/view?pk='.$payProt->id, '');
         $closed('Защищённая: изменить счёт', '/~sxx/cms/admin-cms-bill/update?pk='.$billProt->id, '');
+        $closed('Защищённая: обновить основание счёта', '/~sxx/cms/admin-cms-bill/contract-basis?pk='.$billProt->id, '');
         $closed('Защищённая: изменить платёж', '/~sxx/shop/admin-payment/update?pk='.$payProt->id, '');
         $closed('Защищённая: задача по ссылке', '/~sxx/cms/admin-cms-task/view?pk='.$taskProt->id, '');
         $closed('Защищённая: звонок по ссылке', '/~sxx/cms/admin-cms-telephony-call/view?pk='.$callProt, '');

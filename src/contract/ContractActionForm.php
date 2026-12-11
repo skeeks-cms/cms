@@ -378,6 +378,9 @@ class ContractActionForm extends Model
             case ContractService::ACTION_REOPEN:
                 $service->reopen($this->contract);
                 break;
+            case ContractService::ACTION_UNREPLACE:
+                $service->unreplace($this->contract);
+                break;
             case ContractService::ACTION_ATTACH:
                 $service->attach($this->contract, $this->files, $this->other ? CmsContractFile::ROLE_OTHER : (string)$this->role);
                 break;

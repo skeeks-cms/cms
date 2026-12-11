@@ -102,7 +102,8 @@ class ContractDaily
 
         // 2. Auto-prolongation.
         $prolongable = ['and', [$table.'.is_auto_prolong' => 1], ['>=', $table.'.prolong_months', 1]];
-        foreach ($this->each(CmsContract::find()->main()->andWhere([$table.'.status' => CmsContract::STATUS_ACTIVE])->andWhere($prolongable)->andWhere($over('end_at'))) as $contract) {
+        foreach ($this->each(CmsContract::find()->main()->andWhere([$table.'.status' => CmsContract::STATUS_ACTIVE])->andWhere($prolongable)->andWhere($over('end_at'))
+            ->andWhere(CmsContractQuery::prolongableCondition($table))) as $contract) {
             $id = (int)$contract->id;
             $end = $service->prolong($contract, $now);
             if ($end === null) {
@@ -118,6 +119,8 @@ class ContractDaily
         $notProlongable = ['or', [$table.'.is_auto_prolong' => 0], [$table.'.is_auto_prolong' => null], [$table.'.prolong_months' => null], ['<', $table.'.prolong_months', 1]];
         $expired = CmsContract::find()->main()->andWhere([$table.'.status' => CmsContract::STATUS_ACTIVE])->andWhere($notProlongable)
             ->andWhere($over('end_at'))
+            // A contract replaced by another one is «Заменён», not «Истёк»: nothing to tell.
+            ->andWhere(CmsContractQuery::prolongableCondition($table))
             ->andWhere(['>', new Expression($table.'.end_at + '.$day), $now - self::EXPIRED_WINDOW_DAYS * $day]);
         foreach ($this->each($expired) as $contract) {
             $result['notified'] += $this->notify($contract, self::KIND_EXPIRED,

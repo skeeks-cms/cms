@@ -630,6 +630,37 @@ JS
                         <?php endforeach; ?>
                     <?php endif; ?>
                 </div>
+                <?php // Основание-договор записано в счёт при выставлении (cms-shop, Д1-10); недоступный договор не называется. ?>
+                <?php if (class_exists('\skeeks\cms\shop\contract\BillContracts') && method_exists('\skeeks\cms\shop\contract\BillContracts', 'cardBasis')
+                    && \skeeks\cms\shop\contract\BillContracts::hasRecordColumn()) : ?>
+                    <?php
+                    $cardBasis = \skeeks\cms\shop\contract\BillContracts::cardBasis($model);
+                    $basisAction = $controller->createAction('contract-basis');
+                    $basisLine = $cardBasis['total']
+                        ? trim($cardBasis['text'].($cardBasis['hidden'] ? ($cardBasis['text'] !== '' ? ' и ещё ' : '').'договор, недоступный вам' : ''))
+                        : 'договор не указан — счёт печатается без основания';
+                    ?>
+                    <div class="sx-bill-basis" style="margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;">
+                        <span>
+                            <span class="sx-bill-muted" style="color: var(--sx-color-text-muted, #6b7280);">Основание в счёте:</span>
+                            <?= Html::encode($basisLine); ?>
+                            <span class="sx-bill-muted" style="color: var(--sx-color-text-muted, #6b7280);">
+                                · <?= $cardBasis['recorded']
+                                    ? 'записано при выставлении'.($cardBasis['at'] ? ' '.\Yii::$app->formatter->asDate($cardBasis['at'], 'php:d.m.Y') : '').', от состояния договора больше не зависит'
+                                    : 'не записано (счёт выставлен раньше): считается по текущему состоянию договора'; ?>
+                            </span>
+                        </span>
+                        <?php if ($basisAction && $basisAction->isAllow) : ?>
+                            <?= Html::beginForm(Url::to(['contract-basis', $controller->requestPkParamName => $model->id]), 'post', ['class' => 'sx-bill-action-form']); ?>
+                                <?= Html::submitButton('<i class="fa fa-sync"></i> Обновить основание', [
+                                    'class' => 'btn btn-default btn-sm',
+                                    'title' => 'Записать основание заново по текущему состоянию договоров услуг счёта',
+                                    'data'  => ['confirm' => 'Записать основание счёта заново по текущему состоянию договоров? Печатная форма счёта может измениться.'],
+                                ]); ?>
+                            <?= Html::endForm(); ?>
+                        <?php endif; ?>
+                    </div>
+                <?php endif; ?>
             </div>
         <?php endif; ?>
 

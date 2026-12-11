@@ -54,6 +54,26 @@ class CmsContractFile extends ActiveRecord
         ];
     }
 
+    /** Every signed copy: what a change of the sides leaves without force (CmsContract::sidesChanged()). */
+    const SIGNED_ROLES = [self::ROLE_SIGNED_OUR, self::ROLE_SIGNED_BOTH, self::ROLE_SCAN];
+
+    /**
+     * A where condition: the files that still tell about the contract as it
+     * is — not the copies signed before its sides were changed (`stale_at`).
+     *
+     * @param string|null $table the table or alias of the files
+     */
+    public static function actualCondition(?string $table = null): array
+    {
+        return CmsContract::hasColumn('stale_at', static::tableName()) ? [($table ? $table.'.' : '').'stale_at' => null] : [];
+    }
+
+    /** The copy was signed before the sides of the contract were changed: it is kept and confirms nothing. */
+    public function getIsStale(): bool
+    {
+        return $this->hasAttribute('stale_at') && (bool)$this->stale_at;
+    }
+
     public static function roleName(?string $role): string
     {
         return (string)(self::roles()[$role] ?? $role);

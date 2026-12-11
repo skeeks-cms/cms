@@ -141,6 +141,7 @@ class AdminCmsContractController extends BackendModelStandartController
             ContractService::ACTION_REFUSE => ['Заявлен отказ', 'Отказ отмечен'],
             ContractService::ACTION_TERMINATE => ['Расторгнуть', 'Договор расторгнут'],
             ContractService::ACTION_REOPEN => ['Вернуть в работу', 'Договор возвращён в работу'],
+            ContractService::ACTION_UNREPLACE => ['Отменить замену', 'Замена отменена'],
             ContractService::ACTION_ATTACH => ['Прикрепить файл', 'Файл прикреплён'],
             ContractService::ACTION_ATTACH_SIGNED => ['Подписанный экземпляр', 'Подписанный экземпляр прикреплён'],
         ] as $id => [$name, $message]) {
@@ -353,6 +354,9 @@ class AdminCmsContractController extends BackendModelStandartController
                 $state = $model->state;
                 if ($state === CmsContract::STATE_EXPIRED) {
                     return ['class' => 'sx-collection-item--danger'];
+                }
+                if ($state === CmsContract::STATE_REPLACED) {
+                    return ['class' => 'sx-collection-item--disabled'];
                 }
                 if ($state === CmsContract::STATE_REFUSAL) {
                     return ['class' => 'sx-collection-item--warning'];
@@ -726,7 +730,7 @@ class AdminCmsContractController extends BackendModelStandartController
                     'replaces_contract_id' => ($replaceable = $this->replaceableOptions($model)) || $model->replaces_contract_id ? [
                         'class' => SelectField::class,
                         'items' => $replaceable,
-                        'hint' => 'Если этот договор заключён взамен прежнего.',
+                        'hint' => 'Если этот договор заключён взамен прежнего: когда он станет действующим, прежний прекратится днём раньше его начала.',
                     ] : null,
                 ]),
             ];
@@ -1157,9 +1161,23 @@ JS
                     ['class' => HtmlBlock::class, 'content' => Html::activeHiddenInput($form, 'comment')],
                 ];
             case ContractService::ACTION_REOPEN:
-                return [
+                // The replaced contract is told about without its number: the employee may not see it.
+                $replacedOld = !$contract->parent_id && $contract->replaces_contract_id && CmsContract::hasColumn('replaced_end_at')
+                    && CmsContract::find()->andWhere(['id' => (int)$contract->replaces_contract_id])->andWhere(['not', ['replaced_end_at' => null]])->exists();
+
+                return array_filter([
                     $note('Договор снова станет черновиком: отметки подписей, отказа и расторжения будут сняты, стороны можно будет исправить. История отправок и файлы останутся.'),
+                    $note('Если после возврата изменить сторону или реквизиты, прежние подписанные экземпляры и отправки подпись подтверждать перестанут: понадобится новый экземпляр или новый документ в ЭДО. Правка срока или предмета подтверждение сохраняет.'),
+                    $replacedOld ? $note('Этот договор заменил прежний. Прежний договор сам не восстановится — он останется заменённым. Чтобы он снова действовал, нажмите «Отменить замену» в его карточке.') : null,
                     // The standard form needs a field of the model to submit.
+                    ['class' => HtmlBlock::class, 'content' => Html::activeHiddenInput($form, 'comment')],
+                ]);
+            case ContractService::ACTION_UNREPLACE:
+                $ownLast = $contract->getOwnLastDay();
+
+                return [
+                    $note('Отметка о замене будет снята: договор снова действует по своему сроку — '.($ownLast ? 'по '.CmsContract::formatDay($ownLast) : 'бессрочно')
+                        .'. Используйте, если заменивший его договор возвращён в работу или замена указана по ошибке.'),
                     ['class' => HtmlBlock::class, 'content' => Html::activeHiddenInput($form, 'comment')],
                 ];
         }

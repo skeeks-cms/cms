@@ -54,6 +54,10 @@ $sentLine = $model->sent_at
     ? $date($model->sent_at).', '.(CmsContractSend::methodShortNames()[$model->send_method] ?? $model->send_method)
     : 'Не отправлен';
 $lastDay = $model->lastDay;
+// The last day because another contract replaced this one (ContractService::applyReplacement()).
+$replacedDay = $model->replacedLastDay;
+$staleMark = Html::tag('span', 'до смены сторон', ['class' => 'sx-status sx-status--warning',
+    'title' => 'Сделано до того, как у договора изменили стороны: подпись не подтверждает. Нужен новый экземпляр или новый документ в ЭДО', 'data-toggle' => 'tooltip']);
 if ($isChild) {
     $termLine = $model->contract_date ? 'от '.date('d.m.Y', strtotime($model->contract_date)) : 'Дата не указана';
     $termHint = '';
@@ -64,6 +68,9 @@ if ($isChild) {
         $termHint = 'Отказ заявлен '.$date($model->refusal_at).' ('.($model->refusal_side === CmsContract::SIDE_OUR ? 'нами' : 'контрагентом').')';
     } elseif ($model->status === CmsContract::STATUS_TERMINATED && $model->terminated_at) {
         $termHint = 'Расторгнут '.$date($model->terminated_at);
+    } elseif ($replacedDay !== null && $replacedDay === $lastDay) {
+        // The replacer itself is named below, in «Замена договора», and only to who sees it.
+        $termHint = ($state === CmsContract::STATE_REPLACED ? 'Заменён' : 'Заменяется').' другим договором с '.$date(CmsContract::dayEnd($replacedDay));
     } elseif ($model->is_auto_prolong && $model->end_at) {
         $termHint = 'Автопродление'.($model->prolong_months ? ' на '.(int)$model->prolong_months.' мес.' : '')
             .($model->notice_days !== null ? ', отказ — за '.(int)$model->notice_days.' дн.' : '');
@@ -81,6 +88,7 @@ foreach ([
     ContractService::ACTION_REFUSE => ['Заявлен отказ', 'fas fa-hourglass-half', 'secondary'],
     ContractService::ACTION_TERMINATE => ['Расторгнуть', 'fas fa-ban', 'secondary'],
     ContractService::ACTION_REOPEN => ['Вернуть в работу', 'fas fa-undo', 'secondary'],
+    ContractService::ACTION_UNREPLACE => ['Отменить замену', 'fas fa-history', 'secondary'],
 ] as $id => [$label, $icon, $variant]) {
     if ($service->can($id, $model)) {
         $actions[] = $button($label, ['/cms/admin-cms-contract/'.$id, 'pk' => $pk], $variant, 'small', $icon);
@@ -235,6 +243,10 @@ CSS
                 </div>
                 <?php if ($state === CmsContract::STATE_DRAFT) : ?>
                     <?= $muted($word.' станет действующим после двух подписей'); ?>
+                <?php elseif ($state === CmsContract::STATE_REPLACED) : ?>
+                    <?= $muted('Вместо него с '.$date(CmsContract::dayEnd($replacedDay)).' действует другой договор'); ?>
+                <?php elseif ($state === CmsContract::STATE_REFUSAL && $lastDay) : ?>
+                    <?= $muted('Действует по '.$date($lastDay).' включительно: до этого дня остаётся основанием счетов и документов'); ?>
                 <?php endif; ?>
             </div>
             <div class="sx-surface sx-contract-tile">
@@ -313,7 +325,7 @@ CSS
                     <div class="sx-contract-files__role">
                         <div class="sx-contract-label"><?= Html::encode($kindCaption); ?></div>
                         <?php foreach ($files as $file) : ?>
-                            <?= $file->storageFile ? $fileLink($file->storageFile) : ''; ?>
+                            <?= $file->storageFile ? $fileLink($file->storageFile).($file->isStale ? ' '.$staleMark : '') : ''; ?>
                         <?php endforeach; ?>
                     </div>
                 <?php endforeach; ?>
@@ -402,7 +414,7 @@ CSS
         $replacedBy = $model->visibleReplacedBy()->all();
         $replacedByHidden = (int)$model->getReplacedBy()->count() - count($replacedBy);
         ?>
-        <?php if ($model->replaces_contract_id || $replacedBy || $replacedByHidden > 0) : ?>
+        <?php if ($model->replaces_contract_id || $replacedBy || $replacedByHidden > 0 || $replacedDay !== null) : ?>
             <section class="sx-contract-section">
                 <h3 class="sx-contract-section__title"><span>Замена договора</span></h3>
                 <div class="sx-contract-rows">
@@ -416,6 +428,15 @@ CSS
                     <?php endforeach; ?>
                     <?php if ($replacedByHidden > 0) : ?>
                         <div class="sx-contract-row"><?= $muted('Заменён договором, который вам недоступен.'); ?></div>
+                    <?php endif; ?>
+                    <?php if ($replacedDay !== null) : ?>
+                        <div class="sx-contract-row">
+                            <?= $muted(($state === CmsContract::STATE_REPLACED ? 'Заменён' : 'Заменяется').' с '.$date(CmsContract::dayEnd($replacedDay))
+                                .($replacedDay === $lastDay ? ': этот договор действует по '.$date($replacedDay).' включительно.' : ': срок этого договора заканчивается раньше, '.$date($lastDay).'.')
+                                .($model->actingReplacer() ? '' : ' Заменивший договор сейчас не действует: чтобы этот договор действовал по своему сроку, нажмите «Отменить замену».')); ?>
+                        </div>
+                    <?php elseif ($replacedBy || $replacedByHidden > 0) : ?>
+                        <div class="sx-contract-row"><?= $muted('Этот договор действует как прежде: он прекратится, когда новый договор станет действующим, — днём раньше начала нового.'); ?></div>
                     <?php endif; ?>
                 </div>
             </section>
@@ -433,7 +454,7 @@ CSS
                     <tbody>
                     <?php foreach ($sends as $send) : ?>
                         <tr>
-                            <td><?= Html::encode($date($send->sent_at)); ?></td>
+                            <td><?= Html::encode($date($send->sent_at)); ?><?= $send->isStale ? '<div>'.$staleMark.'</div>' : ''; ?></td>
                             <td>
                                 <?= Html::encode($send->methodName); ?>
                                 <?php if ($send->method === CmsContractSend::METHOD_EDO && ($send->edo_operator || $send->edo_external_id)) : ?>

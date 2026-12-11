@@ -543,6 +543,24 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-10 (11.12.2026, four owner's decisions; m261211_110000). Replacement:
+when a contract with `replaces_contract_id` becomes active,
+`ContractService::applyReplacement()` writes `replaced_end_at` of the old one
+(the day before the start of the new one) in the same transaction — from
+`applySign()`, and from `CmsContract::afterSave()` for a contract entered as
+active or linked while active (a save of a contract is transactional). The own
+term stays; `getLastDay()` is the earliest of the term, the refusal and the
+replacement; the state «Заменён» (`STATE_REPLACED`) is in `getState()` and in
+`CmsContractQuery::stateCondition()` together. The feeds never name the other
+contract in their text — `ContractLogRenderer` adds a link for who sees it.
+A reopened replacer does not restore the old contract: the action `unreplace`
+(«Отменить замену») does. Sides: `CmsContract::sidesChanged()` →
+`ContractService::resetProofs()` marks earlier signed copies and sendings with
+`stale_at`; proofs are read with `CmsContractFile::actualCondition()` /
+`CmsContractSend::actualCondition()`. New columns are read through
+`CmsContract::hasColumn()`. The bill card has «Обновить основание»
+(`admin-cms-bill/contract-basis`, the basis itself is cms-shop's
+`BillContracts`). Details — the skill, `references/crm-contracts.md`.
 Step Д1-9 (11.12.2026, ЭДО operators): `skeeks\cms\edo\EdoOperators` is the
 one list of operators for the CRM (codes `diadoc`, `sbis`, `astral`, `taxcom`,
 `1c-edo`, and `other`) — not a part of contracts. A stored value is a code or

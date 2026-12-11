@@ -121,10 +121,22 @@ class CmsContractQuery extends CmsActiveQuery
         $status = $table.'.status';
         // The last day is included: the term is over when the next day begins (CmsContract::dayEnd()).
         $over = static fn(string $column) => ['and', ['not', [$column => null]], ['<=', new \yii\db\Expression($column.' + '.CmsContract::DAY), $now]];
+        // Replaced: the day of the replacement is over and it is not later than the contract's own last day
+        // (a contract whose own term ended earlier is «Истёк»). Without the column nothing is replaced.
+        $replacedAt = $table.'.replaced_end_at';
+        $replaced = CmsContract::hasColumn('replaced_end_at') ? ['and',
+            [$status => [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL]],
+            $over($replacedAt),
+            ['or', [$table.'.end_at' => null], ['>=', $table.'.end_at', new \yii\db\Expression($replacedAt)]],
+            ['or', ['<>', $status, CmsContract::STATUS_REFUSAL], [$table.'.ends_at_planned' => null],
+                ['>=', $table.'.ends_at_planned', new \yii\db\Expression($replacedAt)]],
+        ] : '0=1';
         $expired = ['and',
             [$status => [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL]],
             ['or', $over($table.'.end_at'), ['and', [$status => CmsContract::STATUS_REFUSAL], $over($table.'.ends_at_planned')]],
+            ['not', $replaced],
         ];
+        $ended = ['or', $expired, $replaced];
         switch ($state) {
             case CmsContract::STATE_DRAFT:
                 return [$status => CmsContract::STATUS_DRAFT];
@@ -132,16 +144,34 @@ class CmsContractQuery extends CmsActiveQuery
                 return [$status => CmsContract::STATUS_TERMINATED];
             case CmsContract::STATE_EXPIRED:
                 return $expired;
+            case CmsContract::STATE_REPLACED:
+                return $replaced;
             case CmsContract::STATE_REFUSAL:
-                return ['and', [$status => CmsContract::STATUS_REFUSAL], ['not', $expired]];
+                return ['and', [$status => CmsContract::STATUS_REFUSAL], ['not', $ended]];
             case CmsContract::STATE_PENDING:
-                return ['and', [$status => CmsContract::STATUS_ACTIVE], ['>', $table.'.start_at', $now], ['not', $expired]];
+                return ['and', [$status => CmsContract::STATUS_ACTIVE], ['>', $table.'.start_at', $now], ['not', $ended]];
             case CmsContract::STATE_ACTIVE:
                 return ['and', [$status => CmsContract::STATUS_ACTIVE],
-                    ['or', [$table.'.start_at' => null], ['<=', $table.'.start_at', $now]], ['not', $expired]];
+                    ['or', [$table.'.start_at' => null], ['<=', $table.'.start_at', $now]], ['not', $ended]];
         }
 
         return '0=1';
+    }
+
+    /**
+     * The term of the contract may still go on: it is not replaced by another
+     * contract on or before its last day (a replaced contract is not
+     * prolonged past the replacement and is not told as expired).
+     *
+     * @return array|string a where condition
+     */
+    public static function prolongableCondition(string $table)
+    {
+        if (!CmsContract::hasColumn('replaced_end_at')) {
+            return '1=1';
+        }
+
+        return ['or', [$table.'.replaced_end_at' => null], ['>', $table.'.replaced_end_at', new \yii\db\Expression($table.'.end_at')]];
     }
 
     const CONTROL_SENT_UNSIGNED = 'sent_unsigned';
@@ -189,8 +219,10 @@ class CmsContractQuery extends CmsActiveQuery
             case self::CONTROL_NO_PARTY_SIGN:
                 return $this->andWhere(['and', $alive, ['not', [$table.'.signed_our_at' => null]], [$table.'.signed_party_at' => null]]);
             case self::CONTROL_NO_OUR_COPY:
+                // A copy signed before the sides were changed is not «our copy» of the contract as it is.
                 $copies = \skeeks\cms\models\CmsContractFile::find()->select('cms_contract_id')
-                    ->andWhere(['role' => [\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH, \skeeks\cms\models\CmsContractFile::ROLE_SCAN]]);
+                    ->andWhere(['role' => [\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH, \skeeks\cms\models\CmsContractFile::ROLE_SCAN]])
+                    ->andWhere(\skeeks\cms\models\CmsContractFile::actualCondition());
 
                 return $this->andWhere(['and', $alive,
                     ['or', ['and', ['not', [$table.'.signed_our_at' => null]], ['not', [$table.'.signed_party_at' => null]]],
@@ -208,6 +240,8 @@ class CmsContractQuery extends CmsActiveQuery
                     self::stateCondition(CmsContract::STATE_ACTIVE, $table, $now),
                     [$table.'.is_auto_prolong' => 1],
                     ['not', [$table.'.end_at' => null]],
+                    // A contract replaced before its term ends is not prolonged: nothing to refuse.
+                    self::prolongableCondition($table),
                     ['>', new \yii\db\Expression($deadline), $now],
                     ['<=', new \yii\db\Expression("$deadline - $remind * $day"), $now],
                 ]);

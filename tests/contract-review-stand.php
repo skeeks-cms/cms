@@ -701,6 +701,122 @@ try {
         $expect(mb_strpos($form, 'Стороны зафиксированы') !== false && preg_match('~name="CmsContract\[contractor_id\]"[^>]*disabled~u', $form) === 1, 'форма зафиксированного договора: заполненные реквизиты закрыты');
     });
 
+    // --------------------------------------------------------------- Д1-10
+    $section('Д1-10. замена договора, смена сторон, основание счёта', function () use ($expect, $request, $stand, $admin, $worker, $access, $service, $row, $uniq, $day, $db) {
+        $stand->actAs($admin);
+        $company = $stand->company('замена '.$uniq);
+        $party = $stand->contractor(['name' => 'ООО «Замена '.$uniq.'»'], $company);
+        $access->grantLink('company', (int)$company->id, (int)$worker->id, CrmAccess::LEVEL_DEAL);
+        $access->resetMemo();
+        // The old contract is the administrator's (hidden with «Свои сделки»), the new one is the employee's.
+        $old = $stand->contract(['cms_company_id' => $company->id, 'contractor_id' => $party->id, 'worker_id' => $admin->id, 'number' => 'СТАР-'.$uniq,
+            'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $day - 100 * 86400]);
+        $new = $stand->contract(['cms_company_id' => $company->id, 'contractor_id' => $party->id, 'worker_id' => $worker->id, 'number' => 'НОВ-'.$uniq,
+            'replaces_contract_id' => $old->id]);
+        [, $form] = $request('cms/admin-cms-contract/update', ['pk' => (int)$new->id]);
+        $expect(mb_strpos($form, 'прежний прекратится днём раньше его начала') !== false, 'форма: подсказка у «Заменяет договор» говорит, когда прекратится прежний');
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$old->id]);
+        $expect(mb_strpos($card, 'действует как прежде') !== false && mb_strpos($card, 'admin-cms-contract/unreplace') === false,
+            'карточка старого, пока новый — черновик: действует как прежде, кнопки «Отменить замену» нет');
+        $service->signOur($new, $day, [$stand->token('new-our.pdf')]);
+        $stand->actAs($worker);
+        $expect(!CmsContract::find()->forManager()->andWhere([CmsContract::tableName().'.id' => (int)$old->id])->exists(), 'заготовка: сотрудник не видит старый договор');
+        $request('cms/admin-cms-contract/sign-party', ['pk' => (int)$new->id], ['ContractAction' => ['date' => (string)$day, 'files' => [$stand->token('new-both.pdf')]]]);
+        $expect($row($new)->status === CmsContract::STATUS_ACTIVE && (int)$row($old)->replaced_end_at === CmsContract::dayBefore($day),
+            'POST второй подписи сотрудником без доступа к старому: новый действует, старый прекращён днём раньше');
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$new->id]);
+        $expect(mb_strpos($card, 'СТАР-'.$uniq) === false && mb_strpos($card, 'Заменяет договор, который вам недоступен') !== false,
+            'карточка нового у сотрудника: старый договор не назван');
+        [$code] = $request('cms/admin-cms-contract/view', ['pk' => (int)$old->id]);
+        $expect($code !== '200', 'карточка старого сотруднику по-прежнему недоступна ('.$code.')');
+        [$code] = $request('cms/admin-cms-contract/unreplace', ['pk' => (int)$old->id]);
+        $expect($code !== '200', 'окно «Отменить замену» чужого договора сотруднику недоступно ('.$code.')');
+
+        $stand->actAs($admin);
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$old->id]);
+        $expect(mb_strpos($card, '>Заменён<') !== false && mb_strpos($card, 'НОВ-'.$uniq) !== false && mb_strpos($card, 'другим договором с '.CmsContract::formatDay($day)) !== false
+            && mb_strpos($card, 'admin-cms-contract/unreplace') === false,
+            'карточка старого: состояние «Заменён», дата, ссылка на новый; «Отменить замену» нет, пока новый действует');
+        $request('cms/admin-cms-contract/unreplace', ['pk' => (int)$old->id], ['ContractAction' => ['comment' => '']]);
+        $expect($row($old)->replaced_end_at !== null, 'POST «Отменить замену», пока новый действует: отклонён');
+        [, $window] = $request('cms/admin-cms-contract/reopen', ['pk' => (int)$new->id]);
+        $expect(mb_strpos($window, 'сам не восстановится') !== false && mb_strpos($window, 'подтверждать перестанут') !== false && mb_strpos($window, 'СТАР-'.$uniq) === false,
+            'окно «Вернуть в работу» нового: предупреждает о старом договоре (не называя его) и о подтверждениях');
+        $request('cms/admin-cms-contract/reopen', ['pk' => (int)$new->id], ['ContractAction' => ['comment' => '']]);
+        $expect($row($new)->status === CmsContract::STATUS_DRAFT && $row($old)->replaced_end_at !== null, 'POST возврата нового в работу: старый сам не восстановлен');
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$old->id]);
+        $expect(mb_strpos($card, 'admin-cms-contract/unreplace') !== false && mb_strpos($card, 'Заменивший договор сейчас не действует') !== false,
+            'карточка старого после возврата нового: подсказка и кнопка «Отменить замену»');
+        [, $window] = $request('cms/admin-cms-contract/unreplace', ['pk' => (int)$old->id]);
+        $expect(mb_strpos($window, 'Отметка о замене будет снята') !== false, 'окно «Отменить замену» говорит, что произойдёт');
+        $request('cms/admin-cms-contract/unreplace', ['pk' => (int)$old->id], ['ContractAction' => ['comment' => '']]);
+        $expect($row($old)->replaced_end_at === null && $row($old)->getState() === CmsContract::STATE_ACTIVE, 'POST «Отменить замену»: договор снова действует');
+
+        // The sides of the reopened contract are changed through the form: the earlier copies are marked.
+        $other = $stand->contractor(['name' => 'ООО «Другие реквизиты '.$uniq.'»'], $company);
+        $request('cms/admin-cms-contract/update', ['pk' => (int)$new->id], ['CmsContract' => ['number' => 'НОВ-'.$uniq, 'contractor_id' => (string)$other->id, 'newFiles' => '']]);
+        $expect((int)$row($new)->contractor_id === (int)$other->id && !$row($new)->hasSignProof(), 'POST формы со сменой реквизитов стороны: подтверждение подписи снято');
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$new->id]);
+        $expect(mb_substr_count($card, 'до смены сторон') >= 2, 'карточка: прежние подписанные экземпляры помечены «до смены сторон»');
+        $request('cms/admin-cms-contract/sign-our', ['pk' => (int)$new->id], ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
+        $request('cms/admin-cms-contract/sign-party', ['pk' => (int)$new->id], ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
+        $expect((bool)$row($new)->signed_our_at && !$row($new)->signed_party_at, 'POST второй подписи без нового экземпляра после смены сторон: отклонён');
+
+        // The basis of a bill: written when the bill is issued, shown in its card, «Обновить основание».
+        if (!class_exists('\skeeks\cms\shop\contract\BillContracts') || !\skeeks\cms\shop\contract\BillContracts::hasRecordColumn()) {
+            echo "skip  cms-shop без записи основания счёта\n";
+
+            return;
+        }
+        $basisContract = $stand->contract(['cms_company_id' => $company->id, 'contractor_id' => $party->id, 'number' => 'ОСН-СЧ-'.$uniq, 'contract_date' => '2026-08-01']);
+        $db->createCommand()->insert('cms_deal', [
+            'created_at' => time(), 'start_at' => time(), 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type ORDER BY id LIMIT 1')->queryScalar(),
+            'cms_company_id' => $company->id, 'name' => 'Услуга '.$uniq, 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+            'is_active' => 1, 'is_auto' => 0, 'cms_contract_id' => $basisContract->id,
+        ])->execute();
+        $dealId = (int)$db->getLastInsertID();
+        $bill = new \skeeks\cms\shop\models\ShopBill();
+        $bill->shop_pay_system_id = (int)$db->createCommand('SELECT shop_pay_system_id FROM shop_bill ORDER BY id DESC LIMIT 1')->queryScalar();
+        $bill->cms_company_id = $company->id;
+        $bill->currency_code = 'RUB';
+        $bill->amount = 1000;
+        $bill->description = 'Проверка основания '.$uniq;
+        $seller = \skeeks\cms\models\CmsContractor::find()->our()->one();
+        $bill->receiver_contractor_id = $seller ? $seller->id : null;
+        $bill->sender_contractor_id = $party->id;
+        $bill->deals = [$dealId];
+        $bill->billItemsData = [['name' => 'Строка', 'price' => 1000, 'quantity' => 1, 'amount' => 1000]];
+        if (!$bill->save()) {
+            throw new RuntimeException('bill: '.json_encode($bill->errors, JSON_UNESCAPED_UNICODE));
+        }
+        [, $card] = $request('cms/admin-cms-bill/view', ['pk' => (int)$bill->id]);
+        $expect(mb_strpos($card, 'Основание в счёте:') !== false && mb_strpos($card, 'счёт печатается без основания') !== false
+            && mb_strpos($card, 'admin-cms-bill/contract-basis') !== false && mb_strpos($card, 'записано при выставлении') !== false,
+            'карточка счёта, выставленного до подписания договора: основания-договора нет, запись и кнопка «Обновить основание»');
+        // The contract is signed later.
+        $service->markSent($basisContract, ['sent_at' => $day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'edo_external_id' => 'B-'.$uniq, 'sign_our' => true]);
+        $service->signParty($basisContract, $day);
+        [, $card] = $request('cms/admin-cms-bill/view', ['pk' => (int)$bill->id]);
+        $expect(mb_strpos($card, 'счёт печатается без основания') !== false && mb_strpos($card, 'Нажмите «Обновить основание»') !== false,
+            'договор подписан позже: счёт остаётся без основания-договора, у договора подсказка');
+        $logs = static fn() => (int)\skeeks\cms\models\CmsLog::find()->andWhere(['model_code' => $bill->skeeksModelCode, 'model_id' => (int)$bill->id])
+            ->andWhere(['like', 'comment', 'Основание счёта обновлено'])->count();
+        $request('cms/admin-cms-bill/contract-basis', ['pk' => (int)$bill->id]);
+        $expect(\skeeks\cms\shop\contract\BillContracts::billText(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id)) === '' && $logs() === 0,
+            'GET «Обновить основание» ничего не меняет');
+        $request('cms/admin-cms-bill/contract-basis', ['pk' => (int)$bill->id], []);
+        $text = \skeeks\cms\shop\contract\BillContracts::billText(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id));
+        $expect($text === 'Договор №ОСН-СЧ-'.$uniq.' от 01.08.2026' && $logs() === 1, 'POST «Обновить основание»: основание записано заново ('.$text.'), запись в ленте счёта');
+        $log = \skeeks\cms\models\CmsLog::find()->andWhere(['model_code' => $bill->skeeksModelCode, 'model_id' => (int)$bill->id])->andWhere(['like', 'comment', 'Основание счёта обновлено'])->one();
+        $expect($log && mb_strpos($log->comment, 'ОСН-СЧ-') === false, 'запись в ленте счёта номер договора не называет');
+        [, $card] = $request('cms/admin-cms-bill/view', ['pk' => (int)$bill->id]);
+        $expect(mb_strpos($card, 'Договор №ОСН-СЧ-'.$uniq.' от 01.08.2026') !== false, 'карточка счёта называет записанное основание');
+        $service->terminate($row($basisContract), $day, 'проверка');
+        [, $card] = $request('cms/admin-cms-bill/view', ['pk' => (int)$bill->id]);
+        $expect(mb_strpos($card, 'Договор №ОСН-СЧ-'.$uniq.' от 01.08.2026') !== false && mb_strpos($card, 'Основание записано при выставлении счёта и печатается') !== false,
+            'договор расторгнут: карточка счёта показывает прежнее записанное основание и говорит, что оно печатается');
+    });
+
     // ------------------------------------------------------------------ 15
     $section('15. расписание договоров и cms-job', function () use ($expect) {
         $agents = Yii::$app->get('cmsAgent', false);

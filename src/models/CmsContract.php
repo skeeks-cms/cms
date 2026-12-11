@@ -56,6 +56,7 @@ use yii\helpers\ArrayHelper;
  * @property string|null           $refusal_side         SIDE_*
  * @property int|null              $ends_at_planned      the last day after a refusal
  * @property int|null              $terminated_at
+ * @property int|null              $replaced_end_at      the last day because another contract replaced this one
  * @property string|null           $termination_reason
  * @property int|null              $signed_our_at
  * @property int|null              $signed_party_at
@@ -93,6 +94,8 @@ class CmsContract extends ActiveRecord
     const STATE_ACTIVE = 'active';
     const STATE_REFUSAL = 'refusal';
     const STATE_EXPIRED = 'expired';
+    /** Another contract replaced this one and its start has come (owner's decision 11.12.2026). */
+    const STATE_REPLACED = 'replaced';
     const STATE_TERMINATED = 'terminated';
 
     const CHILD_APPENDIX = 'appendix';
@@ -211,6 +214,28 @@ class CmsContract extends ActiveRecord
     private static $_ready;
 
     /** The tables exist: the package code may be installed before the migration. */
+    /** @var bool[] */
+    private static $_columns = [];
+
+    /**
+     * A column added after the tables (`replaced_end_at`; `stale_at` of the
+     * files and the sendings): the code may be installed before its migration
+     * — then the rule of that column is simply off.
+     *
+     * @param string|null $table the table of the contracts by default
+     */
+    public static function hasColumn(string $column, ?string $table = null): bool
+    {
+        $table = $table ?: static::tableName();
+        $key = $table.'.'.$column;
+        if (!isset(self::$_columns[$key])) {
+            $schema = \Yii::$app->db->getTableSchema($table);
+            self::$_columns[$key] = $schema !== null && $schema->getColumn($column) !== null;
+        }
+
+        return self::$_columns[$key];
+    }
+
     public static function ready(): bool
     {
         if (self::$_ready === null) {
@@ -248,7 +273,7 @@ class CmsContract extends ActiveRecord
                     static::contractorSnapshotAttributes(self::SNAPSHOT_OUR),
                     static::contractorSnapshotAttributes(self::SNAPSHOT_PARTY),
                     ['snapshot_at', 'status', 'sent_at', 'send_method', 'signed_our_at', 'signed_party_at', 'refusal_at', 'refusal_side',
-                        'ends_at_planned', 'terminated_at', 'termination_reason'],
+                        'ends_at_planned', 'terminated_at', 'termination_reason', 'replaced_end_at'],
                     // The feed is read by employees who may not see the related contract: it is never named there.
                     ['parent_id', 'replaces_contract_id']
                 ),
@@ -300,6 +325,12 @@ class CmsContract extends ActiveRecord
         return $day ? (new \DateTimeImmutable('@'.$day))->setTimezone(self::dayTimeZone())->format('d.m.Y') : '';
     }
 
+    /** The day before $day (the days are midnights of dayTimeZone(), not a fixed number of seconds). */
+    public static function dayBefore(int $day): int
+    {
+        return (new \DateTimeImmutable('@'.$day))->setTimezone(self::dayTimeZone())->modify('-1 day')->setTime(0, 0)->getTimestamp();
+    }
+
     /** The last day of a term of $months months that starts on $day: a year from 10.12.2026 is through 09.12.2027. */
     public static function termEnd(int $day, int $months): int
     {
@@ -328,6 +359,7 @@ class CmsContract extends ActiveRecord
             self::STATE_ACTIVE => 'Действует',
             self::STATE_REFUSAL => 'Заявлен отказ',
             self::STATE_EXPIRED => 'Истёк',
+            self::STATE_REPLACED => 'Заменён',
             self::STATE_TERMINATED => 'Расторгнут',
         ];
     }
@@ -345,6 +377,8 @@ class CmsContract extends ActiveRecord
             self::STATE_ACTIVE => 'success',
             self::STATE_REFUSAL => 'warning',
             self::STATE_EXPIRED => 'danger',
+            // Not a trouble: the next contract acts instead.
+            self::STATE_REPLACED => '',
             self::STATE_TERMINATED => 'danger',
         ][$state] ?? '';
     }
@@ -387,13 +421,31 @@ class CmsContract extends ActiveRecord
         return $day + self::DAY;
     }
 
-    /** The last day the contract acts: the earlier of the term and the date after a refusal; null — without a term. */
-    public function getLastDay(): ?int
+    /** The last day by the contract itself: the earlier of the term and the date after a refusal; null — without a term. */
+    public function getOwnLastDay(): ?int
     {
         $days = array_filter([
             $this->end_at ? (int)$this->end_at : null,
             $this->status === self::STATUS_REFUSAL && $this->ends_at_planned ? (int)$this->ends_at_planned : null,
         ]);
+
+        return $days ? min($days) : null;
+    }
+
+    /**
+     * The last day because another contract replaced this one — the day
+     * before that one starts (ContractService::applyReplacement()); null — not
+     * replaced. It only shortens: the earlier of it and getOwnLastDay() acts.
+     */
+    public function getReplacedLastDay(): ?int
+    {
+        return self::hasColumn('replaced_end_at') && $this->replaced_end_at ? (int)$this->replaced_end_at : null;
+    }
+
+    /** The last day the contract acts: the earliest of the term, the date after a refusal and the replacement; null — without a term. */
+    public function getLastDay(): ?int
+    {
+        $days = array_filter([$this->getOwnLastDay(), $this->getReplacedLastDay()]);
 
         return $days ? min($days) : null;
     }
@@ -415,8 +467,13 @@ class CmsContract extends ActiveRecord
         if ($this->status === self::STATUS_TERMINATED) {
             return self::STATE_TERMINATED;
         }
-        $lastDay = $this->getLastDay();
-        if ($lastDay !== null && $now >= self::dayEnd($lastDay)) {
+        // Replaced: the replacement ended it — not its own term, which would have ended it earlier («Истёк»).
+        $own = $this->getOwnLastDay();
+        $replaced = $this->getReplacedLastDay();
+        if ($replaced !== null && $now >= self::dayEnd($replaced) && ($own === null || $own >= $replaced)) {
+            return self::STATE_REPLACED;
+        }
+        if ($own !== null && $now >= self::dayEnd($own)) {
             return self::STATE_EXPIRED;
         }
         if ($this->status === self::STATUS_REFUSAL) {
@@ -500,6 +557,7 @@ class CmsContract extends ActiveRecord
         return array_merge(
             ['signed_our_at', 'signed_party_at', 'sent_at', 'send_method', 'refusal_at', 'refusal_side', 'ends_at_planned',
                 'terminated_at', 'termination_reason', 'snapshot_at'],
+            self::hasColumn('replaced_end_at') ? ['replaced_end_at'] : [],
             static::contractorSnapshotAttributes(self::SNAPSHOT_OUR),
             static::contractorSnapshotAttributes(self::SNAPSHOT_PARTY)
         );
@@ -562,10 +620,55 @@ class CmsContract extends ActiveRecord
         return true;
     }
 
+    /**
+     * A save with what follows it is one transaction: the files of the form,
+     * the term of the parent, the replaced contract (applyReplacement()) and
+     * the confirmations left without force by a change of the sides.
+     */
+    public function transactions()
+    {
+        return [self::SCENARIO_DEFAULT => self::OP_INSERT | self::OP_UPDATE];
+    }
+
     public function afterSave($insert, $changedAttributes)
     {
         $this->_transition = false;
         parent::afterSave($insert, $changedAttributes);
+
+        if (!$insert && !$this->parent_id && $this->sidesChanged($changedAttributes)) {
+            \skeeks\cms\contract\ContractService::instance()->resetProofs($this);
+        }
+        // A contract that replaces another one is active from this save (entered as active at once, or the link
+        // was put into an active contract): the replaced one ends the day before. A signature does it in the service.
+        $acting = in_array($this->status, [self::STATUS_ACTIVE, self::STATUS_REFUSAL], true);
+        $linked = array_key_exists('replaces_contract_id', $changedAttributes)
+            && (int)$changedAttributes['replaces_contract_id'] !== (int)$this->replaces_contract_id;
+        if ($acting && !$this->parent_id && ($insert || $linked)) {
+            $service = \skeeks\cms\contract\ContractService::instance();
+            if (!$insert && $changedAttributes['replaces_contract_id']) {
+                $service->replacementLeft((int)$changedAttributes['replaces_contract_id'], 'В договоре, который заменил этот, ссылка на замену убрана');
+            }
+            $service->applyReplacement($this);
+        }
+    }
+
+    /**
+     * Whether a save changed a side of the contract: the company, the person
+     * client, or filled requisites of either side. Requisites put into an
+     * empty field are a completion, not a change (the rule of Д1-8).
+     */
+    protected function sidesChanged(array $changedAttributes): bool
+    {
+        foreach (['cms_company_id', 'cms_user_id', 'our_contractor_id', 'contractor_id'] as $attribute) {
+            if (!array_key_exists($attribute, $changedAttributes) || (int)$changedAttributes[$attribute] === (int)$this->{$attribute}) {
+                continue;
+            }
+            if (in_array($attribute, ['cms_company_id', 'cms_user_id'], true) || (int)$changedAttributes[$attribute]) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function beforeValidate()
@@ -718,7 +821,9 @@ class CmsContract extends ActiveRecord
         $roles = [];
         if (!$this->isNewRecord) {
             $changes = is_array($this->fileRoles) ? $this->fileRoles : [];
-            foreach (CmsContractFile::find()->select(['storage_file_id', 'role'])->andWhere(['cms_contract_id' => (int)$this->id])->asArray()->all() as $row) {
+            // A copy attached before the sides were changed confirms nothing (owner's decision 11.12.2026).
+            foreach (CmsContractFile::find()->select(['storage_file_id', 'role'])->andWhere(['cms_contract_id' => (int)$this->id])
+                         ->andWhere(CmsContractFile::actualCondition())->asArray()->all() as $row) {
                 $change = (string)($changes[(int)$row['storage_file_id']] ?? '');
                 if ($change === self::FILE_DELETE) {
                     continue;
@@ -735,6 +840,7 @@ class CmsContract extends ActiveRecord
 
         return !$this->isNewRecord && CmsContractSend::find()
                 ->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
+                ->andWhere(CmsContractSend::actualCondition())
                 ->andWhere(['not', ['edo_external_id' => null]])->andWhere(['<>', 'edo_external_id', ''])->exists();
     }
 
@@ -1144,6 +1250,16 @@ class CmsContract extends ActiveRecord
         return $this->visibleTo($this->getReplacedBy(), $user);
     }
 
+    /**
+     * The contract that replaced this one and acts (or acted): the mark
+     * `replaced_end_at` is its work. One at most (validateReplaces()).
+     */
+    public function actingReplacer(): ?self
+    {
+        return $this->getReplacedBy()->andWhere([self::tableName().'.status' => [self::STATUS_ACTIVE, self::STATUS_REFUSAL, self::STATUS_TERMINATED]])
+            ->orderBy([self::tableName().'.id' => SORT_DESC])->limit(1)->one();
+    }
+
     /** System work (the console, a job) has no viewer: nothing is hidden from it. */
     private function visibleTo(CmsContractQuery $query, $user): CmsContractQuery
     {
@@ -1478,7 +1594,8 @@ class CmsContract extends ActiveRecord
     /** The contract was sent through ЭДО (with or without the number): the signed copy lies at the operator. */
     public function hasEdoSend(): bool
     {
-        return CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])->exists();
+        return CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
+            ->andWhere(CmsContractSend::actualCondition())->exists();
     }
 
     /** The latest sending through ЭДО with the number of the document: where the document lies when there is no file. */
@@ -1486,6 +1603,7 @@ class CmsContract extends ActiveRecord
     {
         return CmsContractSend::find()
             ->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
+            ->andWhere(CmsContractSend::actualCondition())
             ->andWhere(['not', ['edo_external_id' => null]])->andWhere(['<>', 'edo_external_id', ''])
             ->orderBy(['sent_at' => SORT_DESC, 'id' => SORT_DESC])->limit(1)->one();
     }

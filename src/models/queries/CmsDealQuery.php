@@ -163,6 +163,7 @@ class CmsDealQuery extends CmsActiveQuery
                 $contracts = \skeeks\cms\models\CmsContract::tableName();
                 $ended = (new \yii\db\Query())->select('id')->from($contracts)->where(['or',
                     CmsContractQuery::stateCondition(\skeeks\cms\models\CmsContract::STATE_EXPIRED, $contracts, $now),
+                    CmsContractQuery::stateCondition(\skeeks\cms\models\CmsContract::STATE_REPLACED, $contracts, $now),
                     CmsContractQuery::stateCondition(\skeeks\cms\models\CmsContract::STATE_TERMINATED, $contracts, $now),
                 ]);
 

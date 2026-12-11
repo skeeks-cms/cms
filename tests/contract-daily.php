@@ -73,6 +73,15 @@ try {
     $refusedAuto = $contract(['end_at' => $shift(-1), 'is_auto_prolong' => 1, 'prolong_months' => 12]);
     $service->refuse($refusedAuto, $shift(-20), CmsContract::SIDE_PARTY, $shift(10));
 
+    // Step Д1-10: a contract replaced by another one on or before its last day is «Заменён» — not prolonged, not told as expired.
+    $replacedAuto = $contract(['end_at' => $shift(-1), 'is_auto_prolong' => 1, 'prolong_months' => 12, 'replaced_end_at' => $shift(-1)]);
+    $replacedManual = $contract(['end_at' => $shift(-1), 'is_auto_prolong' => 0, 'replaced_end_at' => $shift(-3)]);
+    // Replaced later than its term ends: it acts as before until then, so the term is prolonged.
+    $replacedLater = $contract(['end_at' => $shift(-1), 'is_auto_prolong' => 1, 'prolong_months' => 12, 'replaced_end_at' => $shift(30)]);
+    $replacedRefusal = $contract(['end_at' => $shift(300), 'replaced_end_at' => $shift(-5)]);
+    $service->refuse($replacedRefusal, $shift(-30), CmsContract::SIDE_OUR, $shift(-1));
+    $replacedSoon = $contract(['end_at' => $shift(20), 'is_auto_prolong' => 1, 'prolong_months' => 12, 'notice_days' => 10, 'remind_days' => 14, 'replaced_end_at' => $shift(15)]);
+
     // ---------------------------------------------------------------- refusal → terminated
     $refusalOver = $contract(['end_at' => $shift(300)]);
     $service->refuse($refusalOver, $shift(-30), CmsContract::SIDE_OUR, $shift(-1));
@@ -140,6 +149,15 @@ try {
     $stand->check(!$notes($oldExpired, 'contract.expired'), 'истёкший больше 30 дней назад не напоминается (первый запуск не засыпает уведомлениями)');
     $stand->check((int)$fresh($draft)->end_at === $shift(-1) && $fresh($draft)->status === CmsContract::STATUS_DRAFT, 'черновик не продлевается');
     $stand->check((int)$fresh($refusedAuto)->end_at === $shift(-1) && $fresh($refusedAuto)->status === CmsContract::STATUS_REFUSAL, 'договор с заявленным отказом не продлевается');
+
+    $stand->check((int)$fresh($replacedAuto)->end_at === $shift(-1) && !$feed($replacedAuto, ContractFeed::TYPE_PROLONGED) && $fresh($replacedAuto)->getState($now) === CmsContract::STATE_REPLACED
+        && !$notes($replacedAuto, 'contract.prolonged') && !$notes($replacedAuto, 'contract.expired'), 'заменённый договор с автопродлением не продлевается и не объявляется истёкшим');
+    $stand->check(!$notes($replacedManual, 'contract.expired') && $fresh($replacedManual)->getState($now) === CmsContract::STATE_REPLACED, 'заменённый договор без автопродления: «Договор истёк» не приходит');
+    $stand->check((int)$fresh($replacedLater)->end_at === CmsContract::termEnd($shift(0), 12) && $fresh($replacedLater)->lastDay === $shift(30)
+        && $fresh($replacedLater)->getState($now) === CmsContract::STATE_ACTIVE, 'замена позже конца срока: договор продлён и действует по день перед новым');
+    $stand->check($fresh($replacedRefusal)->status === CmsContract::STATUS_REFUSAL && $fresh($replacedRefusal)->getState($now) === CmsContract::STATE_REPLACED
+        && !$feed($replacedRefusal, ContractFeed::TYPE_TERMINATED), 'заменённый раньше даты прекращения по отказу остаётся «Заменён», а не расторгается заданием');
+    $stand->check(!$notes($replacedSoon, 'contract.refusal_deadline'), 'договор, который заменяется раньше конца срока: о сроке отказа от продления не напоминаем');
 
     $ended = $fresh($refusalOver);
     $stand->check($ended->status === CmsContract::STATUS_TERMINATED && (int)$ended->terminated_at === $shift(-1) && $ended->getState($now) === CmsContract::STATE_TERMINATED,

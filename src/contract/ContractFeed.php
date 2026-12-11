@@ -36,6 +36,14 @@ class ContractFeed
     const TYPE_PROLONGED = 'contract_prolonged';
     /** Files attached from the card (ContractService::attach()). */
     const TYPE_FILE = 'contract_file';
+    /** Another contract replaced this one (ContractService::applyReplacement()); the other contract is never named in the text. */
+    const TYPE_REPLACED = 'contract_replaced';
+    /** This contract replaced an earlier one. */
+    const TYPE_REPLACES = 'contract_replaces';
+    /** «Отменить замену», and a word to a replaced contract whose replacer left. */
+    const TYPE_UNREPLACED = 'contract_unreplaced';
+    /** The sides were changed: the earlier signed copies and sendings confirm nothing (ContractService::resetProofs()). */
+    const TYPE_PROOF_RESET = 'contract_proof_reset';
 
     /** @return array log type => label */
     public static function labels(): array
@@ -50,6 +58,10 @@ class ContractFeed
             self::TYPE_TERM_CHANGED => 'Срок договора изменён',
             self::TYPE_PROLONGED => 'Договор продлён',
             self::TYPE_FILE => 'К договору прикреплён файл',
+            self::TYPE_REPLACED => 'Договор заменён',
+            self::TYPE_REPLACES => 'Договор заменил прежний',
+            self::TYPE_UNREPLACED => 'Замена договора',
+            self::TYPE_PROOF_RESET => 'Стороны договора изменены',
         ];
     }
 

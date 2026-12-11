@@ -55,6 +55,23 @@ class CmsContractSend extends ActiveRecord
         ];
     }
 
+    /**
+     * A where condition: the sendings of the contract as it is — not the
+     * ones made before its sides were changed (`stale_at`).
+     *
+     * @param string|null $table the table or alias of the sendings
+     */
+    public static function actualCondition(?string $table = null): array
+    {
+        return CmsContract::hasColumn('stale_at', static::tableName()) ? [($table ? $table.'.' : '').'stale_at' => null] : [];
+    }
+
+    /** The sending was made before the sides of the contract were changed. */
+    public function getIsStale(): bool
+    {
+        return $this->hasAttribute('stale_at') && (bool)$this->stale_at;
+    }
+
     /** Short labels for lists and tiles. */
     public static function methodShortNames(): array
     {

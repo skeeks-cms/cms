@@ -35,8 +35,20 @@ class ContractLogRenderer extends CmsLogEntryRenderer implements CmsLogFeedVisib
             ContractFeed::TYPE_TERM_CHANGED => ['history', CmsLogEntry::TONE_NEUTRAL],
             ContractFeed::TYPE_PROLONGED => ['history', CmsLogEntry::TONE_SUCCESS],
             ContractFeed::TYPE_FILE => ['file-text', CmsLogEntry::TONE_NEUTRAL],
+            ContractFeed::TYPE_REPLACED => ['history', CmsLogEntry::TONE_WARNING],
+            ContractFeed::TYPE_REPLACES => ['history', CmsLogEntry::TONE_NEUTRAL],
+            ContractFeed::TYPE_UNREPLACED => ['history', CmsLogEntry::TONE_NEUTRAL],
+            ContractFeed::TYPE_PROOF_RESET => ['edit', CmsLogEntry::TONE_WARNING],
         ][$log->log_type] ?? ['file-text', CmsLogEntry::TONE_NEUTRAL];
         $name = (string)($log->sub_model_as_text ?: 'Договор');
+        $details = trim((string)$log->comment) !== '' ? [Html::encode((string)$log->comment)] : [];
+        // The other contract of a replacement is not in the text (the feed is read by employees who may not see
+        // it): it is named here, as a link, only for a viewer who sees it.
+        $otherId = (int)($data['other_contract_id'] ?? 0);
+        if ($otherId && ($other = $this->visibleContract($otherId))) {
+            $details[] = ($log->log_type === ContractFeed::TYPE_REPLACES ? 'Прежний договор: ' : 'Новый договор: ')
+                .Html::a(Html::encode($other->asText()), Url::to(['/cms/admin-cms-contract/view', 'pk' => $otherId]), ['data-pjax' => 0, 'target' => '_blank']);
+        }
 
         return new CmsLogEntry([
             'icon' => $icon,
@@ -46,8 +58,18 @@ class ContractLogRenderer extends CmsLogEntryRenderer implements CmsLogFeedVisib
             'summary' => $id
                 ? Html::a(Html::encode($name), Url::to(['/cms/admin-cms-contract/view', 'pk' => $id]), ['data-pjax' => 0, 'target' => '_blank'])
                 : Html::encode($name),
-            'details' => trim((string)$log->comment) !== '' ? [Html::encode((string)$log->comment)] : [],
+            'details' => $details,
         ]);
+    }
+
+    /** The contract when the current viewer sees it; system work has no viewer and names nothing. */
+    private function visibleContract(int $id): ?CmsContract
+    {
+        if (!\Yii::$app->has('user') || !(\Yii::$app->user instanceof \yii\web\User) || \Yii::$app->user->isGuest) {
+            return null;
+        }
+
+        return CmsContract::find()->forManager()->andWhere([CmsContract::tableName().'.id' => $id])->one();
     }
 
     public function feedVisibleCondition($user, string $logTable): array
