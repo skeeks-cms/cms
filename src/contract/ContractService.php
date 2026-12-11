@@ -362,9 +362,48 @@ class ContractService
         ContractFeed::write($contract, $our ? ContractFeed::TYPE_SIGNED_OUR : ContractFeed::TYPE_SIGNED_PARTY, $comment,
             ['signed_at' => $at, 'activated' => $activated]);
         if ($activated) {
-            // The same transaction: the contract it replaces ends the day before this one starts.
+            // The same transaction: the contract it replaces ends the day before this one starts…
             $this->applyReplacement($contract);
+            // …and when the one that replaces it acts already, this contract is the replaced one from now.
+            $this->applyReplacementOf($contract);
         }
+    }
+
+    /**
+     * The other order of a replacement (step Д1-12): $old became active while
+     * the contract that replaces it acts already — it was signed first, or
+     * $old was returned to work and signed again. The same applyReplacement()
+     * with all its checks; the date is by the current start of the replacer,
+     * so a start that has come makes $old «Заменён» at once. Called in the
+     * transaction that made $old active, its row is locked there.
+     *
+     * A draft becomes active only by its second signature (applySign()): a
+     * contract entered as active at once is new and nothing refers to it yet.
+     * The replacer is read without a lock of its row — the order of the locks
+     * stays «new, then old» (a signature of the replacer waits for this
+     * transaction at the row of $old and applies the replacement itself). A
+     * link that is not within one side is not applied and does not stop the
+     * signature of $old: its signer cannot repair a link of another contract.
+     *
+     * @return bool the mark of $old was written
+     */
+    private function applyReplacementOf(CmsContract $old): bool
+    {
+        if ($old->parent_id || !CmsContract::hasColumn('replaced_end_at') || !in_array($old->status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
+            return false;
+        }
+        $replacer = CmsContract::find()->andWhere(['replaces_contract_id' => (int)$old->id, 'status' => [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL]])
+            ->orderBy(['id' => SORT_ASC])->one();
+        if (!$replacer || !$old->replaceableBy($replacer)) {
+            return false;
+        }
+        $applied = $this->applyReplacement($replacer);
+        if ($applied) {
+            // The mark was written to the stored row: the object of the caller shows it too.
+            $old->refreshLocked();
+        }
+
+        return $applied;
     }
 
     /**
@@ -377,8 +416,9 @@ class ContractService
      *
      * Called in the transaction of what made the new contract active — the
      * second signature (applySign()), a contract entered as active at once or
-     * the link put into an active one (CmsContract::afterSave()). The row of
-     * the old contract is locked. The acting employee is not asked whether he
+     * the link put into an active one (CmsContract::afterSave()) — and of
+     * what made the old one active when the new one acts already
+     * (applyReplacementOf()). The row of the old contract is locked. The acting employee is not asked whether he
      * sees the old contract: the replacement was checked when the link was
      * set (CmsContract::validateReplaces()), and the feeds never name the
      * other contract in their text.
@@ -729,12 +769,7 @@ class ContractService
 
     private function lockedById(int $id): ?CmsContract
     {
-        $db = CmsContract::getDb();
-        if ($db->driverName === 'mysql') {
-            $db->createCommand('SELECT id FROM '.$db->quoteTableName(CmsContract::tableName()).' WHERE id = :id FOR UPDATE', [':id' => $id])->queryScalar();
-        }
-
-        return CmsContract::findOne($id);
+        return CmsContract::findLocked($id);
     }
 
     private function closeDraftChildren(CmsContract $contract, int $at): int
@@ -754,15 +789,12 @@ class ContractService
     /**
      * Inside the transaction of an action: the row is locked, the object gets
      * its current state and the rule is asked again — a request that read the
-     * contract before another one changed it acts on what is stored.
+     * contract before another one changed it acts on what is stored. The row
+     * is read by the locking query itself (CmsContract::findLocked()).
      */
     private function lockedGuard(string $action, CmsContract $contract): void
     {
-        $db = CmsContract::getDb();
-        if ($db->driverName === 'mysql') {
-            $db->createCommand('SELECT id FROM '.$db->quoteTableName(CmsContract::tableName()).' WHERE id = :id FOR UPDATE', [':id' => (int)$contract->id])->queryScalar();
-        }
-        if (!$contract->refresh()) {
+        if (!$contract->refreshLocked()) {
             throw new ContractException('Договор не найден.');
         }
         $this->guard($action, $contract);

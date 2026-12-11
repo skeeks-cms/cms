@@ -1600,6 +1600,89 @@ class CrmAccess extends Component
     }
 
     /**
+     * The journal across records — the API tools that read `cms_log` without
+     * a card (cms_log_list, cms_log_get): an entry is given to who sees it in
+     * the feed of a card, never wider. Built of the same rules as the feeds:
+     *
+     * - an entry of a record with a card of its own (a deal, a service, a
+     *   task, a project, a bill, a payment, a document, a contract…) — by the
+     *   `forManager()` scope of that record, the rule of its card;
+     * - an entry of a company or of a person — when the employee sees the
+     *   whole client (seesWholeClient(): feedCondition() gives no limit); an
+     *   employee card is not limited, as there;
+     * - an entry another record writes into the feed of the client (a
+     *   contract, a proposal — CmsLogFeedVisibilityInterface) — only of a
+     *   record the employee sees, and then also in a client he does not see
+     *   whole: the card of that record shows it.
+     *
+     * A limited feed of a client («Свои сделки», a client without the main
+     * one) is a rule of one card (feedCondition() needs the client): its
+     * client's own entries are read through the card tools, not here. A record
+     * without a `forManager()` scope (the content of the site) has no rule of
+     * its own and is not limited; an entry of an unknown record is not given.
+     *
+     * @param \skeeks\cms\models\User|int $user
+     * @param string $table the CmsLog table (or alias) of the query
+     * @return array|null a where condition; null — no limit (an administrator)
+     */
+    public function journalCondition($user, string $table): ?array
+    {
+        $identity = $this->identity($user);
+        if (!$identity) {
+            return ['and', '0=1'];
+        }
+        if ($this->isAdmin($identity)) {
+            return null;
+        }
+        $levels = $this->enforceLevels && self::levelsReady();
+        $ownerIds = $this->ownerIds($identity);
+        $seen = ['or'];
+        $codes = $this->memo('journalCodes', static fn() => \skeeks\cms\models\CmsLog::find()->select('model_code')->distinct()->column());
+        foreach ($codes as $code) {
+            $class = \skeeks\cms\models\CmsLog::modelClassOf((string)$code);
+            if (!$class) {
+                continue;
+            }
+            if (is_a($class, CmsCompany::class, true)) {
+                $ids = CmsCompany::find()->forManager($identity)->select(CmsCompany::tableName().'.id');
+                if ($levels) {
+                    $ids->andWhere([CmsCompany::tableName().'.id' => CmsCompany2manager::find()->select('cms_company_id')
+                        ->andWhere(['cms_user_id' => $ownerIds, 'access_level' => self::LEVEL_FULL])]);
+                }
+            } elseif (is_a($class, User::class, true)) {
+                $ids = CmsUser::find()->forManager($identity)->select(CmsUser::tableName().'.id');
+                if ($levels) {
+                    $ids->andWhere(['or', [CmsUser::tableName().'.is_worker' => 1], $this->fullClientCondition($identity, CmsUser::tableName().'.id')]);
+                }
+            } else {
+                $query = $class::find();
+                if (!method_exists($query, 'forManager')) {
+                    $seen[] = [$table.'.model_code' => $code];
+                    continue;
+                }
+                $ids = $query->forManager($identity)->select($class::tableName().'.id');
+            }
+            // A list instead of a subquery where it is short (CmsLogQuery::feedIds(): the index of the record is read).
+            $seen[] = ['and', [$table.'.model_code' => $code], [$table.'.model_id' => \skeeks\cms\models\queries\CmsLogQuery::feedIds($ids)]];
+        }
+        $condition = ['and'];
+        if (\Yii::$app->has('skeeks')) {
+            $skeeks = \Yii::$app->skeeks;
+            foreach (array_keys((array)$skeeks->logRenderers) as $logType) {
+                $renderer = $skeeks->getLogRenderer($logType);
+                if ($renderer instanceof \skeeks\cms\log\CmsLogFeedVisibilityInterface) {
+                    $visible = $renderer->feedVisibleCondition($identity, $table);
+                    $seen[] = ['and', [$table.'.log_type' => (string)$logType], $visible];
+                    $condition[] = ['or', [$table.'.log_type' => null], ['<>', $table.'.log_type', (string)$logType], $visible];
+                }
+            }
+        }
+        array_splice($condition, 1, 0, [count($seen) > 1 ? $seen : '0=1']);
+
+        return $condition;
+    }
+
+    /**
      * Pinning a comment changes what everybody sees first in a card: a deal —
      * who works on it (CmsLead::canBeWorkedBy()), a company or a person — who
      * may edit it (canEditClientRecord()). Other records keep their rules.

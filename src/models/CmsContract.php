@@ -569,6 +569,32 @@ class CmsContract extends ActiveRecord
         $this->_transition = false;
     }
 
+    /**
+     * The stored row of a contract, locked until the end of the transaction.
+     * The row itself is read by the locking query: a plain read after
+     * `SELECT id … FOR UPDATE` would come from the snapshot of a transaction
+     * that has read before (REPEATABLE READ) and miss what another request
+     * committed while this one waited for the lock.
+     */
+    public static function findLocked(int $id): ?self
+    {
+        if ($id <= 0) {
+            return null;
+        }
+        $db = static::getDb();
+        if ($db->driverName !== 'mysql') {
+            return static::findOne($id);
+        }
+
+        return static::findBySql('SELECT * FROM '.$db->quoteTableName(static::tableName()).' WHERE id = :id FOR UPDATE', [':id' => $id])->one();
+    }
+
+    /** refresh() under the lock of the row (findLocked()); false — the contract is gone. */
+    public function refreshLocked(): bool
+    {
+        return $this->refreshInternal(static::findLocked((int)$this->id));
+    }
+
     /** The database lacks a column of step Д1-10: what depends on it is refused, not done halfway. */
     const NOT_MIGRATED_ERROR = 'База не обновлена до конца (не применены миграции договоров от 11.12.2026): действие недоступно. Обратитесь к администратору.';
 

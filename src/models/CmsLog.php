@@ -283,7 +283,7 @@ class CmsLog extends ActiveRecord
     private array $_loadedModels = [];
 
     /** The class of a model code (modelsConfig), null when unknown. */
-    private static function modelClassOf(?string $code): ?string
+    public static function modelClassOf(?string $code): ?string
     {
         $classData = (array)ArrayHelper::getValue(\Yii::$app->skeeks->modelsConfig, (string)$code);
         $class = $classData ? (string)ArrayHelper::getValue($classData, 'class', $code) : '';

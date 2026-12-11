@@ -346,7 +346,14 @@ try {
     // appendix of the administrator. The related contracts must not be named to him anywhere.
     $contractAddendum = $contractAppendix = null;
     $contractAFile = $contractOwnFile = 0;
+    $contractALog = $contractOwnLog = null;
     if ($contractA) {
+        // Д1-12: the marks of the contracts in the journal — of the administrator's one (the document of ЭДО, the
+        // recipient) and of the employee's own one with the id of the contract it replaced in its data.
+        $contractALog = \skeeks\cms\contract\ContractFeed::write($contractA, \skeeks\cms\contract\ContractFeed::TYPE_SENT,
+            'Отправлен через ЭДО, документ audit-'.$uniq, ['edo_external_id' => 'audit-'.$uniq, 'recipient' => 'audit-'.$uniq]);
+        $contractOwnLog = \skeeks\cms\contract\ContractFeed::write($contractOwn, \skeeks\cms\contract\ContractFeed::TYPE_REPLACES,
+            'Заменил прежний договор', ['other_contract_id' => (int)$contractA->id]);
         $db->createCommand()->insert(\skeeks\cms\models\CmsContractSend::tableName(), ['cms_contract_id' => (int)$contractA->id, 'sent_at' => time() - 86400 * 20,
             'method' => \skeeks\cms\models\CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'audit-'.$uniq, 'created_at' => time()])->execute();
         $child = static function (CmsContract $parent, string $kind, string $what, string $tag, int $workerId) use ($name, $uniq, $admin) {
@@ -1084,7 +1091,8 @@ try {
             'shop_payment_list' => ['cms_company_id' => $A->id], 'shop_document_list' => ['cms_company_id' => $A->id],
             'cms_proposal_list' => ['cms_company_id' => $A->id], 'cms_task_list' => ['cms_company_id' => $A->id],
             'cms_telephony_call_list' => ['cms_company_id' => $A->id], 'cms_comm_message_list' => ['q' => $uniq],
-            'cms_log_list' => ['model_code' => 'company', 'model_id' => $A->id],
+            // `model_code` of the journal is the class of the record (Д1-12: 'company' selected nothing).
+            'cms_log_list' => ['model_code' => $A->skeeksModelCode, 'model_id' => $A->id, 'limit' => 100],
             'cms_company_list' => ['q' => $uniq],
             'cms_company_get' => ['id' => $A->id],
             'cms_lead_get' => ['id' => $own->id],
@@ -1123,6 +1131,66 @@ try {
                 $hits = $status === 'ok' ? $found($json($out), ['договор А', 'договор Б']) : [];
                 $report('MCP cms_deal_get (своя услуга под чужим договором)', 'executeTool id='.$linked['own']['service']->id, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
             }
+        }
+        // Д1-12: the journal read without a card. Every call proves itself: the administrator gets the control entry
+        // of the hidden contract by the same arguments — otherwise the place is not checked (a filter that selects
+        // nothing looks like «no leak»).
+        if ($contractALog && $contractOwnLog && in_array('cms_log_list', $names, true) && in_array('cms_log_get', $names, true)) {
+            $feedTypes = \skeeks\cms\contract\ContractFeed::class;
+            $journal = [
+                'cms_log_list (журнал компании А)' => ['cms_log_list', ['model_code' => $A->skeeksModelCode, 'model_id' => (int)$A->id, 'limit' => 100]],
+                'cms_log_list (тип «Договор отправлен»)' => ['cms_log_list', ['log_type' => $feedTypes::TYPE_SENT, 'cms_company_id' => (int)$A->id]],
+                'cms_log_list (поиск по номеру договора)' => ['cms_log_list', ['q' => (string)$contractA->number]],
+                'cms_log_list (поиск по документу ЭДО)' => ['cms_log_list', ['q' => 'audit-'.$uniq]],
+                'cms_log_get (запись чужого договора)' => ['cms_log_get', ['id' => (int)$contractALog->id]],
+            ];
+            foreach ($journal as $place => [$name, $args]) {
+                Yii::$app->user->setIdentity($admin);
+                CrmAccess::instance()->resetMemo();
+                [$adminStatus, $adminOut] = $tool($name, $args);
+                Yii::$app->user->setIdentity($worker);
+                CrmAccess::instance()->resetMemo();
+                if ($adminStatus !== 'ok' || !$found($json($adminOut), ['договор А'])) {
+                    $broken('MCP '.$place, 'executeTool '.http_build_query($args), 'проверка пустая: администратор контрольную запись этим запросом не получает');
+                    continue;
+                }
+                [$status, $out] = $tool($name, $args);
+                if ($status === 'broken') {
+                    $broken('MCP '.$place, 'executeTool '.http_build_query($args), mb_substr((string)$out, 0, 160));
+                    continue;
+                }
+                $hits = $status === 'ok' ? $found($json($out), ['договор А']) : [];
+                if ($status === 'ok' && mb_strpos($json($out), 'audit-'.$uniq) !== false) {
+                    $hits[] = 'документ ЭДО';
+                }
+                $report('MCP '.$place, 'executeTool '.http_build_query($args), (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+            }
+            // The id of the hidden contract in the data of an entry of his own contract (the review, п. 8).
+            $otherId = '~"other_contract_id":"?'.(int)$contractA->id.'(?!\d)~';
+            Yii::$app->user->setIdentity($admin);
+            CrmAccess::instance()->resetMemo();
+            [$adminStatus, $adminOut] = $tool('cms_log_get', ['id' => (int)$contractOwnLog->id]);
+            Yii::$app->user->setIdentity($worker);
+            CrmAccess::instance()->resetMemo();
+            foreach (['cms_log_get (запись своего договора: id заменённого чужого)' => ['cms_log_get', ['id' => (int)$contractOwnLog->id]],
+                         'cms_log_list (записи своего договора: id заменённого чужого)' => ['cms_log_list', ['log_type' => $feedTypes::TYPE_REPLACES, 'cms_company_id' => (int)$A->id]],
+                         'cms_company_timeline_get (id заменённого чужого договора)' => ['cms_company_timeline_get', ['id' => (int)$A->id, 'limit' => 100]]] as $place => [$name, $args]) {
+                if ($adminStatus !== 'ok' || !preg_match($otherId, $json($adminOut))) {
+                    $broken('MCP '.$place, 'executeTool '.http_build_query($args), 'проверка пустая: администратор id заменённого договора в записи не получает');
+                    continue;
+                }
+                [$status, $out] = $tool($name, $args);
+                if ($status === 'broken') {
+                    $broken('MCP '.$place, 'executeTool '.http_build_query($args), mb_substr((string)$out, 0, 160));
+                    continue;
+                }
+                $leak = $status === 'ok' && preg_match($otherId, $json($out));
+                $report('MCP '.$place, 'executeTool '.http_build_query($args), (bool)$leak, $leak ? 'видно: id скрытого договора' : '');
+            }
+            // His own contract's entry stays readable: the rule hides the hidden, not everything.
+            [$status] = $tool('cms_log_get', ['id' => (int)$contractOwnLog->id]);
+            $results[] = [$levelTag.'MCP cms_log_get (запись своего договора, должно быть видно)', 'executeTool id='.(int)$contractOwnLog->id,
+                $status === 'ok' ? 'ok' : 'FAIL', $status === 'ok' ? '' : 'НЕ ВИДНО своего'];
         }
         foreach ($lists as $name => $args) {
             if (!in_array($name, $names, true)) {

@@ -546,6 +546,17 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-12 (11.12.2026, the rest of the review of Д1-6…Д1-10). The replacement
+is applied whichever contract becomes active later: `applySign()` also calls
+`ContractService::applyReplacementOf()` — the acting replacer of a contract
+that has just become active ends it by the same `applyReplacement()` (a
+replaced contract returned to work and signed again; a draft signed after its
+replacer). A locked row is read by the locking query itself
+(`CmsContract::findLocked()`, `refreshLocked()`). The journal across records —
+`CrmAccess::journalCondition()`: what an employee may read of `cms_log`
+without a card (the API tools of `cms-mcp`); `CmsLog::modelClassOf()` is
+public for it. Details — the skill, `references/crm-contracts.md` and
+`references/crm-access-levels.md`.
 Step Д1-11 (11.12.2026, the fixes of the release review; m261211_140000,
 m261211_150000). A replacement is within one side, one site and between main
 contracts (`CmsContract::replaceableBy()`), asked when the link or the side

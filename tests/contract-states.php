@@ -1401,6 +1401,78 @@ try {
     $stand->check((string)CmsLog::findOne((int)$oldLog->id)->comment === 'Срок изменён доп. соглашением: было с 01.01.2026 по 31.12.2026, стало с 01.01.2026 по 31.12.2027',
         'Б4: у прежних записей миграция убирает номер соглашения из текста (повтор ничего не меняет)');
 
+    // 7k. Step Д1-12: the replacement is applied whichever of the two contracts becomes active later.
+    // а) The replaced contract is returned to work and signed again while its replacer acts.
+    $lateOld = $stand->contract($rBase + ['number' => 'ЗП-СТАРЫЙ-А', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day]);
+    $lateNew = $stand->contract($rBase + ['number' => 'ЗП-НОВЫЙ-А', 'replaces_contract_id' => $lateOld->id, 'start_at' => $real - 2 * $day]);
+    $service->signOur($lateNew, $real, [$token('late-a-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$lateNew->id), $real, [$token('late-a-both.pdf')]);
+    $lateOld = CmsContract::findOne((int)$lateOld->id);
+    $stand->check($lateOld->getState() === CmsContract::STATE_REPLACED && $feedCount($types::TYPE_REPLACED, $lateOld) === 1, 'заготовка: старый заменён действующим новым');
+    $service->reopen($lateOld);
+    $lateOld = CmsContract::findOne((int)$lateOld->id);
+    $stand->check($lateOld->status === CmsContract::STATUS_DRAFT && $lateOld->replacedLastDay === null, 'заготовка: заменённый возвращён в работу — он черновик, отметка снята');
+    $service->signOur($lateOld, $real, [$token('late-a-old-our.pdf')]);
+    $stand->check(CmsContract::findOne((int)$lateOld->id)->replacedLastDay === null, 'Д1-12 (а): первая подпись возвращённого договора замену не применяет — он ещё черновик');
+    $service->signParty(CmsContract::findOne((int)$lateOld->id), $real, [$token('late-a-old-both.pdf')]);
+    $lateOld = CmsContract::findOne((int)$lateOld->id);
+    $stand->check($lateOld->status === CmsContract::STATUS_ACTIVE && (int)$lateOld->replaced_end_at === CmsContract::dayBefore($real - 2 * $day)
+        && $lateOld->getState() === CmsContract::STATE_REPLACED,
+        'Д1-12 (а): заменённый договор вернули в работу и подписали заново — он снова «Заменён» днём раньше начала действующего нового');
+    $lateOldLog = $feedLast($types::TYPE_REPLACED, $lateOld);
+    $lateNewLog = $feedLast($types::TYPE_REPLACES, $lateNew);
+    $stand->check($feedCount($types::TYPE_REPLACED, $lateOld) === 2 && $feedCount($types::TYPE_REPLACES, $lateNew) === 2
+        && mb_strpos($lateOldLog->comment, 'ЗП-НОВЫЙ-А') === false && mb_strpos($lateNewLog->comment, 'ЗП-СТАРЫЙ-А') === false
+        && (int)$lateOldLog->data['other_contract_id'] === (int)$lateNew->id && (int)$lateNewLog->data['other_contract_id'] === (int)$lateOld->id,
+        'Д1-12 (а): записи в лентах обоих договоров — как при обычной замене, другой договор в тексте не назван');
+    $stand->check(!$service->can(ContractService::ACTION_UNREPLACE, $lateOld) && !$service->can(ContractService::ACTION_REFUSE, $lateOld)
+        && !$service->can(ContractService::ACTION_TERMINATE, $lateOld),
+        'Д1-12 (а): возврат в работу не обходит запреты заменённого договора — «Отменить замену», отказ и расторжение по-прежнему отклоняются');
+
+    // б) The new contract was signed first, while the one it replaces was a draft.
+    $draftOld = $stand->contract($rBase + ['number' => 'ЗП-СТАРЫЙ-Б', 'end_at' => $real + 300 * $day]);
+    $draftNew = $stand->contract($rBase + ['number' => 'ЗП-НОВЫЙ-Б', 'replaces_contract_id' => $draftOld->id, 'start_at' => $real + 7 * $day]);
+    $service->signOur($draftNew, $real, [$token('late-b-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$draftNew->id), $real, [$token('late-b-both.pdf')]);
+    $stand->check(CmsContract::findOne((int)$draftNew->id)->status === CmsContract::STATUS_ACTIVE && CmsContract::findOne((int)$draftOld->id)->replacedLastDay === null
+        && !$feedCount($types::TYPE_REPLACED, $draftOld), 'Д1-12 (б): новый подписан первым — у черновика старого отметки нет');
+    // В1 is not a loophole here: while the old one is a draft nothing was ended, and the start of the new one is free.
+    $freeStart = CmsContract::findOne((int)$draftNew->id);
+    $freeStart->load(['CmsContract' => ['start_at' => (string)($real + 5 * $day)]]);
+    $stand->check($freeStart->save(), 'Д1-12 (б): пока старый — черновик, начало действующего нового меняется ('.json_encode($freeStart->errors, JSON_UNESCAPED_UNICODE).')');
+    // Now the old one is signed: the replacement is applied by the current start of the new one.
+    $service->signOur(CmsContract::findOne((int)$draftOld->id), $real, [$token('late-b-old-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$draftOld->id), $real, [$token('late-b-old-both.pdf')]);
+    $draftOld = CmsContract::findOne((int)$draftOld->id);
+    $stand->check($draftOld->status === CmsContract::STATUS_ACTIVE && (int)$draftOld->replaced_end_at === $real + 4 * $day && (int)$draftOld->end_at === $real + 300 * $day
+        && $draftOld->getState() === CmsContract::STATE_ACTIVE && $draftOld->getState($real + 5 * $day) === CmsContract::STATE_REPLACED,
+        'Д1-12 (б): старый подписан позже нового — замена применена по текущей дате начала нового, до неё старый действует');
+    $stand->check($feedCount($types::TYPE_REPLACED, $draftOld) === 1 && $feedCount($types::TYPE_REPLACES, $draftNew) === 1
+        && mb_strpos($feedLast($types::TYPE_REPLACED, $draftOld)->comment, 'ЗП-НОВЫЙ-Б') === false, 'Д1-12 (б): по одной записи в ленте каждого, новый договор в тексте не назван');
+    $movedStart = CmsContract::findOne((int)$draftNew->id);
+    $movedStart->load(['CmsContract' => ['start_at' => (string)($real + 9 * $day)]]);
+    $stand->check(!$movedStart->save() && $movedStart->getFirstError('start_at') === CmsContract::REPLACER_START_ERROR,
+        'Д1-12 (б): после применённой замены начало нового снова не переносится (В1)');
+    // A second signature of the old one when the replacer no longer acts: nothing to apply.
+    $idleOld = $stand->contract($rBase + ['number' => 'ЗП-СТАРЫЙ-В']);
+    $idleNew = $stand->contract($rBase + ['number' => 'ЗП-НОВЫЙ-В', 'replaces_contract_id' => $idleOld->id]);
+    $service->signOur($idleNew, $real, [$token('late-c-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$idleNew->id), $real, [$token('late-c-both.pdf')]);
+    $service->terminate(CmsContract::findOne((int)$idleNew->id), $real, 'проверка');
+    $service->signOur(CmsContract::findOne((int)$idleOld->id), $real, [$token('late-c-old-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$idleOld->id), $real, [$token('late-c-old-both.pdf')]);
+    $stand->check(CmsContract::findOne((int)$idleOld->id)->status === CmsContract::STATUS_ACTIVE && CmsContract::findOne((int)$idleOld->id)->replacedLastDay === null,
+        'Д1-12: заменитель расторгнут — старый, подписанный позже, действует по своему сроку');
+    // A draft replacer does nothing either, and a child document takes no part.
+    $waitOld = $stand->contract($rBase + ['number' => 'ЗП-СТАРЫЙ-Г']);
+    $stand->contract($rBase + ['number' => 'ЗП-НОВЫЙ-Г', 'replaces_contract_id' => $waitOld->id]);
+    $service->signOur($waitOld, $real, [$token('late-d-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$waitOld->id), $real, [$token('late-d-both.pdf')]);
+    $stand->check(CmsContract::findOne((int)$waitOld->id)->replacedLastDay === null, 'Д1-12: заменитель — черновик: старый действует как прежде');
+    // The row of a contract is read by the locking query itself (the review, п. 6): the state stored now, not a snapshot.
+    $stand->check(CmsContract::findLocked((int)$waitOld->id)->status === CmsContract::STATUS_ACTIVE && CmsContract::findLocked(0) === null,
+        'Д1-12: строка договора под блокировкой читается самим блокирующим запросом');
+
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');
     $lonely = $stand->contract($base + ['number' => 'Д-3']);
