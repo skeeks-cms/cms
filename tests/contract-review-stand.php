@@ -558,6 +558,56 @@ try {
         $expect($code === '404' && !$foreign->getContractFiles()->exists(), 'прикрепление к недоступному договору: 404, файла нет');
     });
 
+    // --------------------------------------------------------------- Д1-7
+    $section('Д1-7. файлы без выбора вида: форма, карточка, окна', function () use ($expect, $request, $stand, $admin, $worker, $deal, $row, $uniq, $day) {
+        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ВИД-'.$uniq]);
+        $pk = ['pk' => (int)$own->id];
+        $request('cms/admin-cms-contract/update', $pk, ['CmsContract' => ['number' => $own->number, 'newFiles' => [$stand->token('text.docx')]]]);
+        $textIds = $row($own)->roleFileIds(CmsContractFile::ROLE_DRAFT);
+        $expect(count($textIds) === 1, 'POST формы с файлом без вида: текст договора');
+        $request('cms/admin-cms-contract/update', $pk, ['CmsContract' => ['number' => $own->number, 'newFiles' => [$stand->token('letter.pdf')], 'newFilesOther' => '1']]);
+        $otherIds = $row($own)->roleFileIds(CmsContractFile::ROLE_OTHER);
+        $expect(count($otherIds) === 1 && count($row($own)->roleFileIds(CmsContractFile::ROLE_DRAFT)) === 1, 'POST формы с галочкой «Это не текст договора»: «Другое»');
+
+        [, $form] = $request('cms/admin-cms-contract/update', $pk);
+        $expect(mb_strpos($form, 'CmsContract[newFilesRole]') === false && mb_strpos($form, 'удалить файл —') === false && mb_strpos($form, '<select name="CmsContract[fileRoles]') === false,
+            'форма: нет поля «Что это за файлы» и списков вида у файлов');
+        $expect(mb_strpos($form, 'CmsContract[newFilesOther]') !== false && mb_substr_count($form, 'data-sx-contract-file-remove') >= 2
+            && mb_strpos($form, 'name="CmsContract[fileRoles]['.$textIds[0].']" value=""') !== false, 'форма: галочка, кнопка удаления у каждого файла, пустая отметка по умолчанию');
+        $expect(mb_strpos($form, 'sx-contract-form-file__kind" data-kind="Договор"') !== false && mb_strpos($form, 'data-kind="Другое"') !== false, 'форма: подписи «Договор» и «Другое»');
+
+        [, $card] = $request('cms/admin-cms-contract/view', $pk);
+        $expect(mb_strpos($card, '<div class="sx-contract-label">Договор</div>') !== false && mb_strpos($card, '<div class="sx-contract-label">Другое</div>') !== false
+            && mb_strpos($card, '<div class="sx-contract-label">Проект</div>') === false, 'карточка: файлы под подписями «Договор» и «Другое», слова «Проект» нет');
+        $expect(mb_strpos($card, 'admin-cms-contract/attach-signed') === false, 'карточка черновика: кнопки «Подписанный экземпляр» нет');
+        [, $window] = $request('cms/admin-cms-contract/attach', $pk);
+        $expect(mb_strpos($window, 'ContractAction[role]') === false && mb_strpos($window, 'ContractAction[other]') !== false, 'окно «Прикрепить файл»: выбора вида нет, есть галочка');
+        [, $window] = $request('cms/admin-cms-contract/sent', $pk);
+        $expect(mb_strpos($window, 'letter.pdf') === false && mb_strpos($window, 'text.docx') !== false, 'окно отправки: файл «Другое» не предлагается');
+        [$code] = $request('cms/admin-cms-contract/attach-signed', $pk, ['ContractAction' => ['files' => [$stand->token('early.pdf')]]]);
+        $expect($code !== '200' || !$row($own)->roleFileIds(CmsContractFile::ROLE_SIGNED_BOTH), 'POST «Подписанный экземпляр» черновику: не принят');
+
+        // The removal button posts the mark for its file only.
+        $request('cms/admin-cms-contract/update', $pk, ['CmsContract' => ['number' => $own->number, 'newFiles' => '', 'fileRoles' => [$otherIds[0] => CmsContract::FILE_DELETE, $textIds[0] => '']]]);
+        $expect(!$row($own)->roleFileIds(CmsContractFile::ROLE_OTHER) && $row($own)->roleFileIds(CmsContractFile::ROLE_DRAFT) === $textIds
+            && !CmsStorageFile::findOne($otherIds[0]), 'POST формы с отметкой удаления: файл удалён, соседний остался');
+
+        // A contract signed by both sides: the card button, and the last signed copy stays.
+        $stand->actAs($admin);
+        $signed = $stand->contract(['cms_company_id' => $deal->id, 'worker_id' => $worker->id, 'number' => 'ВИД-ПОДП-'.$uniq, 'status' => CmsContract::STATUS_ACTIVE]);
+        $stand->actAs($worker);
+        $signedPk = ['pk' => (int)$signed->id];
+        [, $card] = $request('cms/admin-cms-contract/view', $signedPk);
+        $expect(mb_strpos($card, 'admin-cms-contract/attach-signed') !== false, 'карточка действующего договора: кнопка «Подписанный экземпляр»');
+        $request('cms/admin-cms-contract/attach-signed', $signedPk, ['ContractAction' => ['files' => [$stand->token('both.pdf')]]]);
+        $bothIds = $row($signed)->roleFileIds(CmsContractFile::ROLE_SIGNED_BOTH);
+        $expect(count($bothIds) === 1 && $row($signed)->hasSignProof(), 'POST «Подписанный экземпляр»: файл подписанный обеими, подтверждение есть');
+        $request('cms/admin-cms-contract/update', $signedPk, ['CmsContract' => ['number' => $signed->number, 'newFiles' => '', 'fileRoles' => [$bothIds[0] => CmsContract::FILE_DELETE]]]);
+        $expect($row($signed)->roleFileIds(CmsContractFile::ROLE_SIGNED_BOTH) === $bothIds, 'POST удаления последнего подписанного экземпляра: файл остался');
+        [, $card] = $request('cms/admin-cms-contract/view', $signedPk);
+        $expect(mb_strpos($card, '<div class="sx-contract-label">Подписанный экземпляр</div>') !== false, 'карточка: подпись «Подписанный экземпляр»');
+    });
+
     // ------------------------------------------------------------------ 15
     $section('15. расписание договоров и cms-job', function () use ($expect) {
         $agents = Yii::$app->get('cmsAgent', false);

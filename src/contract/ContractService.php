@@ -34,6 +34,11 @@ class ContractService
     const ACTION_DELETE = 'delete';
     /** «Прикрепить файл» of the card: allowed to whoever may edit the contract. */
     const ACTION_ATTACH = 'attach';
+    /**
+     * «Подписанный экземпляр» of the card of a contract signed by both sides: its windows of the signatures are
+     * gone, and a regular file is the text of the contract — this action is how a signed copy gets there.
+     */
+    const ACTION_ATTACH_SIGNED = 'attach-signed';
 
     public static function instance(): self
     {
@@ -57,6 +62,13 @@ class ContractService
             case self::ACTION_UPDATE:
             case self::ACTION_ATTACH:
                 return $status === CmsContract::STATUS_TERMINATED ? 'Расторгнутый договор не редактируется.' : null;
+            case self::ACTION_ATTACH_SIGNED:
+                if ($status === CmsContract::STATUS_TERMINATED) {
+                    return 'Расторгнутый договор не редактируется.';
+                }
+
+                // Until both signatures a signed copy comes with its mark («Подписан нами», «Подписан контрагентом»).
+                return $status === CmsContract::STATUS_DRAFT ? 'Подписанный экземпляр прикладывается при отметке подписи.' : null;
             case self::ACTION_SENT:
                 return $status === CmsContract::STATUS_TERMINATED ? 'Договор расторгнут.' : null;
             case self::ACTION_SIGN_OUR:
@@ -176,7 +188,18 @@ class ContractService
      */
     public function attach(CmsContract $contract, array $tokens, string $role = CmsContractFile::ROLE_DRAFT): array
     {
-        $this->guard(self::ACTION_ATTACH, $contract);
+        return $this->attachAs(self::ACTION_ATTACH, $contract, $tokens, $role);
+    }
+
+    /** «Подписанный экземпляр» of a contract signed by both sides: the role is set by the action. */
+    public function attachSigned(CmsContract $contract, array $tokens): array
+    {
+        return $this->attachAs(self::ACTION_ATTACH_SIGNED, $contract, $tokens, CmsContractFile::ROLE_SIGNED_BOTH);
+    }
+
+    private function attachAs(string $action, CmsContract $contract, array $tokens, string $role): array
+    {
+        $this->guard($action, $contract);
         if (!isset(CmsContractFile::roles()[$role])) {
             throw new ContractException('Выберите, что это за файл.');
         }
@@ -188,7 +211,7 @@ class ContractService
             }
             $names = array_map(static fn(CmsContractFile $file) => (string)($file->storageFile ? ($file->storageFile->original_name ?: $file->storageFile->fileName) : ''), $files);
             ContractFeed::write($contract, ContractFeed::TYPE_FILE,
-                (count($files) > 1 ? 'Прикреплены файлы' : 'Прикреплён файл').' («'.CmsContractFile::roleName($role).'»): '.implode(', ', array_filter($names)),
+                (count($files) > 1 ? 'Прикреплены файлы' : 'Прикреплён файл').' («'.CmsContractFile::kindName($role).'»): '.implode(', ', array_filter($names)),
                 ['role' => $role, 'storage_file_ids' => array_map(static fn(CmsContractFile $file) => (int)$file->storage_file_id, $files)]);
 
             return $files;

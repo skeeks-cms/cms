@@ -435,8 +435,15 @@ try {
     };
     $old = $enter(['number' => 'СТ-1', 'newFiles' => '']);
     $stand->check(!$old->save() && $old->getFirstError('newFiles') === $proofError, 'форма: сразу действующий договор без файла не сохраняется, текст тот же');
-    $old = $enter(['number' => 'СТ-2', 'newFiles' => [$token('project.docx')]]);
-    $stand->check(!$old->save() && $old->getFirstError('newFiles') === $proofError, 'форма: файл с ролью «Проект» подтверждением не считается');
+    // The kind of a file is set by what is being done (step Д1-7): a file of a contract entered as active is its signed copy.
+    $old = $enter(['number' => 'СТ-2', 'newFiles' => [$token('other.pdf')], 'newFilesOther' => '1']);
+    $stand->check(!$old->save() && $old->getFirstError('newFiles') === $proofError, 'форма: файл с галочкой «Это не текст договора» подтверждением не считается');
+    $old = $enter(['number' => 'СТ-2', 'newFiles' => [$token('signed.pdf')]]);
+    $stand->check($old->save() && $old->status === CmsContract::STATUS_ACTIVE && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)) === 1,
+        'форма: файл договора, внесённого сразу действующим, сохраняется подписанным экземпляром без выбора вида');
+    $old->load(['CmsContract' => ['newFiles' => [$token('text.docx')]]]);
+    $stand->check($old->save() && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 1 && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)) === 1,
+        'обычная загрузка формой у действующего договора — текст договора');
     $old = $enter(['number' => 'СТ-3', 'newFiles' => [$token('scan.pdf')], 'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN]);
     $stand->check($old->save() && $old->status === CmsContract::STATUS_ACTIVE && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN),
         'форма: действующий договор со сканом сохраняется одним запросом ('.json_encode($old->errors, JSON_UNESCAPED_UNICODE).')');
@@ -487,6 +494,54 @@ try {
     $lonelyFile->load(['CmsContract' => ['fileRoles' => [$storageFileId => CmsContract::FILE_DELETE]]]);
     $stand->check($lonelyFile->save() && (int)(new yii\db\Query())->from('{{%cms_contract_file}}')->where(['cms_contract_id' => $sent->id])->count('*', $db) === $foreignRows
         && (new yii\db\Query())->from('{{%cms_storage_file}}')->where(['id' => $storageFileId])->exists($db), 'файл другого договора формой не удалить');
+
+    // 7d. Files without a chosen kind (step Д1-7): the action sets the role, a person sees the kind.
+    foreach ([\skeeks\cms\models\CmsContractFile::ROLE_DRAFT => 'Договор', \skeeks\cms\models\CmsContractFile::ROLE_SENT => 'Договор', \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_OUR => 'Подписанный экземпляр (только нами)',
+                 \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH => 'Подписанный экземпляр', \skeeks\cms\models\CmsContractFile::ROLE_SCAN => 'Подписанный экземпляр', \skeeks\cms\models\CmsContractFile::ROLE_OTHER => 'Другое', 'made-up' => 'Другое'] as $role => $caption) {
+        $stand->check(\skeeks\cms\models\CmsContractFile::kindName($role) === $caption, 'подпись файла для роли «'.$role.'» — «'.$caption.'»');
+    }
+    $kinds = $stand->contract($base + ['number' => 'К-В']);
+    $kinds->load(['CmsContract' => ['newFiles' => [$token('text.docx')]]]);
+    $stand->check($kinds->save() && count($kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 1, 'загрузка формой без роли — текст договора');
+    $kinds->load(['CmsContract' => ['newFiles' => [$token('letter.pdf')], 'newFilesOther' => '1']]);
+    $stand->check($kinds->save() && count($kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER)) === 1 && count($kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 1, 'галочка «Это не текст договора» — «Другое»');
+    $kinds->load(['CmsContract' => ['newFiles' => [$token('text2.docx')]]]);
+    $stand->check($kinds->save() && count($kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 2 && count($kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER)) === 1, 'галочка не остаётся на следующую загрузку того же объекта');
+    $stand->check(array_keys($kinds->filesByKind) === ['Договор', 'Другое'] && count($kinds->filesByKind['Договор']) === 2, 'карточка группирует файлы по виду: «Договор», «Другое»');
+    // «Другое» is not what is sent: it is neither taken by default nor counted as «несколько файлов».
+    $otherOnly = $stand->contract($base + ['number' => 'К-Д']);
+    $form = $attach($otherOnly, ['files' => [$token('power.pdf')], 'other' => '1']);
+    $stand->check($form->apply() === true && count($otherOnly->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER)) === 1, 'окно «Прикрепить файл» с галочкой — «Другое»');
+    $form = $window($otherOnly, ContractService::ACTION_SENT);
+    $stand->check($otherOnly->defaultSentFileId() === null && $form->contractFileOptions() === [] && $form->apply() === false
+        && $form->getFirstError('files') === CmsContract::SENT_FILE_ERROR, 'файл «Другое» при отметке отправки не подставляется: нужен текст договора');
+    $form = $attach($otherOnly, ['files' => [$token('text.docx')]]);
+    $form->apply();
+    $stand->check($otherOnly->defaultSentFileId() === $otherOnly->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)[0] && $window($otherOnly, ContractService::ACTION_SENT)->apply() === true,
+        'с текстом договора рядом с «Другим» отправка берёт текст договора');
+    // A signed copy comes from an action: the windows of the signatures, and «Подписанный экземпляр» once both have signed.
+    $stand->check(!$service->can(ContractService::ACTION_ATTACH_SIGNED, $otherOnly), 'у черновика кнопки «Подписанный экземпляр» нет: экземпляр прикладывается при отметке подписи');
+    $window($otherOnly, ContractService::ACTION_SIGN_OUR, ['files' => [$token('our.pdf')]])->apply();
+    $stand->check(\skeeks\cms\models\CmsContractFile::kindOf($otherOnly->getContractFiles()->andWhere(['role' => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_OUR])->one()->role) === \skeeks\cms\models\CmsContractFile::KIND_SIGNED, 'файл окна подписи — подписанный экземпляр');
+    $signedActive = $stand->contract($base + ['number' => 'К-ПЭ', 'status' => CmsContract::STATUS_ACTIVE]);
+    $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $signedActive, 'action' => ContractService::ACTION_ATTACH_SIGNED]);
+    $form->load(['ContractAction' => ['files' => [$token('both.pdf')]]]);
+    $stand->check($service->can(ContractService::ACTION_ATTACH_SIGNED, $signedActive) && $form->apply() === true && count($signedActive->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)) === 1
+        && $signedActive->hasSignProof(), 'кнопка «Подписанный экземпляр» действующего договора: файл — подписанный обеими, подтверждение есть');
+    $refused = null;
+    try {
+        $service->attachSigned($otherOnly, [$token('x.pdf')]);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused !== null, 'служба: подписанный экземпляр черновику отдельной кнопкой не прикладывается ('.$refused.')');
+    // The removal button of the form writes the mark FILE_DELETE; the rule of the last confirmation still answers.
+    $signedId = $signedActive->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)[0];
+    $signedActive->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$signedId => CmsContract::FILE_DELETE]]]);
+    $stand->check(!$signedActive->save() && $signedActive->getFirstError('newFiles') === CmsContract::SIGN_PROOF_KEEP_ERROR, 'удаление кнопкой: последний подписанный экземпляр действующего договора не удаляется');
+    $textId = $kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER)[0];
+    $kinds->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$textId => CmsContract::FILE_DELETE, $kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)[0] => '']]]);
+    $stand->check($kinds->save() && !$kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER) && count($kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 2, 'удаление кнопкой: отмеченный файл удалён, файл с пустой отметкой остался');
 
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');

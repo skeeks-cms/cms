@@ -59,6 +59,36 @@ class CmsContractFile extends ActiveRecord
         return (string)(self::roles()[$role] ?? $role);
     }
 
+    /** What a person sees instead of a role: the text of the contract, a signed copy, anything else. */
+    const KIND_CONTRACT = 'contract';
+    const KIND_SIGNED = 'signed';
+    const KIND_OTHER = 'other';
+
+    /**
+     * The kind of a file for a person (owner's decision 11.12.2026): a role
+     * is set by the action that attached the file and is never chosen from a
+     * list. The project and what was sent are the same text of the contract;
+     * every signed copy and a scan are a signed copy; the rest is «Другое».
+     */
+    public static function kindOf(?string $role): string
+    {
+        if (in_array($role, [self::ROLE_DRAFT, self::ROLE_SENT], true)) {
+            return self::KIND_CONTRACT;
+        }
+
+        return in_array($role, [self::ROLE_SIGNED_OUR, self::ROLE_SIGNED_BOTH, self::ROLE_SCAN], true) ? self::KIND_SIGNED : self::KIND_OTHER;
+    }
+
+    /** The caption of a file in the card and the form: «Договор», «Подписанный экземпляр», «Другое». */
+    public static function kindName(?string $role): string
+    {
+        if ($role === self::ROLE_SIGNED_OUR) {
+            return 'Подписанный экземпляр (только нами)';
+        }
+
+        return [self::KIND_CONTRACT => 'Договор', self::KIND_SIGNED => 'Подписанный экземпляр', self::KIND_OTHER => 'Другое'][self::kindOf($role)];
+    }
+
     public function rules()
     {
         return ArrayHelper::merge(parent::rules(), [

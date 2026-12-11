@@ -22,8 +22,8 @@ try {
     $stand->actAs($stand->admin);
     $service = ContractService::instance();
     $company = $stand->company('снимок');
-    $our = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Мы до»', 'full_name' => 'Общество «Мы до»', 'inn' => '7700000001', 'kpp' => '770001001']);
-    $party = $stand->contractor(['name' => 'ООО «Клиент до»', 'full_name' => 'Общество «Клиент до»', 'inn' => '7700000002', 'address' => 'Старый адрес'], $company);
+    $our = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Мы до»', 'full_name' => 'Общество «Мы до»', 'inn' => '7791000001', 'kpp' => '770001001']);
+    $party = $stand->contractor(['name' => 'ООО «Клиент до»', 'full_name' => 'Общество «Клиент до»', 'inn' => '7791000002', 'address' => 'Старый адрес'], $company);
     $contract = $stand->contract(['cms_company_id' => $company->id, 'our_contractor_id' => $our->id, 'contractor_id' => $party->id, 'number' => 'СНИМОК-1']);
 
     // The set of fields is the one of ShopDocument::fillContractorSnapshot().
@@ -50,7 +50,7 @@ try {
     // The first mark fixes both sides.
     $service->signOur($contract, strtotime('today'));
     $contract = CmsContract::findOne($contract->id);
-    $stand->check($contract->snapshot_at && $contract->contractor_name === 'ООО «Клиент черновик»' && $contract->contractor_inn === '7700000002'
+    $stand->check($contract->snapshot_at && $contract->contractor_name === 'ООО «Клиент черновик»' && $contract->contractor_inn === '7791000002'
         && $contract->contractor_address === 'Старый адрес' && $contract->contractor_type === CmsContractor::TYPE_LEGAL
         && $contract->contractor_full_name === 'Общество «Клиент до»'
         && $contract->our_contractor_name === 'ООО «Мы до»' && $contract->our_contractor_kpp === '770001001',
@@ -64,7 +64,7 @@ try {
     }
     $contract = CmsContract::findOne($contract->id);
     $requisites = $contract->partyRequisites;
-    $stand->check($requisites['is_snapshot'] === true && $requisites['name'] === 'ООО «Клиент черновик»' && $requisites['inn'] === '7700000002'
+    $stand->check($requisites['is_snapshot'] === true && $requisites['name'] === 'ООО «Клиент черновик»' && $requisites['inn'] === '7791000002'
         && $requisites['address'] === 'Старый адрес' && $contract->ourRequisites['name'] === 'ООО «Мы до»' && $contract->ourRequisites['kpp'] === '770001001',
         'после правки контрагентов договор показывает зафиксированные реквизиты');
     $stand->check($contract->contractor->name === 'ООО «Клиент после»', 'сам контрагент изменён');

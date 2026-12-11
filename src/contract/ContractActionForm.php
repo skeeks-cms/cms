@@ -56,8 +56,11 @@ class ContractActionForm extends Model
     /** @var string «Чем подтверждается» of the second signature, PROOF_* */
     public $proof = self::PROOF_FILE;
 
-    // «Прикрепить файл»
+    // «Прикрепить файл»: the text of the contract unless $other; $role is for code, a person does not choose it
     public $role = CmsContractFile::ROLE_DRAFT;
+
+    /** @var bool|int|string «Это не текст договора»: the files get the role «Другое» */
+    public $other;
 
     public function init()
     {
@@ -103,7 +106,8 @@ class ContractActionForm extends Model
             [['files'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
             [['files'], 'validateFiles'],
             [['files'], 'validateSentFile', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
-            [['files'], 'required', 'message' => 'Прикрепите файл.', 'when' => $is(ContractService::ACTION_ATTACH), 'whenClient' => $never],
+            [['files'], 'required', 'message' => 'Прикрепите файл.', 'when' => $is(ContractService::ACTION_ATTACH, ContractService::ACTION_ATTACH_SIGNED), 'whenClient' => $never],
+            [['other'], 'boolean'],
             [['role'], 'in', 'range' => array_keys(CmsContractFile::roles())],
             [['proof'], 'in', 'range' => array_keys(self::proofs())],
             [['files'], 'validateSignProof', 'skipOnEmpty' => false,
@@ -115,7 +119,7 @@ class ContractActionForm extends Model
     {
         $reason = $this->contract ? ContractService::instance()->denyReason((string)$this->action, $this->contract) : 'Договор не найден.';
         if ($reason !== null) {
-            $this->addError($this->action === ContractService::ACTION_ATTACH ? 'files' : 'date', $reason);
+            $this->addError(in_array($this->action, [ContractService::ACTION_ATTACH, ContractService::ACTION_ATTACH_SIGNED], true) ? 'files' : 'date', $reason);
         }
     }
 
@@ -230,17 +234,18 @@ class ContractActionForm extends Model
             'ends_at' => 'Договор действует до',
             'reason' => 'Причина',
             'role' => 'Что это за файл',
+            'other' => 'Это не текст договора',
             'proof' => 'Чем подтверждается',
         ];
     }
 
-    /** @return array storage file id => «Роль: имя файла» of the contract */
+    /** @return array storage file id => «Вид: имя файла» of the contract; «Другое» is not what is sent */
     public function contractFileOptions(): array
     {
         $options = [];
         foreach ($this->contract->contractFiles as $file) {
-            if ($file->storageFile) {
-                $options[(int)$file->storage_file_id] = CmsContractFile::roleName($file->role).': '.$file->storageFile->fileName;
+            if ($file->storageFile && $file->role !== CmsContractFile::ROLE_OTHER) {
+                $options[(int)$file->storage_file_id] = CmsContractFile::kindName($file->role).': '.($file->storageFile->original_name ?: $file->storageFile->fileName);
             }
         }
 
@@ -286,7 +291,10 @@ class ContractActionForm extends Model
                 $service->reopen($this->contract);
                 break;
             case ContractService::ACTION_ATTACH:
-                $service->attach($this->contract, $this->files, (string)$this->role);
+                $service->attach($this->contract, $this->files, $this->other ? CmsContractFile::ROLE_OTHER : (string)$this->role);
+                break;
+            case ContractService::ACTION_ATTACH_SIGNED:
+                $service->attachSigned($this->contract, $this->files);
                 break;
         }
 

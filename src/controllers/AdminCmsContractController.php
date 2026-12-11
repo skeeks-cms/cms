@@ -142,6 +142,7 @@ class AdminCmsContractController extends BackendModelStandartController
             ContractService::ACTION_TERMINATE => ['Расторгнуть', 'Договор расторгнут'],
             ContractService::ACTION_REOPEN => ['Вернуть в работу', 'Договор возвращён в работу'],
             ContractService::ACTION_ATTACH => ['Прикрепить файл', 'Файл прикреплён'],
+            ContractService::ACTION_ATTACH_SIGNED => ['Подписанный экземпляр', 'Подписанный экземпляр прикреплён'],
         ] as $id => [$name, $message]) {
             $actions[$id] = [
                 'class' => BackendModelUpdateAction::class,
@@ -588,7 +589,7 @@ class AdminCmsContractController extends BackendModelStandartController
             'hint' => ($isChild
                 ? 'Уже подписанный документ можно внести сразу действующим.'
                 : 'Старый договор, который уже действует, можно внести сразу действующим.')
-                .' Для этого прикрепите ниже подписанный экземпляр или скан и выберите «Подписан обеими сторонами» или «Скан».',
+                .' Для этого прикрепите ниже подписанный экземпляр или скан: файл такого договора сохранится как подписанный экземпляр.',
         ] : null;
 
         // The number is typed by hand: the last one of the kind is a hint, a repeated one is a warning.
@@ -714,19 +715,35 @@ class AdminCmsContractController extends BackendModelStandartController
             ];
         }
 
-        // One field: new files with the role chosen for them («Проект» by default); attached files keep
-        // their role in a list where it can be changed or the file removed. Signed copies and what was
-        // sent normally come from the windows of the card.
+        // A person does not choose the kind of a file (owner's decision 11.12.2026): a file of the form is the
+        // text of the contract, «Это не текст договора» makes it «Другое», a signed copy comes from the windows
+        // of the card. Attached files are listed with their kind and a button that removes the file on save.
         // (the styles of the side switcher are not registered for a child document)
         $this->view->registerCss('.sx-contract-form-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }'
             .' .sx-contract-form-file-list { display: grid; gap: 8px; }'
             .' .sx-contract-form-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }'
             .' .sx-contract-form-file__name { flex: 1 1 220px; overflow-wrap: anywhere; }'
-            .' .sx-contract-form-file__role { flex: 0 1 280px; width: auto; }', [], 'sx-contract-form-files');
+            .' .sx-contract-form-file__kind { color: var(--sx-color-text-muted); font-size: 13px; }'
+            .' .sx-contract-form-file--removed .sx-contract-form-file__name { text-decoration: line-through; color: var(--sx-color-text-muted); }'
+            .' .sx-contract-form-file--removed .sx-contract-form-file__kind { color: var(--sx-color-danger-on-surface, var(--sx-color-danger)); }', [], 'sx-contract-form-files');
         $files = [];
         if (!$model->isNewRecord && ($attached = $model->contractFiles)) {
             $rows = '';
-            $roleItems = CmsContractFile::roles() + [CmsContract::FILE_DELETE => '— удалить файл —'];
+            $deleteValue = Json::encode(CmsContract::FILE_DELETE);
+            // The button marks the file: it is removed when the form is saved (the rules of the model decide).
+            $this->view->registerJs(<<<JS
+$('body').off('click.sxContractFileRemove').on('click.sxContractFileRemove', '[data-sx-contract-file-remove]', function () {
+    var row = $(this).closest('.sx-contract-form-file'), input = row.find('[data-sx-contract-file-mark]'), kind = row.find('.sx-contract-form-file__kind');
+    var removed = input.val() !== {$deleteValue};
+    input.val(removed ? {$deleteValue} : '');
+    row.toggleClass('sx-contract-form-file--removed', removed);
+    kind.text(removed ? 'Будет удалён при сохранении' : kind.data('kind'));
+    $(this).attr('title', removed ? 'Не удалять' : 'Удалить файл').attr('aria-label', removed ? 'Не удалять' : 'Удалить файл')
+        .find('i').attr('class', removed ? 'fas fa-undo' : 'fas fa-times');
+    return false;
+});
+JS
+            );
             foreach ($attached as $file) {
                 if (!$file->storageFile) {
                     continue;
@@ -735,9 +752,12 @@ class AdminCmsContractController extends BackendModelStandartController
                     Html::a(Html::encode((string)($file->storageFile->original_name ?: $file->storageFile->fileName)),
                         static::fileUrl($model, (int)$file->storage_file_id),
                         ['target' => '_blank', 'data-pjax' => 0, 'class' => 'sx-contract-form-file__name'])
-                    .Html::dropDownList(Html::getInputName($model, 'fileRoles').'['.(int)$file->storage_file_id.']', $file->role,
-                        $roleItems + [$file->role => CmsContractFile::roleName($file->role)],
-                        ['class' => 'form-control sx-contract-form-file__role', 'aria-label' => 'Что это за файл']),
+                    .Html::tag('span', Html::encode(CmsContractFile::kindName($file->role)),
+                        ['class' => 'sx-contract-form-file__kind', 'data-kind' => CmsContractFile::kindName($file->role)])
+                    // An empty value keeps the file as it is; the button writes the removal mark.
+                    .Html::hiddenInput(Html::getInputName($model, 'fileRoles').'['.(int)$file->storage_file_id.']', '', ['data-sx-contract-file-mark' => 1])
+                    .Html::button('<i class="fas fa-times" aria-hidden="true"></i>', ['type' => 'button', 'class' => 'sx-button sx-button--secondary sx-button--sm',
+                        'title' => 'Удалить файл', 'aria-label' => 'Удалить файл', 'data-sx-contract-file-remove' => 1]),
                     ['class' => 'sx-contract-form-file']);
             }
             $files[] = [
@@ -755,14 +775,17 @@ class AdminCmsContractController extends BackendModelStandartController
                     AttachmentsInputWidget::widget(['id' => 'sx-contract-files', 'name' => Html::getInputName($model, 'newFiles')])
                     .AttachmentsInputWidget::button(['for' => 'sx-contract-files']),
                     ['class' => 'sx-contract-form-files'])
-                .Html::tag('div', 'Можно перетащить файлы на форму. Подписанные экземпляры удобнее добавлять кнопками «Подписан нами» и «Подписан контрагентом» в карточке.', ['class' => 'hint-block']),
+                .Html::tag('div', 'Сюда прикладывается текст договора; файлы можно перетащить на форму. '
+                    .($model->isNewRecord ? 'Подписанный экземпляр черновика прикладывается в карточке кнопками «Подписан нами» и «Подписан контрагентом».'
+                        : ($model->status === CmsContract::STATUS_DRAFT ? 'Подписанный экземпляр прикладывается в карточке кнопками «Подписан нами» и «Подписан контрагентом».'
+                            : 'Подписанный экземпляр прикладывается в карточке кнопкой «Подписанный экземпляр».')), ['class' => 'hint-block']),
                 ['class' => 'col-12 form-group']),
         ];
-        $files['newFilesRole'] = [
-            'class' => SelectField::class,
+        $files['newFilesOther'] = [
+            'class' => BoolField::class,
+            'formElement' => BoolField::ELEMENT_CHECKBOX,
             'allowNull' => false,
-            'items' => CmsContractFile::roles(),
-            'hint' => 'К чему относятся добавляемые файлы.',
+            'hint' => 'Доверенность, переписка и другие файлы, которые не являются текстом договора.',
         ];
         $result['files'] = [
             'class' => FieldSet::class,
@@ -1050,10 +1073,20 @@ JS
                     'act.reason' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 3]],
                 ]);
             case ContractService::ACTION_ATTACH:
+                // The text of the contract; the kind is never chosen from a list.
                 return [
-                    'files' => $filesField('Файлы', 'Можно перетащить файлы в окно.'),
-                    'act.role' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractFile::roles(),
-                        'hint' => 'Подписанные экземпляры удобнее добавлять кнопками «Подписан нами» и «Подписан контрагентом».'],
+                    'files' => $filesField('Текст '.($contract->parent_id ? 'документа' : 'договора'), 'Можно перетащить файлы в окно. '
+                        .($contract->status === CmsContract::STATUS_DRAFT
+                            ? 'Подписанный экземпляр прикладывается кнопками «Подписан нами» и «Подписан контрагентом».'
+                            : 'Подписанный экземпляр прикладывается кнопкой «Подписанный экземпляр».')),
+                    'act.other' => ['class' => BoolField::class, 'formElement' => BoolField::ELEMENT_CHECKBOX, 'allowNull' => false,
+                        'hint' => 'Доверенность, переписка и другие файлы, которые не являются текстом договора.'],
+                ];
+            case ContractService::ACTION_ATTACH_SIGNED:
+                return [
+                    'files' => $filesField('Подписанный экземпляр или скан', 'Экземпляр, подписанный обеими сторонами. Можно перетащить файлы в окно.'),
+                    // The standard form needs a field of the model to submit.
+                    ['class' => HtmlBlock::class, 'content' => Html::activeHiddenInput($form, 'comment')],
                 ];
             case ContractService::ACTION_REOPEN:
                 return [

@@ -543,6 +543,18 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-7 (11.12.2026, files without a chosen kind): the role of a file is set
+by the action, a person sees only the kind — `CmsContractFile::kindName()`
+(«Договор» for `draft` and `sent`, «Подписанный экземпляр» for the signed
+roles and a scan, «Другое»). A regular upload (the form, «Прикрепить файл») is
+the text of the contract; the checkbox «Это не текст договора»
+(`newFilesOther`, `ContractActionForm::$other`) gives `other`, which is never
+taken as the sent file (`sendableFiles()`). A signed copy comes from the
+windows of the signatures, from the form of a contract entered as active at
+once (`newFilesResolvedRole()`), or from «Подписанный экземпляр» of the card
+of a contract signed by both (`attach-signed`, `ContractService::attachSigned()`).
+A file is removed by its button in the form (the mark `FILE_DELETE`, applied on
+save). No role select anywhere; roles, rules and the API are unchanged.
 
 ## Contractor delivery address
 

@@ -122,8 +122,14 @@ class CmsContract extends ActiveRecord
      */
     public $newFiles;
 
-    /** @var string the role of $newFiles; «Проект» unless the form says otherwise */
+    /**
+     * @var string the role of $newFiles set by code; a person never chooses it
+     * (newFilesResolvedRole()): the form has only $newFilesOther
+     */
     public $newFilesRole = CmsContractFile::ROLE_DRAFT;
+
+    /** @var bool|int|string «Это не текст договора»: $newFiles get the role «Другое» */
+    public $newFilesOther;
 
     /**
      * Files already attached, as the form sends them: storage file id => a
@@ -152,7 +158,7 @@ class CmsContract extends ActiveRecord
     private $_transition = false;
 
     /** The text of the refusal to take the last confirming file away from a signed contract. */
-    const SIGN_PROOF_KEEP_ERROR = 'Договор подписан обеими сторонами: последний подтверждающий файл («Подписан обеими сторонами» или «Скан») нельзя удалить или перевести в другую роль. Сначала прикрепите другой подписанный экземпляр или скан.';
+    const SIGN_PROOF_KEEP_ERROR = 'Договор подписан обеими сторонами: последний подписанный экземпляр удалить нельзя. Сначала прикрепите другой — кнопкой «Подписанный экземпляр» в карточке договора.';
 
     /** A sending names a file of another contract. */
     const FOREIGN_FILE_ERROR = 'Выберите файл этого договора.';
@@ -176,7 +182,7 @@ class CmsContract extends ActiveRecord
     const PARENT_HIDDEN_ERROR = 'Основной договор вам недоступен: изменить его срок нельзя.';
 
     /** The text of the refusal of «signed by both» without a confirmation. */
-    const SIGN_PROOF_ERROR = 'Подпись обеих сторон отмечается с подтверждением: прикрепите файл «Подписан обеими сторонами» или «Скан» либо отметьте отправку через ЭДО с номером документа.';
+    const SIGN_PROOF_ERROR = 'Подпись обеих сторон отмечается с подтверждением: прикрепите подписанный экземпляр или скан либо отметьте отправку через ЭДО с номером документа.';
 
     public static function tableName()
     {
@@ -615,6 +621,7 @@ class CmsContract extends ActiveRecord
             [['newFiles'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
             [['newFiles'], 'validateNewFiles'],
             [['newFilesRole'], 'in', 'range' => array_keys(CmsContractFile::roles())],
+            [['newFilesOther'], 'boolean'],
             [['fileRoles'], 'filter', 'filter' => static fn($value) => is_array($value) ? $value : null],
             // After the files of the form are known: a file and the mark may come in one request.
             // «!»: validated, never filled from a request (the mark itself is written by ContractService).
@@ -690,7 +697,7 @@ class CmsContract extends ActiveRecord
             }
         }
         if (array_filter((array)$this->newFiles, static fn($one) => is_string($one) && $one !== '')) {
-            $roles[] = (string)$this->newFilesRole;
+            $roles[] = $this->newFilesResolvedRole($this->isNewRecord);
         }
         if (array_intersect($roles, CmsContractFile::SIGN_PROOF_ROLES)) {
             return true;
@@ -942,6 +949,7 @@ class CmsContract extends ActiveRecord
             'send_method' => 'Способ отправки',
             'newFiles' => 'Файлы',
             'newFilesRole' => 'Что это за файлы',
+            'newFilesOther' => 'Это не текст договора',
         ]);
     }
 
@@ -1278,6 +1286,25 @@ class CmsContract extends ActiveRecord
         return $result + $grouped;
     }
 
+    /**
+     * The files as a person sees them: by kind, not by role.
+     *
+     * @return array caption (CmsContractFile::kindName()) => CmsContractFile[]
+     */
+    public function getFilesByKind(): array
+    {
+        $result = [];
+        foreach ($this->filesByRole as $role => $files) {
+            $caption = CmsContractFile::kindName((string)$role);
+            $result[$caption] = array_merge($result[$caption] ?? [], $files);
+        }
+        // «Договор» first, signed copies, «Другое» last, whatever the order of the roles.
+        $order = array_flip(['Договор', 'Подписанный экземпляр', 'Подписанный экземпляр (только нами)', 'Другое']);
+        uksort($result, static fn($a, $b) => ($order[$a] ?? 9) <=> ($order[$b] ?? 9));
+
+        return $result;
+    }
+
     /** The storage file is attached to this contract. */
     public function ownsStorageFile(int $storageFileId): bool
     {
@@ -1290,7 +1317,7 @@ class CmsContract extends ActiveRecord
      */
     public function defaultSentFileId(): ?int
     {
-        $ids = CmsContractFile::find()->select('storage_file_id')->andWhere(['cms_contract_id' => (int)$this->id])->limit(2)->column();
+        $ids = $this->sendableFiles()->select('storage_file_id')->limit(2)->column();
 
         return count($ids) === 1 ? (int)$ids[0] : null;
     }
@@ -1317,11 +1344,18 @@ class CmsContract extends ActiveRecord
         if ($hasNewFiles || $storageFileId || $this->defaultSentFileId()) {
             return null;
         }
-        if (CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id])->exists()) {
+        if ($this->sendableFiles()->exists()) {
             return self::SENT_FILE_CHOOSE_ERROR;
         }
 
         return $edo ? self::SENT_EDO_ERROR : self::SENT_FILE_ERROR;
+    }
+
+    /** The files a sending may name by itself: everything but «Другое» (a power of attorney, letters are not the contract). */
+    public function sendableFiles(): \yii\db\ActiveQuery
+    {
+        return CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id])->andWhere(['<>', 'role', CmsContractFile::ROLE_OTHER])
+            ->orderBy(['priority' => SORT_ASC, 'id' => SORT_ASC]);
     }
 
     /** A document at an ЭДО operator is named by the operator and its number there. */
@@ -1374,15 +1408,41 @@ class CmsContract extends ActiveRecord
         return $files;
     }
 
-    /** After a save of the form: roles changed, files removed, new files attached with their role. */
-    public function _saveFormFiles()
+    /**
+     * The role of the files attached by the form — set by what is being
+     * done, not chosen by the person (owner's decision 11.12.2026): «Другое»
+     * with the mark «Это не текст договора»; a signed copy when a contract is
+     * entered as active at once (that file is its confirmation); otherwise
+     * the text of the contract. A role given by code ($newFilesRole) is kept.
+     *
+     * @param bool $insert the contract is being created
+     */
+    public function newFilesResolvedRole(bool $insert): string
+    {
+        if ($this->newFilesOther) {
+            return CmsContractFile::ROLE_OTHER;
+        }
+        if ($this->newFilesRole !== CmsContractFile::ROLE_DRAFT && isset(CmsContractFile::roles()[$this->newFilesRole])) {
+            return (string)$this->newFilesRole;
+        }
+
+        return $insert && $this->status === self::STATUS_ACTIVE ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_DRAFT;
+    }
+
+    /**
+     * After a save of the form: roles changed, files removed, new files attached with their role.
+     *
+     * @param \yii\base\Event|null $event EVENT_AFTER_INSERT or EVENT_AFTER_UPDATE
+     */
+    public function _saveFormFiles($event = null)
     {
         $fileRoles = is_array($this->fileRoles) ? $this->fileRoles : [];
         $newFiles = is_array($this->newFiles) ? $this->newFiles : [];
         $this->fileRoles = $this->newFiles = null;
         // New files first: when the storage fails, nothing has been removed yet (a replaced scan stays).
         if ($newFiles) {
-            $this->attachFiles($newFiles, isset(CmsContractFile::roles()[$this->newFilesRole]) ? (string)$this->newFilesRole : CmsContractFile::ROLE_DRAFT);
+            $this->attachFiles($newFiles, $this->newFilesResolvedRole($event && $event->name === self::EVENT_AFTER_INSERT));
+            $this->newFilesOther = null;
         }
         if ($fileRoles) {
             // Only files of this contract; an unknown role is ignored.

@@ -861,7 +861,7 @@ try {
         ];
         if ($contractA) {
             foreach (['view' => 'карточка', 'update' => 'изменить', 'sent' => 'отметить отправку', 'sign-our' => 'подписан нами', 'sign-party' => 'подписан контрагентом',
-                         'refuse' => 'заявлен отказ', 'terminate' => 'расторгнуть', 'reopen' => 'вернуть в работу', 'attach' => 'прикрепить файл', 'delete' => 'удалить'] as $actionId => $label) {
+                         'refuse' => 'заявлен отказ', 'terminate' => 'расторгнуть', 'reopen' => 'вернуть в работу', 'attach' => 'прикрепить файл', 'attach-signed' => 'подписанный экземпляр', 'delete' => 'удалить'] as $actionId => $label) {
                 $cards['Договор: '.$label] = ['/~sxx/cms/admin-cms-contract/'.$actionId.'?pk='.$contractA->id, $actionId === 'view' ? $contractA->number : ''];
             }
             $cards['Договор клиента Б'] = ['/~sxx/cms/admin-cms-contract/view?pk='.$contractP->id, ''];

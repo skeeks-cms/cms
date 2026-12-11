@@ -284,15 +284,18 @@ CSS
     <section class="sx-contract-section">
         <h3 class="sx-contract-section__title">
             <span>Файлы</span>
+            <?php if ($service->can(ContractService::ACTION_ATTACH_SIGNED, $model)) : ?>
+                <?= $button('Подписанный экземпляр', ['/cms/admin-cms-contract/'.ContractService::ACTION_ATTACH_SIGNED, 'pk' => $pk], 'secondary', 'small', 'fas fa-file-signature'); ?>
+            <?php endif; ?>
             <?php if ($canAttach) : ?>
                 <?= $button('Прикрепить файл', ['/cms/admin-cms-contract/'.ContractService::ACTION_ATTACH, 'pk' => $pk], 'secondary', 'small', 'fas fa-paperclip'); ?>
             <?php endif; ?>
         </h3>
-        <?php if ($filesByRole = $model->filesByRole) : ?>
+        <?php if ($filesByKind = $model->filesByKind) : ?>
             <div class="sx-contract-files">
-                <?php foreach ($filesByRole as $role => $files) : ?>
+                <?php foreach ($filesByKind as $kindCaption => $files) : ?>
                     <div class="sx-contract-files__role">
-                        <div class="sx-contract-label"><?= Html::encode(CmsContractFile::roleName($role)); ?></div>
+                        <div class="sx-contract-label"><?= Html::encode($kindCaption); ?></div>
                         <?php foreach ($files as $file) : ?>
                             <?= $file->storageFile ? $fileLink($file->storageFile) : ''; ?>
                         <?php endforeach; ?>
@@ -301,7 +304,7 @@ CSS
             </div>
         <?php else : ?>
             <?= $muted($canAttach
-                ? 'Файлов нет. Прикрепите проект кнопкой «Прикрепить файл»; подписанные экземпляры добавляются при отметке подписи.'
+                ? 'Файлов нет. Прикрепите текст '.($isChild ? 'документа' : 'договора').' кнопкой «Прикрепить файл»; подписанный экземпляр добавляется при отметке подписи.'
                 : 'Файлов нет.'); ?>
         <?php endif; ?>
     </section>
