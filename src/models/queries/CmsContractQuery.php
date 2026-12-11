@@ -174,6 +174,15 @@ class CmsContractQuery extends CmsActiveQuery
         return ['or', [$table.'.replaced_end_at' => null], ['>', $table.'.replaced_end_at', new \yii\db\Expression($table.'.end_at')]];
     }
 
+    /**
+     * Auto-prolongation that really prolongs: the mark and a positive period.
+     * One condition for the daily job and the reminder of the refusal deadline.
+     */
+    public static function autoProlongCondition(string $table): array
+    {
+        return ['and', [$table.'.is_auto_prolong' => 1], ['>=', $table.'.prolong_months', 1]];
+    }
+
     const CONTROL_SENT_UNSIGNED = 'sent_unsigned';
     const CONTROL_NO_PARTY_SIGN = 'no_party_sign';
     const CONTROL_NO_OUR_COPY = 'no_our_copy';
@@ -239,6 +248,9 @@ class CmsContractQuery extends CmsActiveQuery
                 return $this->andWhere(['and',
                     self::stateCondition(CmsContract::STATE_ACTIVE, $table, $now),
                     [$table.'.is_auto_prolong' => 1],
+                    // The same condition as the daily job prolongs by: without a positive period nothing is prolonged,
+                    // so there is no prolongation to refuse (В8).
+                    self::autoProlongCondition($table),
                     ['not', [$table.'.end_at' => null]],
                     // A contract replaced before its term ends is not prolonged: nothing to refuse.
                     self::prolongableCondition($table),

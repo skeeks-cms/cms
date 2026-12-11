@@ -141,6 +141,30 @@ class CmsContractFile extends ActiveRecord
     }
 
     /**
+     * A where condition for a list of storage files (the common section
+     * «Файлы»): a file attached to contracts is listed only for an employee
+     * who sees one of them — the list gives the address and the preview of a
+     * file, so it follows the same rule as the download (storageFileDenied()).
+     * Files that are not a contract's are not this rule's business.
+     *
+     * @param string    $idColumn the column of the storage file id in the list query
+     * @param User|null $user     null — the current user
+     * @return array|string
+     */
+    public static function storageListCondition(string $idColumn, $user = null)
+    {
+        if (!CmsContract::ready()) {
+            return '1=1';
+        }
+        $seen = CmsContract::find()->forManager($user)->select(CmsContract::tableName().'.id');
+
+        return ['or',
+            ['not in', $idColumn, static::find()->select('storage_file_id')],
+            ['in', $idColumn, static::find()->select('storage_file_id')->andWhere(['cms_contract_id' => $seen])],
+        ];
+    }
+
+    /**
      * A file of a contract is removed only in the form of the contract (its
      * rule keeps the last confirmation of the signatures): the storage
      * section, a bulk action or other code do not remove it. The model

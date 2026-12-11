@@ -101,7 +101,7 @@ class ContractDaily
         }
 
         // 2. Auto-prolongation.
-        $prolongable = ['and', [$table.'.is_auto_prolong' => 1], ['>=', $table.'.prolong_months', 1]];
+        $prolongable = CmsContractQuery::autoProlongCondition($table);
         foreach ($this->each(CmsContract::find()->main()->andWhere([$table.'.status' => CmsContract::STATUS_ACTIVE])->andWhere($prolongable)->andWhere($over('end_at'))
             ->andWhere(CmsContractQuery::prolongableCondition($table))) as $contract) {
             $id = (int)$contract->id;
@@ -110,8 +110,13 @@ class ContractDaily
                 continue;
             }
             $result['prolonged']++;
+            // The actual last day: a contract that is to be replaced acts up to the day before the new one (В8).
+            $fresh = CmsContract::findOne($id);
+            $last = $fresh ? $fresh->getLastDay() : null;
             $result['notified'] += $this->notify($contract, self::KIND_PROLONGED,
-                'Договор продлён автоматически по '.CmsContract::formatDay($end), 'contract.prolonged:'.$id.':'.$end);
+                'Договор продлён автоматически по '.CmsContract::formatDay($end)
+                .($last !== null && $last < $end ? ', но действует по '.CmsContract::formatDay($last).': дальше его заменяет другой договор' : ''),
+                'contract.prolonged:'.$id.':'.$end);
         }
 
         // 3. The term is over and nothing prolongs it.
@@ -137,7 +142,9 @@ class ContractDaily
         // 5. Sent and not signed: after 7 days, then once every 7 days (the step is a part of the key).
         $step = self::UNSIGNED_DAYS * $day;
         // Child documents too (a sent agreement waits for its signatures); the text names what was sent.
-        $unsigned = CmsContract::find()->control(CmsContractQuery::CONTROL_SENT_UNSIGNED, $now)->andWhere(['<=', $table.'.sent_at', $now - $step])
+        // A replaced contract no longer waits for signatures: it stays in the control list, the reminders stop (В9).
+        $unsigned = CmsContract::find()->control(CmsContractQuery::CONTROL_SENT_UNSIGNED, $now)
+            ->andWhere(['not', CmsContractQuery::stateCondition(CmsContract::STATE_REPLACED, $table, $now)])->andWhere(['<=', $table.'.sent_at', $now - $step])
             ->andWhere(['>', $table.'.sent_at', $now - (self::UNSIGNED_WINDOW_DAYS + 1) * $day]);
         foreach ($this->each($unsigned) as $contract) {
             $id = (int)$contract->id;

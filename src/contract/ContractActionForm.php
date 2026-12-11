@@ -65,8 +65,8 @@ class ContractActionForm extends Model
     /** @var string «Чем подтверждается» of the second signature, PROOF_* */
     public $proof = self::PROOF_FILE;
 
-    // «Прикрепить файл»: the text of the contract unless $other; $role is for code, a person does not choose it
-    public $role = CmsContractFile::ROLE_DRAFT;
+    // «Прикрепить файл»: the text of the contract unless $other. There is no role to choose: a file attached as
+    // «scan» would be a confirmation of the signatures — a signed copy comes with a signature mark.
 
     /** @var bool|int|string «Это не текст договора»: the files get the role «Другое» */
     public $other;
@@ -118,7 +118,6 @@ class ContractActionForm extends Model
             [['files'], 'validateSentFile', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['files'], 'required', 'message' => 'Прикрепите файл.', 'when' => $is(ContractService::ACTION_ATTACH, ContractService::ACTION_ATTACH_SIGNED), 'whenClient' => $never],
             [['other'], 'boolean'],
-            [['role'], 'in', 'range' => array_keys(CmsContractFile::roles())],
             [['proof'], 'in', 'range' => array_keys(self::proofs())],
             [['sign_our'], 'boolean'],
             [['sign_our'], 'validateSignWithSend', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
@@ -147,7 +146,7 @@ class ContractActionForm extends Model
     /** «Какой файл отправлен» — only a file of this contract. */
     public function validateStorageFile($attribute)
     {
-        if ($this->contract && !$this->contract->ownsStorageFile((int)$this->{$attribute})) {
+        if ($this->contract && !$this->contract->isSendableFile((int)$this->{$attribute})) {
             $this->addError($attribute, CmsContract::FOREIGN_FILE_ERROR);
         }
     }
@@ -326,7 +325,6 @@ class ContractActionForm extends Model
             'side' => 'Кто заявил отказ',
             'ends_at' => 'Договор действует до',
             'reason' => 'Причина',
-            'role' => 'Что это за файл',
             'other' => 'Это не текст договора',
             'proof' => 'Чем подтверждается',
             'sign_our' => 'Подписан нами при отправке',
@@ -338,7 +336,8 @@ class ContractActionForm extends Model
     {
         $options = [];
         foreach ($this->contract->contractFiles as $file) {
-            if ($file->storageFile && $file->role !== CmsContractFile::ROLE_OTHER) {
+            // The selection of the service (CmsContract::sendableFiles()): not «Другое», not a copy signed with other sides.
+            if ($file->storageFile && $file->role !== CmsContractFile::ROLE_OTHER && !$file->isStale) {
                 $options[(int)$file->storage_file_id] = CmsContractFile::kindName($file->role).': '.($file->storageFile->original_name ?: $file->storageFile->fileName);
             }
         }
@@ -389,7 +388,7 @@ class ContractActionForm extends Model
                 $service->unreplace($this->contract);
                 break;
             case ContractService::ACTION_ATTACH:
-                $service->attach($this->contract, $this->files, $this->other ? CmsContractFile::ROLE_OTHER : (string)$this->role);
+                $service->attach($this->contract, $this->files, $this->other ? CmsContractFile::ROLE_OTHER : CmsContractFile::ROLE_DRAFT);
                 break;
             case ContractService::ACTION_ATTACH_SIGNED:
                 $service->attachSigned($this->contract, $this->files);

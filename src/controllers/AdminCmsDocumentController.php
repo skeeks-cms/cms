@@ -1318,6 +1318,19 @@ $("body").off("click.sxDocumentDataRowsRemove").on("click.sxDocumentDataRowsRemo
 JS
         );
 
+        // The basis stored in the document may be a contract the employee does not see (Д1-11, Б1): its number and
+        // date are not put into the form then — the fields are replaced by a note and the stored basis stays as it
+        // is on save (ShopDocument keeps the keys a form does not send). The printed form prints it as before.
+        $basisHidden = false;
+        if (!$model->isNewRecord && class_exists('\skeeks\cms\shop\contract\BillContracts') && method_exists('\skeeks\cms\shop\contract\BillContracts', 'documentDataFor')) {
+            $basisHidden = \skeeks\cms\shop\contract\BillContracts::documentDataFor($model, (array)$model->document_data)[1];
+        }
+        $basisNote = Html::tag('div', Html::tag('div',
+            Html::tag('label', 'Основание', ['class' => 'control-label'])
+            .Html::tag('p', 'Договор, который вам недоступен. В документе он печатается; изменить основание может сотрудник с доступом к договору.',
+                ['class' => 'sx-collection-cell__secondary']),
+            ['class' => 'col-md-12 form-group']), ['class' => 'row']);
+
         $html = '';
         if ($model->type == ShopDocument::TYPE_UPD) {
             $html .= Html::tag('h4', 'УПД');
@@ -1337,11 +1350,11 @@ JS
                     'inputOptions' => ['placeholder' => 'Если не указан — адрес покупателя'],
                 ]).'</div>'.
                 '</div>'.
-                '<div class="row">'.
+                ($basisHidden ? $basisNote : '<div class="row">'.
                 '<div class="col-md-4">'.$control('Вид документа-основания', ['upd', 'base_document_name'], ['default' => 'Счет']).'</div>'.
                 '<div class="col-md-4">'.$control('Номер документа-основания', ['upd', 'base_document_number']).'</div>'.
                 '<div class="col-md-4">'.$control('Дата документа-основания', ['upd', 'base_document_date'], ['type' => 'date']).'</div>'.
-                '</div>'.
+                '</div>').
                 $control('Дополнительные сведения об основании передачи', ['upd', 'base_document'], ['type' => 'textarea']).
                 $control('Данные о транспортировке и грузе', ['upd', 'transport_info'], ['type' => 'textarea']).
                 '<div class="row">'.
@@ -1360,7 +1373,7 @@ JS
                 '</div>'.
                 '<div class="row">'.
                 '<div class="col-md-4">'.$control('Транспортная накладная', ['waybill', 'transport_document']).'</div>'.
-                '<div class="col-md-4">'.$control('Основание', ['waybill', 'base_document']).'</div>'.
+                '<div class="col-md-4">'.($basisHidden ? $basisNote : $control('Основание', ['waybill', 'base_document'])).'</div>'.
                 '<div class="col-md-4">'.$control('Вид операции', ['waybill', 'operation_type']).'</div>'.
                 '</div>';
         } elseif ($model->type == ShopDocument::TYPE_INVOICE_FACTURE) {

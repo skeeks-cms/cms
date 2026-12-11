@@ -194,6 +194,9 @@ JS
                             $query = $event->sender->dataProvider->query;
 
                             $query->andWhere(['cms_site_id' => \Yii::$app->skeeks->site->id]);
+                            // A file of a contract the employee does not see is not listed: the list would give its
+                            // address and preview, which the download of the same file refuses (Д1-11, В11).
+                            $query->andWhere(\skeeks\cms\models\CmsContractFile::storageListCondition(\skeeks\cms\models\StorageFile::tableName().'.id'));
 
                             /*/**
                              * @var $query ActiveQuery

@@ -127,7 +127,9 @@ class CmsContract extends ActiveRecord
 
     /**
      * @var string the role of $newFiles set by code; a person never chooses it
-     * (newFilesResolvedRole()): the form has only $newFilesOther
+     * (newFilesResolvedRole()): the form has only $newFilesOther. Not a safe
+     * attribute — a request cannot fill it (a project sent as «scan» would
+     * be a confirmation of the signatures)
      */
     public $newFilesRole = CmsContractFile::ROLE_DRAFT;
 
@@ -135,9 +137,11 @@ class CmsContract extends ActiveRecord
     public $newFilesOther;
 
     /**
-     * Files already attached, as the form sends them: storage file id => a
-     * role (the file moves to it) or FILE_DELETE (the file is removed). A file
-     * that is not named stays as it is.
+     * Files already attached, as the form sends them: storage file id =>
+     * FILE_DELETE (the file is removed). Nothing else is taken from a request:
+     * a role of a file is set by the action that attached it and never changed
+     * by a form. A file that is not named stays as it is; only the files the
+     * contract had before the save are removed (_saveFormFiles()).
      *
      * @var array|null
      */
@@ -169,8 +173,8 @@ class CmsContract extends ActiveRecord
     /** A sending by mail or on paper is marked only with a file: the mark records what exactly was sent. */
     const SENT_FILE_ERROR = 'Приложите файл договора: отметка фиксирует, что именно отправлено.';
 
-    /** A sending through ЭДО: the document is at the operator, so the operator is enough; otherwise a file. */
-    const SENT_EDO_ERROR = 'Укажите оператора ЭДО или приложите файл.';
+    /** A sending through ЭДО always names its operator — with a file too: without one it confirms nothing. */
+    const SENT_EDO_ERROR = 'Укажите оператора ЭДО.';
 
     /** The field of an ЭДО document: its number at the operator or a link to it — optional (owner's decision 11.12.2026). */
     const EDO_DOCUMENT_LABEL = 'Номер или ссылка на документ';
@@ -552,8 +556,9 @@ class CmsContract extends ActiveRecord
      * permission is for one save — afterSave() takes it back, and the service
      * also does when the save did not happen (endTransition()).
      */
-    public function allowTransition(): self
+    public function allowTransition(\skeeks\cms\contract\ContractService $service): self
     {
+        // Not a lever for any code: the permission is taken by the service of the contracts, with itself as the key.
         $this->_transition = true;
 
         return $this;
@@ -563,6 +568,9 @@ class CmsContract extends ActiveRecord
     {
         $this->_transition = false;
     }
+
+    /** The database lacks a column of step Д1-10: what depends on it is refused, not done halfway. */
+    const NOT_MIGRATED_ERROR = 'База не обновлена до конца (не применены миграции договоров от 11.12.2026): действие недоступно. Обратитесь к администратору.';
 
     /**
      * What only ContractService writes: the marks of sending, signatures,
@@ -621,6 +629,26 @@ class CmsContract extends ActiveRecord
         if (!$this->_transition && ($changed = $this->changedServiceAttributes())) {
             throw new \yii\base\InvalidCallException('CmsContract: '.implode(', ', $changed).' are written only by contract\\ContractService.');
         }
+        // В1: the start of an acting replacer stays — past the rules too (the term changed by an agreement goes
+        // through ContractService::changeParentTerm(), which asks the same before it saves).
+        if (!$insert && $this->isAttributeChanged('start_at', false) && $this->startChangeError($this->start_at ? (int)$this->start_at : null)) {
+            throw new \yii\base\UserException(self::REPLACER_START_ERROR);
+        }
+        // …and the status: save(false) never makes a stored contract active, refused or terminated, and never
+        // enters a new one as active without its confirmation and requisites (validateStatus, validateSignProof
+        // and validateRequisites say the same to a form).
+        if (!$this->_transition) {
+            if (!$insert && $this->isAttributeChanged('status', false)) {
+                throw new \yii\base\InvalidCallException('CmsContract: the status is changed only by contract\\ContractService.');
+            }
+            if ($insert && $this->status !== self::STATUS_DRAFT && ($this->status !== self::STATUS_ACTIVE || $this->signProofError() || $this->requisitesError())) {
+                throw new \yii\base\InvalidCallException('CmsContract: a new contract is a draft, or an active one with its confirmation and requisites.');
+            }
+            // В12: a change of a side needs the columns that mark the earlier confirmations.
+            if (!$insert && !$this->parent_id && $this->sidesChanged($this->oldSideAttributes()) && !self::proofColumnsReady() && $this->hasAnyProofRecords()) {
+                throw new \yii\base\UserException(self::NOT_MIGRATED_ERROR);
+            }
+        }
         // A contract entered as active at once is a signed one: its requisites are fixed as at a signature.
         if ($insert && $this->status === self::STATUS_ACTIVE && !$this->snapshot_at) {
             $this->ensureSnapshot();
@@ -646,6 +674,26 @@ class CmsContract extends ActiveRecord
     public function transactions()
     {
         return [self::SCENARIO_DEFAULT => self::OP_INSERT | self::OP_UPDATE];
+    }
+
+    /**
+     * Two drafts saved at the same moment may both pass validateReplaces():
+     * the unique index of m261211_140000 refuses the second one, and it is
+     * told as the same error of the field, not as a failure of the database.
+     */
+    public function save($runValidation = true, $attributeNames = null)
+    {
+        try {
+            return parent::save($runValidation, $attributeNames);
+        } catch (\yii\db\IntegrityException $e) {
+            if (strpos($e->getMessage(), 'cms_contract__replaces_uniq') === false) {
+                throw $e;
+            }
+            $this->_transition = false;
+            $this->addError('replaces_contract_id', self::REPLACES_TAKEN_ERROR);
+
+            return false;
+        }
     }
 
     public function afterSave($insert, $changedAttributes)
@@ -675,6 +723,32 @@ class CmsContract extends ActiveRecord
      * client, or filled requisites of either side. Requisites put into an
      * empty field are a completion, not a change (the rule of Д1-8).
      */
+    /** The stored values of the side attributes that this save changes (as afterSave() gets them). */
+    protected function oldSideAttributes(): array
+    {
+        $old = [];
+        foreach (['cms_company_id', 'cms_user_id', 'our_contractor_id', 'contractor_id'] as $attribute) {
+            if ($this->isAttributeChanged($attribute, false)) {
+                $old[$attribute] = $this->getOldAttribute($attribute);
+            }
+        }
+
+        return $old;
+    }
+
+    /** `stale_at` of the files and the sendings is there (m261211_110000). */
+    public static function proofColumnsReady(): bool
+    {
+        return self::hasColumn('stale_at', CmsContractFile::tableName()) && self::hasColumn('stale_at', CmsContractSend::tableName());
+    }
+
+    /** The contract has signed copies or sendings — what a change of the sides must mark. */
+    public function hasAnyProofRecords(): bool
+    {
+        return CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'role' => CmsContractFile::SIGNED_ROLES])->exists()
+            || CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$this->id])->exists();
+    }
+
     protected function sidesChanged(array $changedAttributes): bool
     {
         foreach (['cms_company_id', 'cms_user_id', 'our_contractor_id', 'contractor_id'] as $attribute) {
@@ -768,12 +842,13 @@ class CmsContract extends ActiveRecord
             [['our_contractor_id', 'contractor_id'], 'validateContractor'],
             [['contractor_id'], 'validateRequisites', 'skipOnEmpty' => false],
             [['replaces_contract_id'], 'validateReplaces'],
+            [['start_at'], 'validateStartAt', 'skipOnEmpty' => false],
 
             [['newFiles'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
             [['newFiles'], 'validateNewFiles'],
-            [['newFilesRole'], 'in', 'range' => array_keys(CmsContractFile::roles())],
             [['newFilesOther'], 'boolean'],
-            [['fileRoles'], 'filter', 'filter' => static fn($value) => is_array($value) ? $value : null],
+            // Only removals: a role named for a file is dropped here, whatever it is.
+            [['fileRoles'], 'filter', 'filter' => static fn($value) => self::fileRemovals($value)],
             // After the files of the form are known: a file and the mark may come in one request.
             // «!»: validated, never filled from a request (the mark itself is written by ContractService).
             [['!signed_party_at'], 'validateSignProof', 'skipOnEmpty' => false],
@@ -839,15 +914,13 @@ class CmsContract extends ActiveRecord
     {
         $roles = [];
         if (!$this->isNewRecord) {
-            $changes = is_array($this->fileRoles) ? $this->fileRoles : [];
+            $removed = self::fileRemovals($this->fileRoles) ?: [];
             // A copy attached before the sides were changed confirms nothing (owner's decision 11.12.2026).
             foreach (CmsContractFile::find()->select(['storage_file_id', 'role'])->andWhere(['cms_contract_id' => (int)$this->id])
                          ->andWhere(CmsContractFile::actualCondition())->asArray()->all() as $row) {
-                $change = (string)($changes[(int)$row['storage_file_id']] ?? '');
-                if ($change === self::FILE_DELETE) {
-                    continue;
+                if (!isset($removed[(int)$row['storage_file_id']])) {
+                    $roles[] = (string)$row['role'];
                 }
-                $roles[] = isset(CmsContractFile::roles()[$change]) ? $change : (string)$row['role'];
             }
         }
         if (array_filter((array)$this->newFiles, static fn($one) => is_string($one) && $one !== '')) {
@@ -861,6 +934,28 @@ class CmsContract extends ActiveRecord
                 ->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
                 ->andWhere(CmsContractSend::actualCondition())
                 ->andWhere(CmsContractSend::edoDocumentCondition())->exists();
+    }
+
+    /**
+     * What a form may ask about attached files: only removals. Roles are
+     * never taken from a request — a project turned into «scan» would confirm
+     * the signatures.
+     *
+     * @return array|null storage file id => FILE_DELETE
+     */
+    public static function fileRemovals($value): ?array
+    {
+        if (!is_array($value)) {
+            return null;
+        }
+        $removals = [];
+        foreach ($value as $id => $command) {
+            if ($command === self::FILE_DELETE && (int)$id > 0) {
+                $removals[(int)$id] = self::FILE_DELETE;
+            }
+        }
+
+        return $removals ?: null;
     }
 
     /** The one refusal of a second signature without a confirmation: the form, the windows and the service say it. */
@@ -957,6 +1052,12 @@ class CmsContract extends ActiveRecord
                 $this->addError($sideChanged ? $attribute : 'contractor_id', 'У договора есть приложения или соглашения: стороны не меняются.');
                 return;
             }
+            // A replacement is within one side: a contract another one replaces keeps its side (the other
+            // contract is not named — the employee may not see it).
+            if ($sideChanged && $this->getReplacedBy()->exists()) {
+                $this->addError($attribute, self::REPLACED_SIDE_ERROR);
+                return;
+            }
             // A service is provided to the client of its contract (CmsDeal::validateContract()).
             if ($sideChanged && CmsDeal::hasContractColumn() && $this->getDeals()->exists()) {
                 $this->addError($attribute, 'По договору оказываются услуги: сторона не меняется. Сначала уберите договор из услуг.');
@@ -990,8 +1091,13 @@ class CmsContract extends ActiveRecord
      */
     public function requisitesError(): ?string
     {
+        // A child document is signed and sent by the sides of its contract (owner's decision 11.12.2026, В3):
+        // the actual requisites and the snapshot of the parent are asked, not the copy the child took when it
+        // was saved.
         if ($this->parent_id) {
-            return null;
+            $parent = self::findOne((int)$this->parent_id);
+
+            return $parent && !$parent->parent_id ? $parent->requisitesError() : null;
         }
         if (!$this->contractor_id && !$this->hasContractorSnapshot(self::SNAPSHOT_PARTY)) {
             return self::REQUISITES_PARTY_ERROR;
@@ -1039,9 +1145,46 @@ class CmsContract extends ActiveRecord
         }
     }
 
+    /** The link «Заменяет договор» of a contract whose side was changed points to a contract of the previous side. */
+    const REPLACES_SIDE_ERROR = 'Договор заменяет другой договор прежней стороны. Сначала уберите ссылку «Заменяет договор».';
+
+    /** The side of a contract that another contract replaces cannot be changed: the replacement is within one side. */
+    const REPLACED_SIDE_ERROR = 'Этот договор указан заменяемым в другом договоре: сторону изменить нельзя, пока та замена не убрана.';
+
+    /** A replacement that is not within one side and one site is never applied (ContractService::applyReplacement()). */
+    const REPLACEMENT_BROKEN_ERROR = 'Замена указана неверно: заменяемый договор не относится к этой стороне. Уберите ссылку «Заменяет договор» в договоре и повторите.';
+
+    /** One contract is replaced by one contract. */
+    const REPLACES_TAKEN_ERROR = 'Этот договор уже заменён другим договором.';
+
+    /**
+     * A replacement is within one side (the company, or the person client of a
+     * contract without a company), one site and between main contracts — the
+     * integrity of the link, whoever sees the other contract. The kind may
+     * differ: a contract of a new kind may replace one of an old kind.
+     */
+    public function replaceableBy(self $new): bool
+    {
+        if ((int)$this->id === (int)$new->id || $this->parent_id || $new->parent_id || (int)$this->cms_site_id !== (int)$new->cms_site_id) {
+            return false;
+        }
+
+        return $new->cms_company_id
+            ? (int)$this->cms_company_id === (int)$new->cms_company_id
+            : !$this->cms_company_id && (int)$new->cms_user_id > 0 && (int)$this->cms_user_id === (int)$new->cms_user_id;
+    }
+
     public function validateReplaces($attribute)
     {
+        $sideChanged = !$this->isNewRecord && ($this->isAttributeChanged('cms_company_id', false) || $this->isAttributeChanged('cms_user_id', false)
+                || $this->isAttributeChanged('cms_site_id', false));
         if (!$this->isNewRecord && !$this->isAttributeChanged($attribute, false)) {
+            // The link stays and the side changes: the link must still be within one side — checked whether
+            // the employee sees the other contract or not, and without naming it.
+            if ($sideChanged && (!($kept = self::findOne((int)$this->{$attribute})) || !$kept->replaceableBy($this))) {
+                $this->addError($attribute, self::REPLACES_SIDE_ERROR);
+            }
+
             return;
         }
         $query = self::find()->andWhere([self::tableName().'.id' => (int)$this->{$attribute}])->main();
@@ -1049,10 +1192,7 @@ class CmsContract extends ActiveRecord
             $query->forManager($worker);
         }
         $other = $query->one();
-        $same = $other && (int)$other->id !== (int)$this->id && ($this->cms_company_id
-                ? (int)$other->cms_company_id === (int)$this->cms_company_id
-                : !$other->cms_company_id && (int)$other->cms_user_id === (int)$this->cms_user_id);
-        if (!$same) {
+        if (!$other || !$other->replaceableBy($this)) {
             $this->addError($attribute, 'Заменить можно другой договор этой же стороны.');
             return;
         }
@@ -1062,7 +1202,7 @@ class CmsContract extends ActiveRecord
             $taken->andWhere(['!=', 'id', (int)$this->id]);
         }
         if ($taken->exists()) {
-            $this->addError($attribute, 'Этот договор уже заменён другим договором.');
+            $this->addError($attribute, self::REPLACES_TAKEN_ERROR);
             return;
         }
         if (!$this->isNewRecord) {
@@ -1086,6 +1226,38 @@ class CmsContract extends ActiveRecord
         }
     }
 
+    /**
+     * The start of an acting contract that has replaced another one is not
+     * changed (owner's decision 11.12.2026, В1): the old contract was ended
+     * on the day before this start, and nothing recalculates that day.
+     */
+    const REPLACER_START_ERROR = 'Этот договор заменил прежний, и прежний прекращён днём раньше его начала: дату начала изменить нельзя. '
+        .'Чтобы изменить её, верните договор в работу, отмените замену в карточке прежнего договора и подпишите договор заново.';
+
+    /** This acting contract has ended the contract it replaces (`replaced_end_at` of that one is its work). */
+    public function hasAppliedReplacement(): bool
+    {
+        return !$this->parent_id && $this->replaces_contract_id && self::hasColumn('replaced_end_at')
+            && in_array($this->isNewRecord ? $this->status : ($this->getOldAttribute('status') ?: $this->status), [self::STATUS_ACTIVE, self::STATUS_REFUSAL], true)
+            && self::find()->andWhere(['id' => (int)($this->getOldAttribute('replaces_contract_id') ?: $this->replaces_contract_id)])
+                ->andWhere(['not', ['replaced_end_at' => null]])->exists();
+    }
+
+    /** Why the start cannot become $start; null — it can. One rule for the form, the API and an agreement of the term. */
+    public function startChangeError(?int $start): ?string
+    {
+        $stored = $this->isNewRecord ? null : ((int)$this->getOldAttribute('start_at') ?: null);
+
+        return !$this->isNewRecord && $start !== $stored && $this->hasAppliedReplacement() ? self::REPLACER_START_ERROR : null;
+    }
+
+    public function validateStartAt($attribute)
+    {
+        if ($error = $this->startChangeError($this->start_at ? (int)$this->start_at : null)) {
+            $this->addError($attribute, $error);
+        }
+    }
+
     public function validateParentTerm($attribute)
     {
         if (!$this->parentStartAt && !$this->parentEndAt) {
@@ -1103,6 +1275,10 @@ class CmsContract extends ActiveRecord
         }
         if ($parent->status === self::STATUS_TERMINATED) {
             $this->addError($attribute, 'Основной договор расторгнут.');
+            return;
+        }
+        if ($this->parentStartAt && ($error = $parent->startChangeError((int)$this->parentStartAt))) {
+            $this->addError('parentStartAt', $error);
             return;
         }
         $start = (int)($this->parentStartAt ?: $parent->start_at);
@@ -1557,25 +1733,36 @@ class CmsContract extends ActiveRecord
      */
     public function sentFileError(bool $hasNewFiles, ?int $storageFileId, ?string $method = null, $edoOperator = null, $edoExternalId = null): ?string
     {
-        $edo = $method === CmsContractSend::METHOD_EDO;
-        if ($edo && self::isEdoDocument($edoOperator, $edoExternalId)) {
-            return null;
+        // Through ЭДО the operator is required on every path — with a file of the window, with the only file of
+        // the contract and without files (В5): the operator is what the sending is known by. A file is optional.
+        if ($method === CmsContractSend::METHOD_EDO) {
+            return self::isEdoDocument($edoOperator, $edoExternalId) ? null : self::SENT_EDO_ERROR;
         }
         if ($hasNewFiles || $storageFileId || $this->defaultSentFileId()) {
             return null;
         }
-        if ($this->sendableFiles()->exists()) {
-            return self::SENT_FILE_CHOOSE_ERROR;
-        }
 
-        return $edo ? self::SENT_EDO_ERROR : self::SENT_FILE_ERROR;
+        return $this->sendableFiles()->exists() ? self::SENT_FILE_CHOOSE_ERROR : self::SENT_FILE_ERROR;
     }
 
-    /** The files a sending may name by itself: everything but «Другое» (a power of attorney, letters are not the contract). */
+    /**
+     * The files a sending may name — the one selection for the file taken by
+     * itself, the list of the window and an id given by an API call (В6):
+     * files of this contract, not «Другое» (a power of attorney, letters are
+     * not the contract) and not a copy signed before the sides were changed
+     * (`stale_at`: it was made with another side). The history keeps showing
+     * every file with its mark.
+     */
     public function sendableFiles(): \yii\db\ActiveQuery
     {
         return CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id])->andWhere(['<>', 'role', CmsContractFile::ROLE_OTHER])
-            ->orderBy(['priority' => SORT_ASC, 'id' => SORT_ASC]);
+            ->andWhere(CmsContractFile::actualCondition())->orderBy(['priority' => SORT_ASC, 'id' => SORT_ASC]);
+    }
+
+    /** The storage file may be named as what was sent (sendableFiles()). */
+    public function isSendableFile(int $storageFileId): bool
+    {
+        return $storageFileId > 0 && $this->sendableFiles()->andWhere(['storage_file_id' => $storageFileId])->exists();
     }
 
     /**
@@ -1687,36 +1874,42 @@ class CmsContract extends ActiveRecord
     }
 
     /**
-     * After a save of the form: roles changed, files removed, new files attached with their role.
+     * After a save of the form: files removed, new files attached with the
+     * role of the action. The role of an attached file is never changed here.
+     *
+     * The save is a transaction and this row has just been written, so the
+     * row is locked: the final check of the confirmation sees what every
+     * change of the files left, and a refusal rolls the whole save back.
      *
      * @param \yii\base\Event|null $event EVENT_AFTER_INSERT or EVENT_AFTER_UPDATE
      */
     public function _saveFormFiles($event = null)
     {
-        $fileRoles = is_array($this->fileRoles) ? $this->fileRoles : [];
+        $removals = self::fileRemovals($this->fileRoles) ?: [];
         $newFiles = is_array($this->newFiles) ? $this->newFiles : [];
         $this->fileRoles = $this->newFiles = null;
+        // The files the contract had before this save: a file attached by the same request is not among them,
+        // so its id cannot be commanded by that request.
+        $removed = $removals ? CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'storage_file_id' => array_keys($removals)])->all() : [];
+        $confirmed = $removed && $this->status !== self::STATUS_DRAFT && $this->hasSignProof();
         // New files first: when the storage fails, nothing has been removed yet (a replaced scan stays).
         if ($newFiles) {
             $this->attachFiles($newFiles, $this->newFilesResolvedRole($event && $event->name === self::EVENT_AFTER_INSERT));
             $this->newFilesOther = null;
         }
-        if ($fileRoles) {
-            // Only files of this contract; an unknown role is ignored.
-            foreach (CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'storage_file_id' => array_map('intval', array_keys($fileRoles))])->all() as $file) {
-                $role = (string)($fileRoles[(int)$file->storage_file_id] ?? '');
-                if ($role === self::FILE_DELETE) {
-                    $storage = $file->storageFile;
-                    $file->delete();
-                    if ($storage) {
-                        $storage->delete();
-                    }
-                } elseif ($role !== $file->role && isset(CmsContractFile::roles()[$role])) {
-                    $file->role = $role;
-                    $file->save(false);
-                }
+        foreach ($removed as $file) {
+            $storage = $file->storageFile;
+            $file->delete();
+            if ($storage) {
+                $storage->delete();
             }
+        }
+        if ($removed) {
             unset($this->contractFiles);
+        }
+        // After every change of the files: a signed contract keeps its confirmation.
+        if ($confirmed && !$this->hasSignProof()) {
+            throw new \yii\base\UserException(self::SIGN_PROOF_KEEP_ERROR);
         }
     }
 

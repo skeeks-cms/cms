@@ -155,7 +155,7 @@ return new class {
             $contract->status = \skeeks\cms\models\CmsContract::STATUS_ACTIVE;
         }
         $contract->setAttributes($marks, false);
-        if (!$contract->allowTransition()->save(false)) {
+        if (!$contract->allowTransition(\skeeks\cms\contract\ContractService::instance())->save(false)) {
             throw new RuntimeException('contract is not saved');
         }
 

@@ -546,6 +546,20 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-11 (11.12.2026, the fixes of the release review; m261211_140000,
+m261211_150000). A replacement is within one side, one site and between main
+contracts (`CmsContract::replaceableBy()`), asked when the link or the side
+changes and again under the lock in `applyReplacement()`; one replacer per
+contract is a unique index. The role of a file never comes from a request
+(`fileRemovals()`, no safe `newFilesRole` / `role`); every action re-reads the
+contract under the lock; `save(false)` changes no status
+(`allowTransition(ContractService)`); through ЭДО the operator is required on
+every path; a sending names only `sendableFiles()`. Forms carry no ids of
+hidden records (`parent_id` of a stored child, `CONTRACT_KEEP` in the window
+«Договор услуги»), feed texts name no other record, the common list of files
+follows `CmsContractFile::storageListCondition()`. Without the columns of
+Д1-10 the dependent transitions are refused (`NOT_MIGRATED_ERROR`). Details —
+the skill, `references/crm-contracts.md`.
 Step Д1-10 (11.12.2026, four owner's decisions; m261211_110000). Replacement:
 when a contract with `replaces_contract_id` becomes active,
 `ContractService::applyReplacement()` writes `replaced_end_at` of the old one

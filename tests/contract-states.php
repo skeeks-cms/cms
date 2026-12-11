@@ -228,8 +228,11 @@ try {
     $stand->check(!$in($q::CONTROL_NO_OUR_COPY, $sent), 'с файлом «Подписан обеими сторонами» договор уходит из выборки');
     // The deadline to refuse the prolongation is `notice_days` before the end; the reminder starts `remind_days` before it.
     $prolonged = static fn(int $endInDays, array $more = []) => $stand->contract($more + $base + ['number' => 'К-П'.$endInDays.count($more), 'status' => CmsContract::STATUS_ACTIVE,
-        'start_at' => $today - 300 * $day, 'end_at' => $today + $endInDays * $day, 'is_auto_prolong' => 1, 'notice_days' => 30, 'remind_days' => 10]);
+        'start_at' => $today - 300 * $day, 'end_at' => $today + $endInDays * $day, 'is_auto_prolong' => 1, 'prolong_months' => 12, 'notice_days' => 30, 'remind_days' => 10]);
     $stand->check($in($q::CONTROL_REFUSAL_SOON, $prolonged(35)), '«Срок отказа близко»: до крайнего срока отказа меньше remind_days');
+    // Step Д1-11 (В8): the same condition as the daily job — without a positive period nothing is prolonged, nothing to refuse.
+    $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(35, ['prolong_months' => null])) && !$in($q::CONTROL_REFUSAL_SOON, $prolonged(35, ['prolong_months' => null, 'comment' => 'x'])),
+        '«Срок отказа близко»: автопродление без числа месяцев в выборку не попадает');
     $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(60)), 'срок отказа ещё далеко: не в выборке');
     $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(20)), 'срок отказа уже прошёл: не в выборке');
     $stand->check(!$in($q::CONTROL_REFUSAL_SOON, $prolonged(35, ['is_auto_prolong' => 0])), 'без автопродления отказываться не от чего: не в выборке');
@@ -265,7 +268,7 @@ try {
     }
     $form = $window($noFile, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_external_id' => 'doc-0']);
     $stand->check($form->apply() === false && $form->getFirstError('edo_operator') === CmsContract::SENT_EDO_ERROR && !$form->hasErrors('files')
-        && !$form->hasErrors('edo_external_id') && CmsContract::SENT_EDO_ERROR === 'Укажите оператора ЭДО или приложите файл.',
+        && !$form->hasErrors('edo_external_id') && CmsContract::SENT_EDO_ERROR === 'Укажите оператора ЭДО.',
         'окно: ЭДО без оператора и без файла — одна ошибка у оператора');
     $form = $window($noFile, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'other', 'edo_operator_name' => '']);
     $stand->check($form->apply() === false && $form->getFirstError('edo_operator_name') === CmsContract::SENT_EDO_ERROR, 'окно: «Другой» без названия — ошибка у названия оператора');
@@ -353,10 +356,20 @@ try {
     $stand->check($form->apply() === false && $form->hasErrors('files'), 'прикрепление без файла: ошибка у поля файла');
     $form = $attach($attachTo, ['files' => [$token('project.docx')]]);
     $stand->check($form->apply() === true && count($attachTo->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 1, 'прикрепление из карточки: роль по умолчанию — «Проект»');
+    // Step Д1-11 (Б3): a role never comes from a request — a file attached as «scan» would confirm the signatures.
     $form = $attach($attachTo, ['files' => [$token('scan.pdf')], 'role' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN]);
-    $stand->check($form->apply() === true && count($attachTo->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)) === 1, 'прикрепление из карточки с выбранной ролью «Скан»');
-    $form = $attach($attachTo, ['files' => [$token('x.pdf')], 'role' => 'made-up']);
-    $stand->check($form->apply() === false && $form->hasErrors('role'), 'неизвестная роль не принимается');
+    $stand->check($form->apply() === true && !$attachTo->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)
+        && count($attachTo->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 2 && !CmsContract::findOne((int)$attachTo->id)->hasSignProof(),
+        'окно «Прикрепить файл» с ролью «Скан» в запросе: роль не принята, файл — текст договора, подтверждением не стал');
+    $refusedRole = [];
+    foreach ([\skeeks\cms\models\CmsContractFile::ROLE_SCAN, \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH, \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_OUR, 'made-up'] as $role) {
+        try {
+            $service->attach($attachTo, [$token('x.pdf')], $role);
+            $refusedRole[] = $role;
+        } catch (ContractException $e) {
+        }
+    }
+    $stand->check($refusedRole === [] && count($attachTo->getContractFiles()->all()) === 2, 'служба: «Прикрепить файл» не даёт роли подписанного экземпляра и неизвестной роли');
     $stand->check((int)CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_FILE, 'sub_model_id' => $attachTo->id])->count() === 2,
         'каждое прикрепление — запись ленты «К договору прикреплён файл»');
     $stand->check($service->can(ContractService::ACTION_ATTACH, $attachTo) === $service->can(ContractService::ACTION_UPDATE, $attachTo), 'право прикрепления — как на правку договора');
@@ -484,8 +497,9 @@ try {
     $stand->check($old->save() && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 1 && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)) === 1,
         'обычная загрузка формой у действующего договора — текст договора');
     $old = $enter(['number' => 'СТ-3', 'newFiles' => [$token('scan.pdf')], 'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN]);
-    $stand->check($old->save() && $old->status === CmsContract::STATUS_ACTIVE && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN),
-        'форма: действующий договор со сканом сохраняется одним запросом ('.json_encode($old->errors, JSON_UNESCAPED_UNICODE).')');
+    $stand->check($old->save() && $old->status === CmsContract::STATUS_ACTIVE && !$old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)
+        && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)) === 1,
+        'форма: действующий договор с файлом сохраняется одним запросом; роль из запроса не принята — файл подписанный экземпляр ('.json_encode($old->errors, JSON_UNESCAPED_UNICODE).')');
     foreach (array_keys(CmsContract::childKinds()) as $kind) {
         $child = $enter(['number' => 'СТ-'.$kind, 'parent_id' => $old->id, 'child_kind' => $kind, 'newFiles' => '']);
         $refusedChild = !$child->save() && $child->getFirstError('newFiles') === $proofError;
@@ -493,19 +507,44 @@ try {
             'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH]);
         $stand->check($refusedChild && $child->save(), 'дочерний документ «'.$kind.'»: то же правило ('.json_encode($child->errors, JSON_UNESCAPED_UNICODE).')');
     }
-    // The last confirming file of a signed contract stays: not removed, not given another role; a replacement frees it.
-    $scanId = $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)[0];
+    // The last confirming file of a signed contract stays: not removed; a form never gives a file another role (Б3).
+    $scanId = $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)[0];
     $keepError = CmsContract::SIGN_PROOF_KEEP_ERROR;
-    foreach ([CmsContract::FILE_DELETE => 'удалить', \skeeks\cms\models\CmsContractFile::ROLE_OTHER => 'перевести в другую роль'] as $change => $what) {
-        $old->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$scanId => $change]]]);
-        $stand->check(!$old->save() && $old->getFirstError('newFiles') === $keepError && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN) === [$scanId],
-            'последний подтверждающий файл действующего договора нельзя '.$what);
+    $old->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$scanId => CmsContract::FILE_DELETE]]]);
+    $stand->check(!$old->save() && $old->getFirstError('newFiles') === $keepError && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH) === [$scanId],
+        'последний подтверждающий файл действующего договора нельзя удалить');
+    foreach ([\skeeks\cms\models\CmsContractFile::ROLE_OTHER, \skeeks\cms\models\CmsContractFile::ROLE_SCAN, \skeeks\cms\models\CmsContractFile::ROLE_DRAFT] as $role) {
+        $old->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$scanId => $role]]]);
+        $stand->check($old->save() && $old->fileRoles === null && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH) === [$scanId],
+            'форма не меняет роль прикреплённого файла (в запросе «'.$role.'»)');
     }
-    $old->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$scanId => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH]]]);
-    $stand->check($old->save() && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH) === [$scanId], 'сменить «Скан» на «Подписан обеими» можно: подтверждение остаётся');
+    // A new copy sent by the form with a role is the text of the contract: it does not let the old copy go.
     $old->load(['CmsContract' => ['newFiles' => [$token('new-scan.pdf')], 'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN, 'fileRoles' => [$scanId => CmsContract::FILE_DELETE]]]);
-    $stand->check($old->save() && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN)) === 1 && !$old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH),
-        'замена одним запросом: новый скан прикреплён, прежний файл удалён');
+    $stand->check(!$old->save() && $old->getFirstError('newFiles') === $keepError && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH) === [$scanId],
+        'форма: новый файл с ролью «Скан» в запросе подтверждением не считается — прежний экземпляр не удаляется');
+    $old = CmsContract::findOne((int)$old->id);
+    // The lawful way: «Подписанный экземпляр» of the card, then the old copy is removed.
+    $service->attachSigned($old, [$token('new-signed.pdf')]);
+    $old->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$scanId => CmsContract::FILE_DELETE]]]);
+    $stand->check($old->save() && count($old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)) === 1 && $old->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH) !== [$scanId]
+        && $old->hasSignProof(), 'замена экземпляра: новый — кнопкой «Подписанный экземпляр», прежний после этого удаляется формой');
+    // The whole attack of Б3: a project turned into a confirmation by the form, then both signatures without a copy.
+    $attack = $stand->contract($base + ['number' => 'К-РОЛЬ']);
+    $projectId = (int)$attack->attachFiles([$token('project.docx')], \skeeks\cms\models\CmsContractFile::ROLE_DRAFT)[0]->storage_file_id;
+    $attack->load(['CmsContract' => ['newFiles' => [$token('more.docx')], 'newFilesRole' => \skeeks\cms\models\CmsContractFile::ROLE_SCAN,
+        'fileRoles' => [$projectId => \skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH]]]);
+    $stand->check($attack->save() && $attack->newFilesRole === \skeeks\cms\models\CmsContractFile::ROLE_DRAFT
+        && count($attack->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 2 && !$attack->hasSignProof(),
+        'форма с ролями в запросе: проект остался проектом, новый файл — текст договора, подтверждения нет');
+    $service->signOur($attack, $today);
+    $refused = null;
+    try {
+        $service->signParty(CmsContract::findOne((int)$attack->id), $today);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $stand->check($refused === CmsContract::SIGN_PROOF_ERROR && CmsContract::findOne((int)$attack->id)->status === CmsContract::STATUS_DRAFT,
+        'после такой формы вторая подпись без экземпляра и ЭДО отклоняется: договор остаётся черновиком');
     // With an ЭДО number the files are free; a contract without any confirmation (entered before the rule) is edited freely.
     $byEdo = CmsContract::findOne((int)$noFile->id);
     $edoScan = $byEdo->attachFiles([$token('edo-scan.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_SCAN)[0];
@@ -522,12 +561,15 @@ try {
     $stand->check($plain->save() && $old->load(['CmsContract' => ['subject' => 'правка действующего', 'newFiles' => '']]) && $old->save(),
         'обычная правка договора подтверждения не спрашивает');
 
-    // 7c. Files of the form: the role of an attached file is changed or the file is removed; foreign files are not touched.
+    // 7c. Files of the form: an attached file is removed, its role is never changed (Б3); foreign files are not touched.
     $db->createCommand()->insert('{{%cms_contract_file}}', ['cms_contract_id' => $noFile->id, 'storage_file_id' => $storageFileId, 'role' => \skeeks\cms\models\CmsContractFile::ROLE_OTHER])->execute();
     $noFile->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$storageFileId => \skeeks\cms\models\CmsContractFile::ROLE_SCAN]]]);
-    $stand->check($noFile->save() && $noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN) === [$storageFileId], 'форма меняет роль прикреплённого файла');
+    $stand->check($noFile->save() && !$noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN) && in_array($storageFileId, $noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER), true),
+        'форма не превращает файл «Другое» в скан: роль из запроса отброшена');
     $noFile->load(['CmsContract' => ['fileRoles' => [$storageFileId => 'нет такой роли']]]);
-    $stand->check($noFile->save() && $noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN) === [$storageFileId], 'неизвестная роль не применяется');
+    $stand->check($noFile->save() && in_array($storageFileId, $noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER), true), 'неизвестная роль не применяется');
+    $stand->check(!in_array('newFilesRole', $noFile->safeAttributes(), true) && CmsContract::fileRemovals([5 => 'scan', 6 => CmsContract::FILE_DELETE, 'x' => CmsContract::FILE_DELETE, 7 => '']) === [6 => CmsContract::FILE_DELETE],
+        'newFilesRole из запроса не заполняется; из команд по файлам принимается только удаление');
     $foreignRows = (int)(new yii\db\Query())->from('{{%cms_contract_file}}')->where(['cms_contract_id' => $sent->id])->count('*', $db);
     $lonelyFile = $stand->contract($base + ['number' => 'К-Ф2']);
     $lonelyFile->load(['CmsContract' => ['fileRoles' => [$storageFileId => CmsContract::FILE_DELETE]]]);
@@ -641,7 +683,7 @@ try {
         $refused = $e->getMessage();
     }
     $partyFirst->refresh();
-    $stand->check($refused === CmsContract::SIGN_PROOF_ERROR && !$partyFirst->sent_at && !$partyFirst->signed_our_at && !$partyFirst->getSends()->exists()
+    $stand->check($refused === CmsContract::SENT_EDO_ERROR && !$partyFirst->sent_at && !$partyFirst->signed_our_at && !$partyFirst->getSends()->exists()
         && !$partyFirst->getContractFiles()->exists(), 'служба: то же — отказ, и отправка не осталась записанной (одна транзакция)');
     $form = $window($partyFirst, ContractService::ACTION_SENT, $edoInput + ['sign_our' => '1']);
     $ok = $form->apply();
@@ -728,7 +770,26 @@ try {
     $model = $formContract($bare, ['number' => 'Р-4', 'status' => CmsContract::STATUS_ACTIVE, 'newFiles' => [$token('signed.pdf')]]);
     $stand->check(!$model->save() && $model->getFirstError('contractor_id') === CmsContract::REQUISITES_PARTY_ERROR, 'договор без реквизитов сразу действующим не вносится');
     $appendix = $stand->contract(['parent_id' => $noReq->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => 'Р-3/1']);
-    $stand->check($appendix->requisitesError() === null, 'приложение берёт стороны у договора: своё правило реквизитов для него не дублируется');
+    // Step Д1-11 (В3, owner's decision 11.12.2026): a child document is signed and sent by the sides of its contract —
+    // without the requisites of the main contract neither a signature nor a sending of the child is marked.
+    $stand->check($appendix->requisitesError() === CmsContract::REQUISITES_PARTY_ERROR, 'В3: приложение к договору без реквизитов контрагента знает, чего не хватает основному договору');
+    $appendix->attachFiles([$token('app-text.pdf')], \skeeks\cms\models\CmsContractFile::ROLE_DRAFT);
+    $childRefusals = [];
+    foreach (['подпись наша' => fn() => $service->signOur(CmsContract::findOne((int)$appendix->id), $today),
+                 'подпись контрагента' => fn() => $service->signParty(CmsContract::findOne((int)$appendix->id), $today, [$token('app-scan.pdf')]),
+                 'отправка' => fn() => $service->markSent(CmsContract::findOne((int)$appendix->id), ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]),
+                 'отправка через ЭДО с подписью' => fn() => $service->markSent(CmsContract::findOne((int)$appendix->id), ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'sign_our' => true])] as $label => $mark) {
+        try {
+            $mark();
+            $childRefusals[$label] = null;
+        } catch (ContractException $e) {
+            $childRefusals[$label] = $e->getMessage();
+        }
+    }
+    $appendixNow = CmsContract::findOne((int)$appendix->id);
+    $stand->check(array_unique(array_values($childRefusals)) === [CmsContract::REQUISITES_PARTY_ERROR] && !$appendixNow->signed_our_at && !$appendixNow->signed_party_at
+        && !$appendixNow->sent_at && !$appendixNow->getSends()->exists(), 'В3: приложение к договору без реквизитов не подписывается ни одной стороной и не отправляется');
+    $stand->check($window($appendixNow, ContractService::ACTION_SIGN_OUR)->apply() === false, 'В3: окно подписи приложения отклоняет так же');
 
     // An old contract sent before the rule: the sides are fixed, the party is empty — it can be completed, not changed.
     $db->createCommand()->update(CmsContract::tableName(), ['sent_at' => $today - $day, 'send_method' => CmsContractSend::METHOD_EMAIL, 'snapshot_at' => $today - $day,
@@ -1025,8 +1086,8 @@ try {
         $refused = $e->getMessage();
     }
     $stand->check($refused === CmsContract::SIGN_PROOF_ERROR, 'смена сторон: вторая подпись со старым сканом и старым номером ЭДО отклоняется');
-    $window = new \skeeks\cms\contract\ContractActionForm(['contract' => CmsContract::findOne((int)$proofs->id), 'action' => ContractService::ACTION_SIGN_PARTY]);
-    $stand->check($window->needsProof(), 'смена сторон: окно второй подписи просит новое подтверждение');
+    $proofWindow = new \skeeks\cms\contract\ContractActionForm(['contract' => CmsContract::findOne((int)$proofs->id), 'action' => ContractService::ACTION_SIGN_PARTY]);
+    $stand->check($proofWindow->needsProof(), 'смена сторон: окно второй подписи просит новое подтверждение');
     // The refused attempt left its mark in the object only: the stored contract is read again.
     $proofs = CmsContract::findOne((int)$proofs->id);
     $service->signParty($proofs, $real, [$token('p-both-new.pdf')]);
@@ -1064,6 +1125,281 @@ try {
     $bareContract->load(['CmsContract' => ['contractor_id' => (string)$filled->id]]);
     $stand->check($bareContract->save() && CmsContract::findOne((int)$bareContract->id)->hasSignProof() && (int)CmsContract::findOne((int)$bareContract->id)->sent_at === $real
         && $feedCount($types::TYPE_PROOF_RESET, $bareContract) === 0, 'дозаполнение пустых реквизитов — не смена сторон: подтверждение и отправка на месте');
+
+    // 7j. Step Д1-11: the fixes of the release review.
+    $caught = static function (callable $call): ?string {
+        try {
+            $call();
+        } catch (\Throwable $e) {
+            return get_class($e).': '.$e->getMessage();
+        }
+
+        return null;
+    };
+    $is = static fn(?string $caught, string $class, string $text = ''): bool => $caught !== null && strpos($caught, $class) === 0 && ($text === '' || mb_strpos($caught, $text) !== false);
+    $fileRole = \skeeks\cms\models\CmsContractFile::class;
+
+    // Б2. A replacement is within one side: a contract of company Б never ends a contract of company А.
+    $sideA = $stand->company('замена: сторона А');
+    $partyA = $stand->contractor(['name' => 'ООО «Сторона замены А»'], $sideA);
+    $sideB = $stand->company('замена: сторона Б');
+    $partyB = $stand->contractor(['name' => 'ООО «Сторона замены Б»'], $sideB);
+    $baseA = ['cms_company_id' => $sideA->id, 'our_contractor_id' => $our->id, 'contractor_id' => $partyA->id];
+    $oldA = $stand->contract($baseA + ['number' => 'ЗС-СТАРЫЙ-А', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day]);
+    $moved = $stand->contract($baseA + ['number' => 'ЗС-НОВЫЙ']);
+    $moved->load(['CmsContract' => ['replaces_contract_id' => (string)$oldA->id]]);
+    $stand->check($moved->save(), 'заготовка: черновик стороны А заменяет договор стороны А');
+    $moved->load(['CmsContract' => ['cms_company_id' => (string)$sideB->id, 'contractor_id' => (string)$partyB->id]]);
+    $stand->check(!$moved->save() && $moved->getFirstError('replaces_contract_id') === CmsContract::REPLACES_SIDE_ERROR
+        && mb_strpos(json_encode($moved->errors, JSON_UNESCAPED_UNICODE), 'ЗС-СТАРЫЙ-А') === false
+        && (int)CmsContract::findOne((int)$moved->id)->cms_company_id === (int)$sideA->id,
+        'Б2: перенос черновика к другой компании с прежней ссылкой «Заменяет договор» не сохраняется, старый договор не назван');
+    // The same for an employee who does not see the old contract: the link is checked whoever sees it.
+    $stand->actAs($stand->worker);
+    $hiddenMove = CmsContract::findOne((int)$moved->id);
+    $hiddenMove->setAttributes(['cms_company_id' => (int)$sideB->id, 'contractor_id' => (int)$partyB->id], false);
+    $hiddenMove->validate(['replaces_contract_id']);
+    $stand->check($hiddenMove->getFirstError('replaces_contract_id') === CmsContract::REPLACES_SIDE_ERROR, 'Б2: то же для сотрудника, который старый договор не видит');
+    $stand->actAs($stand->admin);
+    // The incoming link: a contract another one replaces keeps its side.
+    $oldDraft = $stand->contract($baseA + ['number' => 'ЗС-СТАРЫЙ-ЧЕРН']);
+    $itsNew = $stand->contract($baseA + ['number' => 'ЗС-НОВЫЙ-2', 'replaces_contract_id' => $oldDraft->id]);
+    $oldDraft->load(['CmsContract' => ['cms_company_id' => (string)$sideB->id, 'contractor_id' => (string)$partyB->id]]);
+    $stand->check(!$oldDraft->save() && $oldDraft->getFirstError('cms_company_id') === CmsContract::REPLACED_SIDE_ERROR
+        && mb_strpos(json_encode($oldDraft->errors, JSON_UNESCAPED_UNICODE), 'ЗС-НОВЫЙ-2') === false, 'Б2: у договора, который указан заменяемым, сторона не меняется');
+    // The link got broken past the model (older data): the service asks again under the lock and stops the activation.
+    $db->createCommand()->update(CmsContract::tableName(), ['cms_company_id' => $sideB->id, 'contractor_id' => $partyB->id], ['id' => $moved->id])->execute();
+    $service->signOur(CmsContract::findOne((int)$moved->id), $real, [$token('zs-our.pdf')]);
+    foreach (['администратор' => $stand->admin, 'сотрудник без доступа к старому' => $stand->worker] as $who => $user) {
+        $stand->actAs($user);
+        $refusal = $caught(fn() => $service->signParty(CmsContract::findOne((int)$moved->id), $real, [$token('zs-both.pdf')]));
+        $after = CmsContract::findOne((int)$moved->id);
+        $stand->check($is($refusal, ContractException::class, CmsContract::REPLACEMENT_BROKEN_ERROR) && mb_strpos((string)$refusal, 'ЗС-СТАРЫЙ-А') === false
+            && $after->status === CmsContract::STATUS_DRAFT && !$after->signed_party_at && !$after->roleFileIds($fileRole::ROLE_SIGNED_BOTH)
+            && CmsContract::findOne((int)$oldA->id)->replacedLastDay === null && CmsContract::findOne((int)$oldA->id)->getState() === CmsContract::STATE_ACTIVE,
+            'Б2: вторая подпись договора Б со ссылкой на договор А ('.$who.') — отказ, переход отменён целиком, договор А действует');
+    }
+    $stand->actAs($stand->admin);
+    $siteOne = new CmsContract(['id' => 1, 'cms_site_id' => 1, 'cms_company_id' => 5]);
+    $stand->check(!$siteOne->replaceableBy(new CmsContract(['id' => 2, 'cms_site_id' => 2, 'cms_company_id' => 5]))
+        && $siteOne->replaceableBy(new CmsContract(['id' => 2, 'cms_site_id' => 1, 'cms_company_id' => 5]))
+        && !$siteOne->replaceableBy(new CmsContract(['id' => 2, 'cms_site_id' => 1, 'cms_company_id' => 5, 'parent_id' => 9]))
+        && !$siteOne->replaceableBy(new CmsContract(['id' => 1, 'cms_site_id' => 1, 'cms_company_id' => 5]))
+        && !(new CmsContract(['id' => 1, 'cms_site_id' => 1, 'cms_user_id' => 7, 'cms_company_id' => 5]))->replaceableBy(new CmsContract(['id' => 2, 'cms_site_id' => 1, 'cms_user_id' => 7])),
+        'Б2: замена — в пределах одного сайта, одной стороны и между основными договорами');
+
+    // В7. One contract is replaced by one: the database refuses a second link whatever the models checked.
+    if ($db->createCommand("SHOW INDEX FROM {{%cms_contract}} WHERE Key_name = 'cms_contract__replaces_uniq'")->queryOne()) {
+        $second = $stand->contract($baseA + ['number' => 'ЗС-ВТОРОЙ']);
+        $second->replaces_contract_id = (int)$oldDraft->id;
+        $stand->check($second->save(false) === false && $second->getFirstError('replaces_contract_id') === CmsContract::REPLACES_TAKEN_ERROR
+            && !CmsContract::findOne((int)$second->id)->replaces_contract_id, 'В7: вторая замена того же договора мимо проверки модели — отказ базы, показанный ошибкой поля');
+    } else {
+        echo "skip  индекса cms_contract__replaces_uniq нет: миграция m261211_140000 не применена\n";
+    }
+
+    // В2. An object read before another request changed the contract writes nothing.
+    $live = $stand->contract($base + ['number' => 'К-УСТАР']);
+    $live->attachFiles([$token('ustar.pdf')], $fileRole::ROLE_DRAFT);
+    $staleCopies = [CmsContract::findOne((int)$live->id), CmsContract::findOne((int)$live->id), CmsContract::findOne((int)$live->id), CmsContract::findOne((int)$live->id)];
+    $service->signOur($live, $today, [$token('ustar-our.pdf')]);
+    $service->signParty($live, $today, [$token('ustar-both.pdf')]);
+    $service->terminate($live, $today, 'проверка');
+    $sendsBefore = (int)$live->getSends()->count();
+    $filesBefore = (int)$live->getContractFiles()->count();
+    $refusals = [
+        $caught(fn() => $service->markSent($staleCopies[0], ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc'])),
+        $caught(fn() => $service->markSent($staleCopies[1], ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'sign_our' => true])),
+        $caught(fn() => $service->signOur($staleCopies[2], $today)),
+        $caught(fn() => $service->attach($staleCopies[3], [$token('ustar-late.pdf')])),
+    ];
+    $stand->check(count(array_filter($refusals, fn($one) => $is($one, ContractException::class))) === 4
+        && (int)$live->getSends()->count() === $sendsBefore && (int)$live->getContractFiles()->count() === $filesBefore
+        && CmsContract::findOne((int)$live->id)->status === CmsContract::STATUS_TERMINATED,
+        'В2: отправка (с подписью и без), подпись и файл по устаревшему объекту расторгнутого договора отклонены, ничего не записано');
+    // The requisites too are asked of the stored contract.
+    $bareCompany = $stand->company('реквизиты убраны');
+    $bareParty = $stand->contractor(['name' => 'ООО «Были реквизиты»'], $bareCompany);
+    $withReq = $stand->contract(['cms_company_id' => $bareCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $bareParty->id, 'number' => 'К-УСТАР-РЕКВ']);
+    $withReq->attachFiles([$token('rekv.pdf')], $fileRole::ROLE_DRAFT);
+    $staleReq = [CmsContract::findOne((int)$withReq->id), CmsContract::findOne((int)$withReq->id)];
+    $db->createCommand()->update(CmsContract::tableName(), ['contractor_id' => null], ['id' => $withReq->id])->execute();
+    $stand->check($is($caught(fn() => $service->markSent($staleReq[0], ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL])), ContractException::class, CmsContract::REQUISITES_PARTY_ERROR)
+        && $is($caught(fn() => $service->signOur($staleReq[1], $today)), ContractException::class, CmsContract::REQUISITES_PARTY_ERROR)
+        && !CmsContract::findOne((int)$withReq->id)->sent_at && !CmsContract::findOne((int)$withReq->id)->signed_our_at,
+        'В2: реквизиты проверяются по сохранённому договору — устаревший объект с реквизитами не отправляет и не подписывает');
+
+    // В4. The status of a stored contract is changed only by the service — save(false) too.
+    $direct = $stand->contract($base + ['number' => 'К-ПРЯМО']);
+    $direct->status = CmsContract::STATUS_ACTIVE;
+    $stand->check($is($caught(fn() => $direct->save(false)), \yii\base\InvalidCallException::class)
+        && CmsContract::findOne((int)$direct->id)->status === CmsContract::STATUS_DRAFT, 'В4: save(false) не делает сохранённый черновик действующим');
+    foreach ([CmsContract::STATUS_REFUSAL, CmsContract::STATUS_TERMINATED] as $status) {
+        $direct = CmsContract::findOne((int)$direct->id);
+        $direct->status = $status;
+        $stand->check($is($caught(fn() => $direct->save(false)), \yii\base\InvalidCallException::class), 'В4: save(false) не ставит статус «'.$status.'»');
+    }
+    $newActive = new CmsContract(['cms_site_id' => (int)Yii::$app->skeeks->site->id, 'cms_contract_type_id' => (int)$stand->type()->id, 'number' => 'К-ПРЯМО-2',
+        'status' => CmsContract::STATUS_ACTIVE] + $base);
+    $stand->check($is($caught(fn() => $newActive->save(false)), \yii\base\InvalidCallException::class)
+        && !CmsContract::find()->andWhere(['number' => 'К-ПРЯМО-2', 'cms_company_id' => $company->id])->exists(),
+        'В4: save(false) не вносит новый договор действующим без подтверждения');
+    $parameter = (new ReflectionMethod(CmsContract::class, 'allowTransition'))->getParameters()[0] ?? null;
+    $stand->check($parameter && !$parameter->isOptional() && (string)$parameter->getType() === ContractService::class, 'В4: разрешение на переход берёт только служба договоров (собой как ключом)');
+
+    // В5. Through ЭДО the operator is required on every path; the number or a link stays optional.
+    $noOperator = $stand->contract($base + ['number' => 'К-ЭДО-ОПЕР']);
+    $onlyFile = (int)$noOperator->attachFiles([$token('oper.pdf')], $fileRole::ROLE_DRAFT)[0]->storage_file_id;
+    $form = $window($noOperator, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO]);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_operator') === CmsContract::SENT_EDO_ERROR, 'В5: ЭДО без оператора с подставленным единственным файлом — отказ, ошибка у оператора');
+    $form = $window($noOperator, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'files' => [$token('oper-2.pdf')], 'sign_our' => '1']);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_operator') === CmsContract::SENT_EDO_ERROR, 'В5: ЭДО без оператора с файлом окна и подписью при отправке — отказ');
+    $stand->check($is($caught(fn() => $service->markSent(CmsContract::findOne((int)$noOperator->id), ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'storage_file_id' => $onlyFile])),
+            ContractException::class, CmsContract::SENT_EDO_ERROR)
+        && $is($caught(fn() => $service->markSent(CmsContract::findOne((int)$noOperator->id), ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'other', 'files' => [$token('oper-3.pdf')]])),
+            ContractException::class, CmsContract::SENT_EDO_ERROR)
+        && !$noOperator->getSends()->exists() && (int)$noOperator->getContractFiles()->count() === 1,
+        'В5: служба — ЭДО без оператора с названным файлом и с «Другой» без названия отклоняется, ни отправки, ни файла не осталось');
+    $form = $window($noOperator, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'sbis']);
+    $stand->check($form->apply() === true && (int)$noOperator->getSends()->one()->storage_file_id === $onlyFile && $noOperator->getSends()->one()->edo_external_id === null,
+        'В5: с оператором отправка через ЭДО принимается, номер документа по-прежнему необязателен');
+
+    // В6. One selection of the files a sending may name: not «Другое», not a copy signed with other sides.
+    $sideCompany = $stand->company('отправка после смены сторон');
+    $sideFirst = $stand->contractor(['name' => 'ООО «Первая сторона»'], $sideCompany);
+    $sideSecond = $stand->contractor(['name' => 'ООО «Вторая сторона»'], $sideCompany);
+    $resent = $stand->contract(['cms_company_id' => $sideCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $sideFirst->id, 'number' => 'К-ПЕРЕОТПР']);
+    $service->signOur($resent, $today, [$token('resent-our.pdf')]);
+    $service->signParty($resent, $today, [$token('resent-both.pdf')]);
+    $service->reopen($resent);
+    $resent = CmsContract::findOne((int)$resent->id);
+    $resent->load(['CmsContract' => ['contractor_id' => (string)$sideSecond->id]]);
+    $resent->save();
+    $resent = CmsContract::findOne((int)$resent->id);
+    $staleId = (int)$resent->roleFileIds($fileRole::ROLE_SIGNED_BOTH)[0];
+    $otherId = (int)$resent->attachFiles([$token('resent-other.pdf')], $fileRole::ROLE_OTHER)[0]->storage_file_id;
+    $stand->check($resent->defaultSentFileId() === null && !$resent->isSendableFile($staleId) && !$resent->isSendableFile($otherId)
+        && $window($resent, ContractService::ACTION_SENT)->contractFileOptions() === [],
+        'В6: экземпляры, подписанные с прежней стороной, и «Другое» новой стороне сами не отправляются и в списке окна их нет');
+    $stand->check($is($caught(fn() => $service->markSent(CmsContract::findOne((int)$resent->id), ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL])), ContractException::class, CmsContract::SENT_FILE_ERROR)
+        && $is($caught(fn() => $service->markSent(CmsContract::findOne((int)$resent->id), ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => $staleId])), ContractException::class, CmsContract::FOREIGN_FILE_ERROR)
+        && $is($caught(fn() => $service->markSent(CmsContract::findOne((int)$resent->id), ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'storage_file_id' => $otherId])), ContractException::class, CmsContract::FOREIGN_FILE_ERROR)
+        && !$resent->getSends()->exists(), 'В6: служба — явный ID устаревшего экземпляра или файла «Другое» отклоняется, почта без годного файла тоже');
+    $form = $window($resent, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => (string)$staleId]);
+    $stand->check($form->apply() === false && $form->hasErrors('storage_file_id') && count($resent->contractFiles) === 3 && array_filter($resent->contractFiles, fn($file) => $file->isStale),
+        'В6: окно отклоняет устаревший экземпляр; сам файл остаётся в карточке с пометкой');
+    $form = $window($resent, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EMAIL, 'files' => [$token('resent-new.pdf')]]);
+    $stand->check($form->apply() === true, 'В6: с новым файлом договор новой стороне отправляется');
+
+    // В12. A database without the columns of Д1-10: what depends on them is refused, not done halfway.
+    $columns = new ReflectionProperty(CmsContract::class, '_columns');
+    $columns->setAccessible(true);
+    $known = $columns->getValue();
+    $partial = $stand->contract(['cms_company_id' => $sideCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $sideFirst->id, 'number' => 'К-ЧАСТИЧНО']);
+    $service->signOur($partial, $today, [$token('partial-our.pdf')]);
+    $service->signParty($partial, $today, [$token('partial-both.pdf')]);
+    $service->reopen($partial);
+    $partialOld = $stand->contract(['cms_company_id' => $sideCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $sideFirst->id, 'number' => 'К-ЧАСТИЧНО-СТ',
+        'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 30 * $day]);
+    $partialNew = $stand->contract(['cms_company_id' => $sideCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $sideFirst->id, 'number' => 'К-ЧАСТИЧНО-Н',
+        'replaces_contract_id' => $partialOld->id]);
+    $service->signOur($partialNew, $today, [$token('pn-our.pdf')]);
+    try {
+        foreach ([\skeeks\cms\models\CmsContractFile::tableName().'.stale_at', CmsContractSend::tableName().'.stale_at'] as $missing) {
+            $columns->setValue(null, [$missing => false] + $known);
+            $changing = CmsContract::findOne((int)$partial->id);
+            $changing->load(['CmsContract' => ['contractor_id' => (string)$sideSecond->id]]);
+            $refusal = $caught(fn() => $changing->save());
+            $stand->check($is($refusal, \yii\base\UserException::class, CmsContract::NOT_MIGRATED_ERROR) && (int)CmsContract::findOne((int)$partial->id)->contractor_id === (int)$sideFirst->id,
+                'В12: без колонки '.$missing.' смена стороны договора с подтверждениями отклоняется, а не проходит молча');
+            $columns->setValue(null, $known);
+        }
+        $columns->setValue(null, [CmsContract::tableName().'.replaced_end_at' => false] + $known);
+        $refusal = $caught(fn() => $service->signParty(CmsContract::findOne((int)$partialNew->id), $today, [$token('pn-both.pdf')]));
+        $columns->setValue(null, $known);
+        $stand->check($is($refusal, ContractException::class, CmsContract::NOT_MIGRATED_ERROR) && CmsContract::findOne((int)$partialNew->id)->status === CmsContract::STATUS_DRAFT
+            && !CmsContract::findOne((int)$partialNew->id)->signed_party_at, 'В12: без колонки replaced_end_at заменяющий договор действующим не становится');
+        // A draft without confirmations and a contract that replaces nothing are not blocked by missing columns.
+        $columns->setValue(null, [\skeeks\cms\models\CmsContractFile::tableName().'.stale_at' => false, CmsContractSend::tableName().'.stale_at' => false,
+            CmsContract::tableName().'.replaced_end_at' => false] + $known);
+        $free = $stand->contract(['cms_company_id' => $sideCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $sideFirst->id, 'number' => 'К-ЧАСТИЧНО-СВ']);
+        $free->load(['CmsContract' => ['contractor_id' => (string)$sideSecond->id]]);
+        $okSave = $free->save();
+        $service->signOur($free, $today, [$token('free-our.pdf')]);
+        $service->signParty($free, $today, [$token('free-both.pdf')]);
+        $stand->check($okSave && CmsContract::findOne((int)$free->id)->status === CmsContract::STATUS_ACTIVE, 'В12: без колонок обычный договор (без подтверждений и замены) правится и подписывается как прежде');
+    } finally {
+        $columns->setValue(null, $known);
+    }
+    $changing = CmsContract::findOne((int)$partial->id);
+    $changing->load(['CmsContract' => ['contractor_id' => (string)$sideSecond->id]]);
+    $stand->check($changing->save() && !CmsContract::findOne((int)$partial->id)->hasSignProof(), 'В12: с колонками та же смена стороны проходит и снимает подтверждение');
+
+    // В1 (owner's decision 11.12.2026). The start of an acting contract that has replaced another one is not changed
+    // until the replacement is cancelled — by the form, past the rules, or by an agreement of the term.
+    $startOld = $stand->contract($baseA + ['number' => 'ЗС-НАЧАЛО-СТ', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 100 * $day]);
+    $startNew = $stand->contract($baseA + ['number' => 'ЗС-НАЧАЛО-Н', 'replaces_contract_id' => $startOld->id, 'start_at' => $real + 1 * $day, 'end_at' => $real + 300 * $day]);
+    $startNew->load(['CmsContract' => ['start_at' => (string)($real + 3 * $day)]]);
+    $stand->check($startNew->save(), 'В1: пока заменяющий договор — черновик, дата начала меняется свободно ('.json_encode($startNew->errors, JSON_UNESCAPED_UNICODE).')');
+    $service->signOur($startNew, $real, [$token('start-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$startNew->id), $real, [$token('start-both.pdf')]);
+    $oldLast = (int)CmsContract::findOne((int)$startOld->id)->replaced_end_at;
+    $acting = CmsContract::findOne((int)$startNew->id);
+    foreach ([$real + 10 * $day => 'позже', $real + 1 * $day => 'раньше'] as $moved => $where) {
+        $acting->load(['CmsContract' => ['start_at' => (string)$moved]]);
+        $stand->check(!$acting->save() && $acting->getFirstError('start_at') === CmsContract::REPLACER_START_ERROR
+            && mb_strpos(CmsContract::REPLACER_START_ERROR, 'ЗС-НАЧАЛО-СТ') === false && (int)CmsContract::findOne((int)$startNew->id)->start_at === $real + 3 * $day
+            && (int)CmsContract::findOne((int)$startOld->id)->replaced_end_at === $oldLast, 'В1: перенос начала действующего заменяющего договора ('.$where.') формой отклонён, даты обоих прежние');
+        $acting = CmsContract::findOne((int)$startNew->id);
+    }
+    $acting->start_at = $real + 10 * $day;
+    $stand->check($is($caught(fn() => $acting->save(false)), \yii\base\UserException::class, 'дату начала изменить нельзя'), 'В1: и мимо правил формы (save(false)) начало не переносится');
+    $acting = CmsContract::findOne((int)$startNew->id);
+    $acting->load(['CmsContract' => ['subject' => 'правка без даты', 'end_at' => (string)($real + 320 * $day)]]);
+    $stand->check($acting->save(), 'В1: прочая правка такого договора (предмет, окончание) проходит ('.json_encode($acting->errors, JSON_UNESCAPED_UNICODE).')');
+    $termAgreement = $stand->contract(['parent_id' => $startNew->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'number' => 'ЗС-ДС', 'status' => CmsContract::STATUS_ACTIVE]);
+    $stand->check($is($caught(fn() => $service->changeParentTerm($termAgreement, $real + 10 * $day, null)), ContractException::class, 'дату начала изменить нельзя')
+        && (int)CmsContract::findOne((int)$startNew->id)->start_at === $real + 3 * $day, 'В1: доп. соглашение о сроке начало такого договора не переносит');
+    $byForm = new CmsContract();
+    $byForm->load(['CmsContract' => ['parent_id' => (string)$startNew->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'cms_contract_type_id' => (string)$stand->type()->id,
+        'number' => 'ЗС-ДС-2', 'parentStartAt' => (string)($real + 10 * $day)]]);
+    $stand->check(!$byForm->validate() && $byForm->getFirstError('parentStartAt') === CmsContract::REPLACER_START_ERROR, 'В1: форма доп. соглашения с новым началом основного договора — отказ у поля');
+    $service->changeParentTerm($termAgreement, null, $real + 400 * $day);
+    $stand->check((int)CmsContract::findOne((int)$startNew->id)->end_at === $real + 400 * $day, 'В1: окончание срока доп. соглашением меняется как прежде');
+    // After the replacement is cancelled the start is free again.
+    $service->reopen(CmsContract::findOne((int)$startNew->id));
+    $service->unreplace(CmsContract::findOne((int)$startOld->id));
+    $freed = CmsContract::findOne((int)$startNew->id);
+    $freed->load(['CmsContract' => ['start_at' => (string)($real + 10 * $day)]]);
+    $stand->check($freed->save() && (int)CmsContract::findOne((int)$startNew->id)->start_at === $real + 10 * $day,
+        'В1: после возврата в работу и отмены замены дата начала меняется ('.json_encode($freed->errors, JSON_UNESCAPED_UNICODE).')');
+
+    // Б4. The feed of a main contract does not name an agreement its reader may not see.
+    $termMain = $stand->contract($base + ['number' => 'К-СРОК', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 30 * $day, 'end_at' => $real + 300 * $day,
+        'worker_id' => $stand->worker->id]);
+    $secret = $stand->contract(['parent_id' => $termMain->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'number' => 'ДС-СЕКРЕТ-77', 'status' => CmsContract::STATUS_ACTIVE,
+        'worker_id' => $stand->admin->id]);
+    $service->changeParentTerm($secret, null, $real + 500 * $day);
+    $termLog = CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_TERM_CHANGED, 'sub_model_id' => $termMain->id])->orderBy(['id' => SORT_DESC])->one();
+    $sees = static fn($user, CmsContract $one): bool => CmsContract::find()->forManager($user)->andWhere([CmsContract::tableName().'.id' => (int)$one->id])->exists();
+    $stand->check($sees($stand->worker, $termMain) && !$sees($stand->worker, $secret), 'заготовка: сотрудник видит основной договор и не видит соглашение');
+    $stand->check($termLog && mb_strpos((string)$termLog->comment, 'ДС-СЕКРЕТ-77') === false && mb_strpos((string)$termLog->comment, 'Срок изменён доп. соглашением: было') === 0
+        && (int)$termLog->data['addendum_id'] === (int)$secret->id && mb_strpos(json_encode($termLog->toArray(), JSON_UNESCAPED_UNICODE), 'ДС-СЕКРЕТ-77') === false,
+        'Б4: запись ленты основного договора о смене срока номер соглашения не хранит — только сроки и id в данных');
+    $renderer = new \skeeks\cms\log\ContractLogRenderer();
+    $stand->check(mb_strpos(implode(' ', $renderer->entry($termLog)->details), 'ДС-СЕКРЕТ-77') !== false, 'Б4: администратору лента называет соглашение ссылкой');
+    $stand->actAs($stand->worker);
+    $stand->check(mb_strpos(implode(' ', $renderer->entry($termLog)->details), 'ДС-СЕКРЕТ-77') === false, 'Б4: сотруднику, который соглашения не видит, оно не названо');
+    $stand->actAs($stand->admin);
+    // An entry written before the fix: the migration takes the number out of the stored text.
+    $oldLog = \skeeks\cms\contract\ContractFeed::write($termMain, \skeeks\cms\contract\ContractFeed::TYPE_TERM_CHANGED,
+        'Срок изменён доп. соглашением № ДС-СЕКРЕТ-78: было с 01.01.2026 по 31.12.2026, стало с 01.01.2026 по 31.12.2027', ['addendum_id' => (int)$secret->id]);
+    require_once Yii::getAlias('@skeeks/cms/migrations/m261211_150000__update_cms_log__contract_term_changed.php');
+    $fixLog = new m261211_150000__update_cms_log__contract_term_changed(['db' => $db, 'compact' => true]);
+    $fixLog->safeUp();
+    $fixLog->safeUp();
+    $stand->check((string)CmsLog::findOne((int)$oldLog->id)->comment === 'Срок изменён доп. соглашением: было с 01.01.2026 по 31.12.2026, стало с 01.01.2026 по 31.12.2027',
+        'Б4: у прежних записей миграция убирает номер соглашения из текста (повтор ничего не меняет)');
 
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');

@@ -188,13 +188,23 @@ class AdminCmsDealController extends BackendModelStandartController
                     return $this->model && CmsDeal::hasContractColumn();
                 },
                 'on initFormModels' => function (Event $event) {
-                    $form = new \yii\base\DynamicModel(['cms_contract_id' => $this->model->cms_contract_id ?: '']);
+                    // A linked contract the employee does not see is «оставить текущий» in the page — never its id (Б5).
+                    $hidden = $this->hasHiddenContract($this->model);
+                    $form = new \yii\base\DynamicModel(['cms_contract_id' => $hidden ? self::CONTRACT_KEEP : ($this->model->cms_contract_id ?: '')]);
                     $form->setAttributeLabels(['cms_contract_id' => 'Договор']);
-                    $form->addRule(['cms_contract_id'], 'integer');
+                    $form->addRule(['cms_contract_id'], 'match', ['pattern' => '/^(\d+|'.preg_quote(self::CONTRACT_KEEP, '/').')?$/', 'message' => 'Выберите договор из списка.']);
                     // The rule of the service itself: the same client, a main contract, one the employee may choose.
                     // Yii binds an inline rule to the form model (so it cannot be static): the service comes through `use`.
                     $deal = $this->model;
-                    $form->addRule(['cms_contract_id'], function ($attribute) use ($form, $deal) {
+                    $form->addRule(['cms_contract_id'], function ($attribute) use ($form, $deal, $hidden) {
+                        if ($form->{$attribute} === self::CONTRACT_KEEP) {
+                            // Resolved on the server: only a service that has a hidden contract keeps it.
+                            if (!$hidden) {
+                                $form->addError($attribute, 'Выберите договор из списка.');
+                            }
+
+                            return;
+                        }
                         $deal->cms_contract_id = (int)$form->{$attribute} ?: null;
                         if (!$deal->validate(['cms_contract_id'])) {
                             $form->addError($attribute, (string)$deal->getFirstError('cms_contract_id'));
@@ -205,6 +215,9 @@ class AdminCmsDealController extends BackendModelStandartController
                 'on beforeSave' => function (Event $event) {
                     $event->sender->isSaveFormModels = false;
                     $deal = $this->model;
+                    if ($event->sender->formModels['link']->cms_contract_id === self::CONTRACT_KEEP) {
+                        return;
+                    }
                     $deal->cms_contract_id = (int)$event->sender->formModels['link']->cms_contract_id ?: null;
                     if (!$deal->save(false, ['cms_contract_id'])) {
                         throw new \yii\base\UserException('Договор услуги не сохранён.');
@@ -782,13 +795,27 @@ class AdminCmsDealController extends BackendModelStandartController
         }
     }
 
+    /** The value of the window «Договор услуги» for a linked contract the employee does not see: «оставить текущий». */
+    const CONTRACT_KEEP = 'keep';
+
+    /** The service is under a contract the acting employee does not see. */
+    public function hasHiddenContract(CmsDeal $model): bool
+    {
+        // The stored link: the window may have put another value into the object while validating.
+        $id = (int)($model->getOldAttribute('cms_contract_id') ?: 0);
+        $contract = $id ? \skeeks\cms\models\CmsContract::findOne($id) : null;
+
+        return $contract !== null && !$this->seesContract($contract);
+    }
+
     /** \return array contract id => «Договор № 12 от 10.12.2026 — действует» of the client of the service */
     public function contractOptions(CmsDeal $model): array
     {
         $result = [];
-        // The linked contract the employee does not see stays the chosen value, unnamed: saving the window must not unlink it.
-        if ($model->cms_contract_id && $model->contract && !$this->seesContract($model->contract)) {
-            $result[(int)$model->cms_contract_id] = 'Текущий договор (вам недоступен)';
+        // The linked contract the employee does not see stays the chosen value, unnamed and without its id:
+        // saving the window must not unlink it, and the page must not carry the id of a hidden contract.
+        if ($this->hasHiddenContract($model)) {
+            $result[self::CONTRACT_KEEP] = 'Текущий договор (вам недоступен)';
         }
         foreach ($model->availableContracts()->orderBy([\skeeks\cms\models\CmsContract::tableName().'.id' => SORT_DESC])->all() as $contract) {
             $result[(int)$contract->id] = $contract->asText.' — '.mb_strtolower($contract->stateName);

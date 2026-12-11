@@ -248,6 +248,16 @@ try {
         $expect($code === '404', 'файл чужого договора: 404');
         [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$mine->id, 'file' => $foreignFile]);
         $expect($code === '404', 'файл другого договора под номером своего: 404');
+        // Д1-11 (В11): the common list of files gives an address and a preview — it follows the same rule.
+        $listed = static fn($user) => array_map('intval', CmsStorageFile::find()->andWhere(['id' => [$mineFile, $foreignFile]])
+            ->andWhere(CmsContractFile::storageListCondition(CmsStorageFile::tableName().'.id', $user))->select('id')->orderBy(['id' => SORT_ASC])->column());
+        $both = [$mineFile, $foreignFile];
+        sort($both);
+        $expect($listed($worker) === [$mineFile] && $listed($admin) === $both && $listed(null) === [$mineFile],
+            'В11: общий список файлов — файл своего договора есть, файла чужого договора нет (администратору видны оба)');
+        $plainFile = (int)CmsStorageFile::find()->andWhere(['not in', 'id', CmsContractFile::find()->select('storage_file_id')])->select('id')->orderBy(['id' => SORT_DESC])->scalar();
+        $expect(!$plainFile || CmsStorageFile::find()->andWhere(['id' => $plainFile])->andWhere(CmsContractFile::storageListCondition(CmsStorageFile::tableName().'.id', $worker))->exists(),
+            'В11: файлы, не относящиеся к договорам, правило не задевает');
         $expect(CmsContractFile::storageFileDenied($foreignFile) && !CmsContractFile::storageFileDenied($mineFile),
             'общее скачивание хранилища: файл чужого договора закрыт, своего — нет');
 
@@ -271,10 +281,19 @@ try {
         $scan = (int)$signed->attachFiles([$stand->token('scan.pdf')], CmsContractFile::ROLE_SCAN)[0]->storage_file_id;
         $linked = static fn() => CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$signed->id, 'storage_file_id' => $scan])->exists();
 
-        // The replacement fails in the storage: the old scan must stay.
+        // Д1-11 (Б3): a new file of the form with a role in the request is the text of the contract, not a scan —
+        // the last confirming copy is not let go by it.
         $model = $row($signed);
-        $token = $stand->token('new-scan.pdf');
-        $model->load(['CmsContract' => ['fileRoles' => [$scan => CmsContract::FILE_DELETE], 'newFiles' => [$token], 'newFilesRole' => CmsContractFile::ROLE_SCAN]]);
+        $model->load(['CmsContract' => ['fileRoles' => [$scan => CmsContract::FILE_DELETE], 'newFiles' => [$stand->token('fake-scan.pdf')], 'newFilesRole' => CmsContractFile::ROLE_SCAN]]);
+        $expect(!$model->save() && $linked() && $row($signed)->hasSignProof() && count($row($signed)->contractFiles) === 1,
+            'форма: новый файл с ролью «Скан» в запросе не заменяет последний подтверждающий экземпляр');
+
+        // The removal passes the check (a signed copy attached by the card stays), and the upload of a new file
+        // fails in the storage: the save is one transaction — the old scan must stay.
+        \skeeks\cms\contract\ContractService::instance()->attachSigned($row($signed), [$stand->token('second-copy.pdf')]);
+        $model = $row($signed);
+        $token = $stand->token('new-text.pdf');
+        $model->load(['CmsContract' => ['fileRoles' => [$scan => CmsContract::FILE_DELETE], 'newFiles' => [$token]]]);
         $valid = $model->validate();
         @unlink((string)TemporaryUploads::path($token));
         $failed = false;
@@ -283,8 +302,10 @@ try {
         } catch (\Throwable $e) {
             $failed = true;
         }
-        $expect($valid && $failed, 'заготовка: замена скана прошла проверку, а загрузка нового файла сорвалась');
-        $expect($linked() && $row($signed)->hasSignProof(), 'сорванная замена не удаляет единственный скан');
+        $expect($valid && $failed, 'заготовка: удаление скана прошло проверку, а загрузка нового файла сорвалась');
+        $expect($linked() && $row($signed)->hasSignProof(), 'сорванное сохранение не удаляет скан');
+        // Back to one confirming file for the checks below.
+        CmsContractFile::deleteAll(['and', ['cms_contract_id' => (int)$signed->id], ['<>', 'storage_file_id', $scan]]);
 
         // Through the storage: the last confirmation is not removed.
         $refused = false;
@@ -299,10 +320,11 @@ try {
             [':name' => 'cms_contract_file__storage_file_id'])->queryScalar();
         $expect(in_array($rule, ['RESTRICT', 'NO ACTION'], true), 'внешний ключ файла договора на хранилище запрещает удаление (сейчас: '.$rule.')');
 
-        // A good replacement in one request still works.
+        // A good replacement: the new copy by «Подписанный экземпляр» of the card, then the old one is removed by the form.
+        \skeeks\cms\contract\ContractService::instance()->attachSigned($row($signed), [$stand->token('scan-2.pdf')]);
         $model = $row($signed);
-        $model->load(['CmsContract' => ['fileRoles' => [$scan => CmsContract::FILE_DELETE], 'newFiles' => [$stand->token('scan-2.pdf')], 'newFilesRole' => CmsContractFile::ROLE_SCAN]]);
-        $expect($model->save() && !$linked() && $row($signed)->hasSignProof(), 'исправная замена скана тем же запросом проходит');
+        $model->load(['CmsContract' => ['fileRoles' => [$scan => CmsContract::FILE_DELETE], 'newFiles' => '']]);
+        $expect($model->save() && !$linked() && $row($signed)->hasSignProof(), 'исправная замена: новый экземпляр кнопкой карточки, прежний удалён формой');
         $stand->actAs($worker);
     });
 
@@ -842,6 +864,127 @@ try {
         [, $card] = $request('cms/admin-cms-bill/view', ['pk' => (int)$bill->id]);
         $expect(mb_strpos($card, 'Договор №ОСН-СЧ-'.$uniq.' от 01.08.2026') !== false && mb_strpos($card, 'Основание записано при выставлении счёта и печатается') !== false,
             'договор расторгнут: карточка счёта показывает прежнее записанное основание и говорит, что оно печатается');
+    });
+
+    // --------------------------------------------------------------- Д1-11
+    $section('Д1-11. скрытые ID в формах, чужие реквизиты, номер договора в форме документа', function () use ($expect, $request, $stand, $admin, $worker, $access, $service, $row, $main, $addendum, $deal, $hidden, $uniq, $day, $db) {
+        $stand->actAs($worker);
+        $mainId = (int)$main->id;
+        $hasId = static fn(string $html, int $id): bool => (bool)preg_match('~value=(?:"|\\\\")'.$id.'(?:"|\\\\")~', $html);
+        // Б5. The form of his agreement to a contract he does not see does not carry the id of that contract.
+        [$code, $form] = $request('cms/admin-cms-contract/update', ['pk' => (int)$addendum->id]);
+        $expect($code === '200' && !$hasId($form, $mainId) && mb_strpos($form, 'CmsContract[parent_id]') === false,
+            'Б5: форма своего соглашения к недоступному договору не содержит его ID');
+        $request('cms/admin-cms-contract/update', ['pk' => (int)$addendum->id], ['CmsContract' => ['number' => 'ДС-'.$uniq, 'subject' => 'правка без parent_id', 'newFiles' => '']]);
+        $expect((int)$row($addendum)->parent_id === $mainId && $row($addendum)->subject === 'правка без parent_id', 'Б5: сохранение такой формы оставляет документ при своём договоре');
+        $stand->actAs($admin);
+        [, $newChild] = $request('cms/admin-cms-contract/create', ['CmsContract' => ['parent_id' => $mainId, 'child_kind' => CmsContract::CHILD_APPENDIX]]);
+        $expect($hasId($newChild, $mainId), 'Б5: новый документ, открытый из карточки договора сотрудником, который договор видит, свой договор называет');
+
+        // Б5. The window «Договор услуги»: a hidden current contract is «оставить текущий», never its id.
+        if (CmsDeal::hasContractColumn()) {
+            $db->createCommand()->insert('cms_deal', [
+                'created_at' => time(), 'start_at' => time(), 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type ORDER BY id LIMIT 1')->queryScalar(),
+                'cms_company_id' => $deal->id, 'name' => 'Услуга под скрытым договором '.$uniq, 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+                'is_active' => 1, 'is_auto' => 0, 'cms_contract_id' => $mainId, 'created_by' => (int)$worker->id,
+            ])->execute();
+            $serviceId = (int)$db->getLastInsertID();
+            $stand->actAs($worker);
+            [$code, $window] = $request('cms/admin-cms-deal/contract', ['pk' => $serviceId]);
+            $expect($code === '200' && !$hasId($window, $mainId) && mb_strpos($window, 'Текущий договор (вам недоступен)') !== false && $hasId(str_replace('keep', '999999001', $window), 999999001),
+                'Б5: окно «Договор услуги» — недоступный текущий договор без ID, значением «оставить текущий» ('.$code.')');
+            $request('cms/admin-cms-deal/contract', ['pk' => $serviceId], ['DynamicModel' => ['cms_contract_id' => 'keep']]);
+            $expect((int)$db->createCommand('SELECT cms_contract_id FROM cms_deal WHERE id = '.$serviceId)->queryScalar() === $mainId, 'Б5: POST «оставить текущий» договор услуги не меняет');
+            // «Оставить текущий» is resolved on the server: a service without a hidden contract does not take it.
+            $db->createCommand()->insert('cms_deal', [
+                'created_at' => time(), 'start_at' => time(), 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type ORDER BY id LIMIT 1')->queryScalar(),
+                'cms_company_id' => $deal->id, 'name' => 'Услуга без договора '.$uniq, 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+                'is_active' => 1, 'is_auto' => 0, 'created_by' => (int)$worker->id,
+            ])->execute();
+            $freeId = (int)$db->getLastInsertID();
+            [, $window] = $request('cms/admin-cms-deal/contract', ['pk' => $freeId]);
+            $expect(mb_strpos($window, 'Текущий договор (вам недоступен)') === false, 'Б5: у услуги без скрытого договора варианта «оставить текущий» нет');
+            $request('cms/admin-cms-deal/contract', ['pk' => $freeId], ['DynamicModel' => ['cms_contract_id' => 'keep']]);
+            $request('cms/admin-cms-deal/contract', ['pk' => $freeId], ['DynamicModel' => ['cms_contract_id' => (string)$mainId]]);
+            $expect(!$db->createCommand('SELECT cms_contract_id FROM cms_deal WHERE id = '.$freeId)->queryScalar(), 'Б5: POST «оставить текущий» и POST с ID скрытого договора услуге без договора ничего не дают');
+        }
+
+        // В10. A contractor of another client named in the request is not shown by the form, on a dynamic reload too.
+        $stand->actAs($admin);
+        $alien = $stand->contractor(['name' => 'ООО «Чужой контрагент '.$uniq.'»'], $hidden);
+        $stand->actAs($worker);
+        [, $form] = $request('cms/admin-cms-contract/create', ['CmsContract' => ['cms_company_id' => (int)$deal->id, 'contractor_id' => (int)$alien->id]]);
+        $expect(mb_strpos($form, 'Чужой контрагент '.$uniq) === false && !$hasId($form, (int)$alien->id), 'В10: форма создания не называет контрагента другого клиента, указанного в адресе');
+        [, $form] = $request('cms/admin-cms-contract/create', [], ['CmsContract' => ['cms_company_id' => (int)$deal->id, 'contractor_id' => (int)$alien->id, 'cms_contract_type_id' => (int)$stand->type()->id],
+            \skeeks\cms\helpers\RequestResponse::DYNAMIC_RELOAD_NOT_SUBMIT => '1']);
+        $expect(mb_strpos($form, 'Чужой контрагент '.$uniq) === false, 'В10: то же при динамической POST-перезагрузке формы');
+        [, $form] = $request('cms/admin-cms-contract/create', [], ['CmsContract' => ['cms_company_id' => (int)$hidden->id, 'cms_contract_type_id' => (int)$stand->type()->id],
+            \skeeks\cms\helpers\RequestResponse::DYNAMIC_RELOAD_NOT_SUBMIT => '1']);
+        $expect(mb_strpos($form, $hidden->name) === false && mb_strpos($form, 'Чужой контрагент '.$uniq) === false,
+            'В10: клиент, недоступный сотруднику, при POST-перезагрузке формой не подхватывается — его реквизиты не показаны');
+
+        // Б1. The form of a document does not put the number of a hidden contract into its fields, and saving keeps the basis.
+        if (!class_exists('\skeeks\cms\shop\contract\BillContracts') || !method_exists('\skeeks\cms\shop\contract\BillContracts', 'documentDataFor') || !CmsDeal::hasContractColumn()) {
+            echo "skip  cms-shop без правила основания документа\n";
+
+            return;
+        }
+        $stand->actAs($admin);
+        $party = \skeeks\cms\models\CmsContractor::findOne((int)$main->contractor_id);
+        $basis = $stand->contract(['cms_company_id' => $deal->id, 'worker_id' => $admin->id, 'number' => 'СКРЫТ-ОСН-'.$uniq, 'contract_date' => '2026-10-05']);
+        $service->markSent($basis, ['sent_at' => $day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'sign_our' => true]);
+        $service->signParty($row($basis), $day);
+        $db->createCommand()->insert('cms_deal', [
+            'created_at' => time(), 'start_at' => time(), 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type ORDER BY id LIMIT 1')->queryScalar(),
+            'cms_company_id' => $deal->id, 'name' => 'Услуга для УПД '.$uniq, 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+            'is_active' => 1, 'is_auto' => 0, 'cms_contract_id' => $basis->id, 'created_by' => (int)$worker->id,
+        ])->execute();
+        $updDeal = (int)$db->getLastInsertID();
+        $bill = new \skeeks\cms\shop\models\ShopBill();
+        $bill->shop_pay_system_id = (int)$db->createCommand('SELECT shop_pay_system_id FROM shop_bill ORDER BY id DESC LIMIT 1')->queryScalar();
+        $bill->cms_company_id = $deal->id;
+        $bill->currency_code = 'RUB';
+        $bill->amount = 1000;
+        $bill->description = 'Счёт для УПД '.$uniq;
+        $seller = \skeeks\cms\models\CmsContractor::find()->our()->one();
+        $bill->receiver_contractor_id = $seller ? $seller->id : null;
+        $bill->sender_contractor_id = $party ? $party->id : null;
+        $bill->deals = [$updDeal];
+        $bill->billItemsData = [['name' => 'Строка', 'price' => 1000, 'quantity' => 1, 'amount' => 1000]];
+        if (!$bill->save()) {
+            throw new RuntimeException('bill: '.json_encode($bill->errors, JSON_UNESCAPED_UNICODE));
+        }
+        $upd = \skeeks\cms\shop\models\ShopDocument::createFromBill(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id), \skeeks\cms\shop\models\ShopDocument::TYPE_UPD);
+        $upd->status = \skeeks\cms\shop\models\ShopDocument::STATUS_ISSUED;
+        if (!$upd->save()) {
+            throw new RuntimeException('upd: '.json_encode($upd->errors, JSON_UNESCAPED_UNICODE));
+        }
+        $db->createCommand()->update('shop_document', ['created_by' => (int)$worker->id], ['id' => $upd->id])->execute();
+        $db->createCommand()->update('shop_bill', ['created_by' => (int)$worker->id], ['id' => $bill->id])->execute();
+        $number = 'СКРЫТ-ОСН-'.$uniq;
+        $stored = static fn() => (array)\skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id)->document_data;
+        $expect($stored()['upd']['base_document_number'] === $number, 'заготовка: УПД из счёта хранит основанием договор администратора');
+        [$code, $form] = $request('cms/admin-cms-document/update', ['pk' => (int)$upd->id]);
+        $expect($code === '200' && mb_strpos($form, $number) !== false, 'Б1: администратору форма документа показывает основание ('.$code.')');
+        $stand->actAs($worker);
+        [$code, $form] = $request('cms/admin-cms-document/update', ['pk' => (int)$upd->id]);
+        if ($code !== '200') {
+            echo "skip  сотруднику форма документа недоступна ($code): проверка формы пропущена\n";
+        } else {
+            $expect(mb_strpos($form, $number) === false && mb_strpos($form, 'Договор, который вам недоступен') !== false, 'Б1: сотруднику без доступа к договору форма документа номер договора не называет');
+        }
+        [$data, $hiddenFlag] = \skeeks\cms\shop\contract\BillContracts::documentDataFor(\skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id), $stored());
+        $expect($hiddenFlag && mb_strpos(json_encode($data, JSON_UNESCAPED_UNICODE), $number) === false, 'Б1: данные документа для сотрудника — без номера договора');
+        if (class_exists('\skeeks\cms\mcp\services\ShopBillService')) {
+            $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopBillService::class)->billData(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id), true), JSON_UNESCAPED_UNICODE);
+            $expect(mb_strpos($answer, '"documents"') !== false && mb_strpos($answer, $number) === false, 'Б1: shop_bill_get — весь ответ со вложенным УПД без номера скрытого договора');
+            $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopDocumentService::class)->documentData(\skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id), true), JSON_UNESCAPED_UNICODE);
+            $expect(mb_strpos($answer, $number) === false && mb_strpos($answer, '"contract_basis_hidden":true') !== false, 'Б1: shop_document_get — без номера, с пометкой, что основание скрыто');
+            $stand->actAs($admin);
+            $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopBillService::class)->billData(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id), true), JSON_UNESCAPED_UNICODE);
+            $expect(mb_strpos($answer, $number) !== false, 'Б1: администратору тот же ответ основание называет');
+        }
+        $stand->actAs($worker);
     });
 
     // ------------------------------------------------------------------ 15

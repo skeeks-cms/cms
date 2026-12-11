@@ -49,6 +49,12 @@ class ContractLogRenderer extends CmsLogEntryRenderer implements CmsLogFeedVisib
             $details[] = ($log->log_type === ContractFeed::TYPE_REPLACES ? 'Прежний договор: ' : 'Новый договор: ')
                 .Html::a(Html::encode($other->asText()), Url::to(['/cms/admin-cms-contract/view', 'pk' => $otherId]), ['data-pjax' => 0, 'target' => '_blank']);
         }
+        // The same for the agreement that changed the term of the contract (`addendum_id`).
+        $addendumId = $log->log_type === ContractFeed::TYPE_TERM_CHANGED ? (int)($data['addendum_id'] ?? 0) : 0;
+        if ($addendumId && ($addendum = $this->visibleContract($addendumId))) {
+            $details[] = 'Соглашение: '
+                .Html::a(Html::encode($addendum->asText()), Url::to(['/cms/admin-cms-contract/view', 'pk' => $addendumId]), ['data-pjax' => 0, 'target' => '_blank']);
+        }
 
         return new CmsLogEntry([
             'icon' => $icon,

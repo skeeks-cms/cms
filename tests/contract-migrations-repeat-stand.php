@@ -238,6 +238,110 @@ try {
     $expect($error === null && $tabs(1) === [] && $stored(910001)[$grid][$dealKey]['visibleColumns'] === ['checkbox', 'actions', 'customName', 'amount', 'client']
         && $stored(910001)[$filters][$dealKey]['visibleFilters'] === ['id', 'name'] && $stored(910003)[$grid][$companyKey]['visibleColumns'] === ['custom', 'countDeals', 'countNotPaidBills']
         && $stored(910004)[$filters][$clientKey]['visibleFilters'] === ['q', 'is_active'], 'контроль: откат убирает вкладки, колонки и фильтры'.($error ? ' — '.$error : ''));
+
+    // ============ Д1-10 / Д1-11: the columns and the index of 11.12 — every interruption point, a rollback with
+    // data, and the readiness of the code on the real schema between two statements of a migration.
+    $marksClass = 'm261211_110000__alter_tables__cms_contract_replaced_stale';
+    $edoClass = 'm261211_130000__alter_table__cms_contract_send_edo_document';
+    $uniqueClass = 'm261211_140000__create_index__cms_contract_replaces_uniq';
+    $termLogClass = 'm261211_150000__update_cms_log__contract_term_changed';
+    foreach ([$marksClass, $edoClass, $uniqueClass, $termLogClass] as $one) {
+        require_once dirname(__DIR__).'/src/migrations/'.$one.'.php';
+    }
+    $contractTables = ['cms_contract', 'cms_contract_file', 'cms_contract_send'];
+    $typeId = (int)(new yii\db\Query())->select('id')->from('cms_contract_type')->where(['cms_site_id' => 1])->scalar($db);
+    $newContract = static function (array $more = []) use ($db, $typeId): int {
+        $db->createCommand()->insert('cms_contract', $more + ['cms_site_id' => 1, 'cms_company_id' => 1, 'cms_contract_type_id' => $typeId, 'status' => 'draft', 'is_auto_prolong' => 0])->execute();
+
+        return (int)$db->getLastInsertID();
+    };
+    $columnsCache = new ReflectionProperty(\skeeks\cms\models\CmsContract::class, '_columns');
+    $columnsCache->setAccessible(true);
+    $ready = static function () use ($db, $columnsCache): array {
+        $db->getSchema()->refresh();
+        $columnsCache->setValue(null, []);
+
+        return [\skeeks\cms\models\CmsContract::hasColumn('replaced_end_at'), \skeeks\cms\models\CmsContract::proofColumnsReady()];
+    };
+
+    $expect($ready() === [false, false], 'готовность до миграции 110000: колонок нет — замена и смена сторон не готовы');
+    $harness->check($db, $marksClass, $contractTables, $expect);
+    // The real schema after each statement of the migration: the code sees exactly what is there.
+    $harness->run($db, $marksClass, 'safeDown');
+    $harness->run($db, $marksClass, 'safeUp', 2);
+    $expect($ready() === [true, false], 'готовность на промежуточной схеме (добавлена только колонка замены): замена готова, смена сторон — нет');
+    $harness->run($db, $marksClass, 'safeUp', 3);
+    $expect($ready() === [true, false], 'готовность на промежуточной схеме (есть stale_at файлов, нет у отправок): смена сторон не готова');
+    $error = $harness->run($db, $marksClass, 'safeUp');
+    $expect($error === null && $ready() === [true, true], 'после полного up всё готово'.($error ? ' — '.$error : ''));
+    // A rollback with stored marks is refused before the first DDL: the meaning would be lost for good.
+    $marksSchema = $harness->snapshot($db, $contractTables);
+    $replacedId = $newContract(['status' => 'active', 'replaced_end_at' => 1797000000]);
+    $error = $harness->run($db, $marksClass, 'safeDown');
+    $expect($error !== null && mb_strpos($error, 'заменённые другими: 1') !== false && $harness->snapshot($db, $contractTables) === $marksSchema,
+        'откат 110000 с заменённым договором отклонён, схема не тронута');
+    $db->createCommand()->update('cms_contract', ['replaced_end_at' => null], ['id' => $replacedId])->execute();
+    $db->createCommand()->insert('cms_contract_send', ['cms_contract_id' => $replacedId, 'sent_at' => 1797000000, 'method' => 'edo', 'stale_at' => 1797000001])->execute();
+    $error = $harness->run($db, $marksClass, 'safeDown');
+    $expect($error !== null && mb_strpos($error, 'отправки договоров') !== false && $count('cms_contract_send', ['not', ['stale_at' => null]]) === 1,
+        'откат 110000 с отправкой «до смены сторон» отклонён, пометка на месте');
+    $error = $harness->run($db, $marksClass, 'safeUp');
+    $expect($error === null && $count('cms_contract_send', ['not', ['stale_at' => null]]) === 1 && $harness->snapshot($db, $contractTables) === $marksSchema,
+        'повторный up после отказа отката ничего не меняет и не теряет'.($error ? ' — '.$error : ''));
+
+    // m261211_130000: the ЭДО document field holds a link; a rollback with a long value is refused.
+    $harness->check($db, $edoClass, ['cms_contract_send'], $expect);
+    $long = 'https://edo.example.test/'.str_repeat('d', 600);
+    $db->createCommand()->update('cms_contract_send', ['edo_external_id' => $long], ['cms_contract_id' => $replacedId])->execute();
+    $error = $harness->run($db, $edoClass, 'safeDown');
+    $expect($error !== null && (string)(new yii\db\Query())->select('edo_external_id')->from('cms_contract_send')->where(['cms_contract_id' => $replacedId])->scalar($db) === $long,
+        'откат 130000 со ссылкой длиннее 255 символов отклонён, ссылка цела');
+    $db->createCommand()->update('cms_contract_send', ['edo_external_id' => 'D-1'], ['cms_contract_id' => $replacedId])->execute();
+    $error = $harness->run($db, $edoClass, 'safeDown');
+    $expect($error === null && (int)$db->getTableSchema('cms_contract_send', true)->getColumn('edo_external_id')->size === 255, 'откат 130000 с короткими значениями проходит'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $edoClass, 'safeUp');
+    $expect($error === null && (int)$db->getTableSchema('cms_contract_send', true)->getColumn('edo_external_id')->size === 2000, '130000 применяется снова'.($error ? ' — '.$error : ''));
+
+    // m261211_140000 (В7): one replacer per contract — conflicts in the data are counted and refused, then the index holds.
+    $harness->check($db, $uniqueClass, ['cms_contract'], $expect);
+    $harness->run($db, $uniqueClass, 'safeDown');
+    $oldId = $newContract(['status' => 'active']);
+    $firstId = $newContract(['replaces_contract_id' => $oldId]);
+    $secondId = $newContract(['replaces_contract_id' => $oldId]);
+    $error = $harness->run($db, $uniqueClass, 'safeUp');
+    $hasUnique = static fn() => (bool)$db->createCommand("SHOW INDEX FROM cms_contract WHERE Key_name = 'cms_contract__replaces_uniq'")->queryOne();
+    $expect($error !== null && mb_strpos($error, 'несколькими договорами: 1') !== false && !$hasUnique(), '140000 с двумя заменами одного договора отклонена и называет число конфликтов');
+    $db->createCommand()->update('cms_contract', ['replaces_contract_id' => null], ['id' => $secondId])->execute();
+    $error = $harness->run($db, $uniqueClass, 'safeUp');
+    $expect($error === null && $hasUnique(), '140000 после исправления данных применяется'.($error ? ' — '.$error : ''));
+    $refusedDuplicate = false;
+    try {
+        $db->createCommand()->update('cms_contract', ['replaces_contract_id' => $oldId], ['id' => $secondId])->execute();
+    } catch (\yii\db\IntegrityException $e) {
+        $refusedDuplicate = true;
+    }
+    $expect($refusedDuplicate && $count('cms_contract', ['replaces_contract_id' => null]) >= 2, 'после 140000 база не принимает вторую замену того же договора; договоров без замены сколько угодно');
+    $error = $harness->run($db, $uniqueClass, 'safeUp');
+    $expect($error === null && $hasUnique(), '140000: повтор ничего не меняет'.($error ? ' — '.$error : ''));
+
+    // m261211_150000 (Б4): the number of an agreement leaves the stored feed texts; a repeat changes nothing.
+    if (!$exists('cms_log')) {
+        $db->createCommand("CREATE TABLE `cms_log` LIKE `$source`.`cms_log`")->execute();
+        $db->getSchema()->refresh();
+    }
+    $db->createCommand()->batchInsert('cms_log', ['log_type', 'comment'], [
+        ['contract_term_changed', 'Срок изменён доп. соглашением № ДС-7: было с 01.01.2026 по 31.12.2026, стало с 01.01.2026 по 31.12.2027'],
+        ['contract_term_changed', 'Срок изменён доп. соглашением: было с 01.01.2026, бессрочно, стало с 01.01.2026 по 31.12.2027'],
+        ['comment', 'Срок изменён доп. соглашением № ДС-8: было так, стало так'],
+    ])->execute();
+    $comments = static fn() => (new yii\db\Query())->select('comment')->from('cms_log')->orderBy(['id' => SORT_ASC])->column($db);
+    $error = $harness->run($db, $termLogClass, 'safeUp');
+    $after = $comments();
+    $expect($error === null && $after[0] === 'Срок изменён доп. соглашением: было с 01.01.2026 по 31.12.2026, стало с 01.01.2026 по 31.12.2027'
+        && $after[1] === 'Срок изменён доп. соглашением: было с 01.01.2026, бессрочно, стало с 01.01.2026 по 31.12.2027' && mb_strpos($after[2], '№ ДС-8') !== false,
+        '150000: номер соглашения убран из записей о смене срока, чужие записи не тронуты'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $termLogClass, 'safeUp');
+    $expect($error === null && $comments() === $after, '150000: повтор ничего не меняет'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();

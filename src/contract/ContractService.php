@@ -156,26 +156,26 @@ class ContractService
     {
         $this->guard(self::ACTION_SENT, $contract);
         $this->requisitesGuard($contract);
-        // «Подписан нами при отправке» (owner's decision 11.12.2026): through ЭДО the signature is put when the
-        // document is sent, so both marks are one action. A contract we have signed already just gets the sending.
-        $signOur = !empty($data['sign_our']) && !$contract->signed_our_at;
         if (!empty($data['sign_our']) && ($data['method'] ?? null) !== CmsContractSend::METHOD_EDO) {
             throw new ContractException(CmsContract::SIGN_WITH_SEND_ERROR);
         }
-        if (!$signOur) {
-            return $this->transaction(fn() => $this->recordSend($contract, $data));
-        }
-        // Both rights: the sending (above) and our signature.
-        $this->guard(self::ACTION_SIGN_OUR, $contract);
-        $at = (int)($data['sent_at'] ?? 0);
-        if ($at <= 0) {
-            throw new ContractException('Укажите дату отправки.');
-        }
 
-        return $this->transaction(function () use ($contract, $data, $at) {
-            // As a signature: the row is locked, a signature marked meanwhile is seen.
+        return $this->transaction(function () use ($contract, $data) {
+            // Every branch: the row is locked and read again, and the rules are asked of what is stored — an
+            // object read before another request terminated or signed the contract writes nothing (В2).
             $this->lockedGuard(self::ACTION_SENT, $contract);
+            $this->requisitesGuard($contract);
+            // «Подписан нами при отправке» (owner's decision 11.12.2026): through ЭДО the signature is put when the
+            // document is sent, so both marks are one action. A contract we have signed already just gets the sending.
+            if (empty($data['sign_our']) || $contract->signed_our_at) {
+                return $this->recordSend($contract, $data);
+            }
+            // Both rights: the sending (above) and our signature.
             $this->guard(self::ACTION_SIGN_OUR, $contract);
+            $at = (int)($data['sent_at'] ?? 0);
+            if ($at <= 0) {
+                throw new ContractException('Укажите дату отправки.');
+            }
             $send = $this->recordSend($contract, $data);
             // No signed file: the copy is at the operator. A second signature is confirmed by this very sending.
             $this->applySign($contract, self::ACTION_SIGN_OUR, $at, []);
@@ -195,12 +195,17 @@ class ContractService
         }
         // One list for the CRM: a recognized operator is stored as its code, another one by its name.
         $send->edo_operator = \skeeks\cms\edo\EdoOperators::normalize($send->edo_operator);
+        // Through ЭДО the operator is required whatever file comes with the mark (В5): asked before any file is attached.
+        if ($send->method === CmsContractSend::METHOD_EDO && !CmsContract::isEdoDocument($send->edo_operator)) {
+            throw new ContractException(CmsContract::SENT_EDO_ERROR);
+        }
         $files = $contract->attachFiles((array)($data['files'] ?? []), CmsContractFile::ROLE_SENT);
         if ($files) {
             $send->storage_file_id = (int)$files[0]->storage_file_id;
         } elseif (!empty($data['storage_file_id'])) {
-            // Only a file of this contract: another one is a refusal, not a sending silently written without its file.
-            if (!$contract->ownsStorageFile((int)$data['storage_file_id'])) {
+            // Only a file of this contract that may be sent (not «Другое», not a copy signed with other sides):
+            // another one is a refusal, not a sending silently written without its file.
+            if (!$contract->isSendableFile((int)$data['storage_file_id'])) {
                 throw new ContractException(CmsContract::FOREIGN_FILE_ERROR);
             }
             $send->storage_file_id = (int)$data['storage_file_id'];
@@ -255,11 +260,15 @@ class ContractService
     private function attachAs(string $action, CmsContract $contract, array $tokens, string $role): array
     {
         $this->guard($action, $contract);
-        if (!isset(CmsContractFile::roles()[$role])) {
-            throw new ContractException('Выберите, что это за файл.');
+        // The roles this action may give: «Прикрепить файл» — the text of the contract or «Другое»; a signed copy
+        // comes only with a signature mark or by «Подписанный экземпляр» of a signed contract.
+        $allowed = $action === self::ACTION_ATTACH_SIGNED ? [CmsContractFile::ROLE_SIGNED_BOTH] : [CmsContractFile::ROLE_DRAFT, CmsContractFile::ROLE_OTHER];
+        if (!in_array($role, $allowed, true)) {
+            throw new ContractException('Так этот файл прикрепить нельзя: подписанный экземпляр прикладывается при отметке подписи.');
         }
 
-        return $this->transaction(function () use ($contract, $tokens, $role) {
+        return $this->transaction(function () use ($action, $contract, $tokens, $role) {
+            $this->lockedGuard($action, $contract);
             $files = $contract->attachFiles($tokens, $role);
             if (!$files) {
                 throw new ContractException('Прикрепите файл.');
@@ -305,6 +314,8 @@ class ContractService
         $this->transaction(function () use ($contract, $action, $at, $files, $edo) {
             // Two first signatures at once: the second one waits here and sees the first.
             $this->lockedGuard($action, $contract);
+            // The requisites too are asked of the stored contract, not of the object the request came with.
+            $this->requisitesGuard($contract);
             if ($edo !== null) {
                 // The document lies at the operator: the sending through ЭДО is the confirmation (hasSignProof()).
                 $this->recordSend($contract, ['sent_at' => $at, 'method' => CmsContractSend::METHOD_EDO]
@@ -376,15 +387,30 @@ class ContractService
      */
     public function applyReplacement(CmsContract $new): bool
     {
-        if ($new->parent_id || !$new->replaces_contract_id || !CmsContract::hasColumn('replaced_end_at')
-            || !in_array($new->status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
+        if ($new->parent_id || !$new->replaces_contract_id || !in_array($new->status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
             return false;
+        }
+        // В12: without the column the old contract cannot be ended — the new one does not become active silently.
+        if (!CmsContract::hasColumn('replaced_end_at')) {
+            throw new ContractException(CmsContract::NOT_MIGRATED_ERROR);
         }
 
         return (bool)$this->transaction(function () use ($new) {
             $old = $this->lockedById((int)$new->replaces_contract_id);
-            // Only a main contract that acts: a draft and a terminated one have nothing to end.
-            if (!$old || $old->parent_id || !in_array($old->status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
+            if (!$old) {
+                return false;
+            }
+            // The link itself, once more and under the lock: within one side and one site, between main contracts,
+            // and one replacer per contract. Asked whoever sees the old contract (it is not named), and a broken
+            // link stops what made the new contract active — it never ends a contract of another client.
+            if (!$old->replaceableBy($new)) {
+                throw new ContractException(CmsContract::REPLACEMENT_BROKEN_ERROR);
+            }
+            if (CmsContract::find()->andWhere(['replaces_contract_id' => (int)$old->id])->andWhere(['<>', 'id', (int)$new->id])->exists()) {
+                throw new ContractException('Замена указана неверно: заменяемый договор уже заменён другим договором. Уберите ссылку «Заменяет договор» в договоре и повторите.');
+            }
+            // Only a contract that acts: a draft and a terminated one have nothing to end.
+            if (!in_array($old->status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
                 return false;
             }
             $start = $new->start_at ? (int)$new->start_at : CmsContract::today();
@@ -456,7 +482,13 @@ class ContractService
     {
         $fileTable = CmsContractFile::tableName();
         $sendTable = CmsContractSend::tableName();
-        if (!CmsContract::hasColumn('stale_at', $fileTable) || !CmsContract::hasColumn('stale_at', $sendTable)) {
+        if (!CmsContract::proofColumnsReady()) {
+            // В12: without the columns nothing can be marked — the change of the sides is refused (the model asks
+            // the same before the save), never passed with the old confirmations still counted after the migration.
+            if ($contract->hasAnyProofRecords()) {
+                throw new ContractException(CmsContract::NOT_MIGRATED_ERROR);
+            }
+
             return;
         }
         $this->transaction(function () use ($contract) {
@@ -581,6 +613,10 @@ class ContractService
         }
         $newStart = $startAt ?: ($parent->start_at ? (int)$parent->start_at : null);
         $newEnd = $endAt ?: ($parent->end_at ? (int)$parent->end_at : null);
+        // В1: an acting contract that has replaced another one keeps its start — an agreement does not move it either.
+        if ($error = $parent->startChangeError($newStart)) {
+            throw new ContractException($error);
+        }
         if ($newStart && $newEnd && $newEnd < $newStart) {
             throw new ContractException('Окончание срока не может быть раньше начала.');
         }
@@ -594,7 +630,9 @@ class ContractService
             $parent->end_at = $newEnd;
             $this->save($parent, ['start_at', 'end_at']);
             ContractFeed::write($parent, ContractFeed::TYPE_TERM_CHANGED,
-                'Срок изменён доп. соглашением'.(trim((string)$addendum->number) !== '' ? ' № '.trim((string)$addendum->number) : '').': было '.$before.', стало '.$term($newStart, $newEnd),
+                // The agreement is not named in the text: the feed of the contract is read by employees who may
+                // not see it. Its id is in the data — the renderer shows a link to who sees the agreement (Б4).
+                'Срок изменён доп. соглашением: было '.$before.', стало '.$term($newStart, $newEnd),
                 ['addendum_id' => (int)$addendum->id, 'start_at' => $newStart, 'end_at' => $newEnd]);
         });
     }
@@ -635,9 +673,12 @@ class ContractService
             }
             $contract->end_at = $end;
             $this->save($contract, ['end_at']);
+            // The actual last day: a contract that is to be replaced acts only up to the day before the new one.
+            $last = $contract->getLastDay();
             ContractFeed::write($contract, ContractFeed::TYPE_PROLONGED,
                 'Продлён автоматически: срок был по '.$this->date($before).', стал по '.$this->date($end)
-                .($terms > 1 ? ' (периодов продления: '.$terms.')' : ''),
+                .($terms > 1 ? ' (периодов продления: '.$terms.')' : '')
+                .($last !== null && $last < $end ? '. Договор заменяется другим: действует по '.$this->date($last) : ''),
                 ['end_at_before' => $before, 'end_at' => $end, 'terms' => $terms, 'auto' => true]);
 
             return $end;
@@ -759,7 +800,7 @@ class ContractService
             $log->no_log_fields = array_merge((array)$before, $quiet);
         }
         try {
-            if (!$contract->allowTransition()->save(false)) {
+            if (!$contract->allowTransition($this)->save(false)) {
                 throw new \RuntimeException('Договор не сохранён.');
             }
         } finally {

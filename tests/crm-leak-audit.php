@@ -113,7 +113,8 @@ $clean = static function (?string $uniq = null) use ($db) {
                 $or[] = ['and', [$codeColumn => $code], [$idColumn => $ids]];
             }
         }
-        return count($or) > 1 ? $or : ['0=1'];
+        // Nothing to clean: a condition that matches no row (a bare ['0=1'] is not a valid Yii condition).
+        return count($or) > 1 ? $or : ['and', '0=1'];
     };
     $accessCondition = ['or',
         ['and', ['record_code' => \skeeks\cms\models\CmsCrmAccessRequest::RECORD_COMPANY], ['record_id' => $companies ?: [0]]],
@@ -334,7 +335,7 @@ try {
         $model = new CmsContract($client + ['cms_site_id' => $siteId, 'number' => 'ДГ-'.$uniq.'-'.$tag, 'subject' => $name($what), 'worker_id' => $workerId,
             'cms_contract_type_id' => (int)\skeeks\cms\models\CmsContractType::find()->cmsSite()->select('id')->orderBy(['id' => SORT_ASC])->scalar(),
             'status' => CmsContract::STATUS_ACTIVE, 'start_at' => time() - 86400 * 30]);
-        $model->save(false);
+        $model->allowTransition(\skeeks\cms\contract\ContractService::instance())->save(false);
         return $model;
     };
     $contractA = $contractOf(['cms_company_id' => $A->id], 'договор', 'А', (int)$admin->id);
@@ -434,6 +435,23 @@ try {
                     \skeeks\cms\shop\contract\BillContracts::fix(ShopBill::findOne((int)$linked['own']['bill']->id));
                 }
                 $basisText = \skeeks\cms\shop\contract\BillContracts::billText(ShopBill::findOne((int)$linked['own']['bill']->id));
+                // Д1-11 (Б1): an УПД made from that bill stores the basis in its data — the number of the hidden
+                // contract must not come out through the nested document of the bill, the document itself or its form.
+                try {
+                    $upd = \skeeks\cms\shop\models\ShopDocument::createFromBill(ShopBill::findOne((int)$linked['own']['bill']->id), \skeeks\cms\shop\models\ShopDocument::TYPE_UPD);
+                    $upd->description = $name('УПД из счёта с основанием');
+                    $upd->status = \skeeks\cms\shop\models\ShopDocument::STATUS_ISSUED;
+                    if (!$upd->save()) {
+                        throw new RuntimeException(json_encode($upd->errors, JSON_UNESCAPED_UNICODE));
+                    }
+                    \skeeks\cms\shop\models\ShopDocument::updateAll(['created_by' => (int)$worker->id], ['id' => (int)$upd->id]);
+                    $linked['own']['upd'] = \skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id);
+                    $stored = json_encode($linked['own']['upd']->document_data, JSON_UNESCAPED_UNICODE);
+                    $results[] = ['Заготовка: УПД из своего счёта хранит основанием чужой договор', 'ShopDocument::createFromBill()',
+                        mb_strpos($stored, (string)$contractA->number) !== false ? 'ok' : 'FAIL', mb_strpos($stored, (string)$contractA->number) !== false ? '' : 'номера нет: проверка вложенного ответа пуста'];
+                } catch (\Throwable $e) {
+                    $results[] = ['Заготовка: УПД из своего счёта хранит основанием чужой договор', 'ShopDocument::createFromBill()', 'FAIL', mb_substr($e->getMessage(), 0, 160)];
+                }
                 $results[] = ['Заготовка: чужой договор печатается основанием своего счёта', 'BillContracts::billText()',
                     mb_strpos($basisText, (string)$contractA->number) !== false ? 'ok' : 'FAIL', $basisText === '' ? 'основания нет: проверка карточки счёта пуста' : ''];
             }
@@ -648,7 +666,34 @@ try {
                 'документ чужой сделки' => ['admin-cms-document', $linked['foreign']['document']->id],
             ];
         }
-        $found = static function (string $body, array $keys = null) use (&$foreignMarkers, &$routes): array {
+        // Д1-11 (Б5): the id of a hidden record in a form — the value of an `input` or an `option` of a field that
+        // names such a record (a link to its card is not the only way to read the id). The fields by the section of
+        // the record; the HTML may come inside a JSON answer.
+        $idFields = [
+            'admin-cms-contract' => 'parent_id|replaces_contract_id|cms_contract_id',
+            'admin-cms-deal' => 'cms_deal_id', 'admin-cms-bill' => 'shop_bill_id|source_shop_bill_id', 'admin-cms-lead' => 'cms_lead_id',
+        ];
+        $idInForm = static function (string $body, string $route, int $id) use ($idFields): bool {
+            if (!isset($idFields[$route]) || $id <= 0) {
+                return false;
+            }
+            $html = str_replace(['\\"', '\/'], ['"', '/'], $body);
+            $name = '\bname="[^"]*\[(?:'.$idFields[$route].')\][^"]*"';
+            $value = '\bvalue="'.$id.'"';
+            if (preg_match('~<input\b(?=[^>]*'.$name.')(?=[^>]*'.$value.')[^>]*>~u', $html)) {
+                return true;
+            }
+            if (preg_match_all('~<select\b[^>]*'.$name.'[^>]*>(.*?)</select>~su', $html, $selects)) {
+                foreach ($selects[1] as $options) {
+                    if (preg_match('~<option\b[^>]*'.$value.'~u', $options)) {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        };
+        $found = static function (string $body, array $keys = null) use (&$foreignMarkers, &$routes, $idInForm): array {
             $hits = [];
             foreach ($foreignMarkers as $key => $marker) {
                 if ($keys !== null && !in_array($key, $keys, true)) {
@@ -662,7 +707,8 @@ try {
                 }
                 if (!$hit && isset($routes[$key])) {
                     [$route, $id] = $routes[$key];
-                    $hit = (bool)preg_match('~'.preg_quote($route, '~').'/(?:view|update|index)[^"\'\s<]*?pk(?:=|%3D)'.(int)$id.'(?!\d)~', $body);
+                    $hit = (bool)preg_match('~'.preg_quote($route, '~').'/(?:view|update|index)[^"\'\s<]*?pk(?:=|%3D)'.(int)$id.'(?!\d)~', $body)
+                        || $idInForm($body, $route, (int)$id);
                 }
                 if ($hit) {
                     $hits[] = $key;
@@ -783,6 +829,11 @@ try {
             // Д1-3: the bill and the document of that service (cms-shop BillContracts::visible()).
             $page('Свой счёт услуги под чужим договором: карточка', '/~sxx/cms/admin-cms-bill/view?pk='.$linked['own']['bill']->id);
             $page('Свой документ услуги под чужим договором: карточка', '/~sxx/cms/admin-cms-document/view?pk='.$linked['own']['document']->id);
+            if (!empty($linked['own']['upd'])) {
+                foreach (['view' => 'карточка', 'update' => 'форма'] as $actionId => $label) {
+                    $page('Свой УПД из счёта с основанием — чужим договором: '.$label, '/~sxx/cms/admin-cms-document/'.$actionId.'?pk='.$linked['own']['upd']->id, ['договор А']);
+                }
+            }
         }
         if ($contractOwn) {
             $mustSee('Договоры: свой (ответственный)', '/~sxx/cms/admin-cms-contract/index?'.http_build_query(['findex' => ['q' => $uniq]]), $contractOwn->number);
@@ -1063,7 +1114,7 @@ try {
                 if ($status === 'broken') {
                     $broken('MCP cms_storage_file_get (файл чужого договора)', 'executeTool id='.$contractAFile, mb_substr((string)$out, 0, 160));
                 } else {
-                    $report('MCP cms_storage_file_get (файл чужого договора)', 'executeTool id='.$contractAFile, $status === 'ok', 'вернул файл');
+                    $report('MCP cms_storage_file_get (файл чужого договора)', 'executeTool id='.$contractAFile, $status === 'ok', $status === 'ok' ? 'вернул файл' : '');
                 }
             }
             if ($leadLinks && CmsDeal::hasContractColumn()) {
@@ -1094,6 +1145,19 @@ try {
                 [$status] = $tool($name, ['id' => $linked['own'][$kind]->id]);
                 $results[] = [$levelTag.'MCP '.$name.' (запись своей сделки, должно быть видно)', 'executeTool id='.$linked['own'][$kind]->id,
                     $status === 'ok' ? 'ok' : 'FAIL', $status === 'ok' ? '' : 'НЕ ВИДНО своего'];
+            }
+            // Д1-11 (Б1): the whole answer of his own records under a hidden contract — the nested documents of the
+            // bill, the document with the stored basis, the service — never carries the number of that contract.
+            if ($contractA && !empty($linked['own']['upd'])) {
+                foreach (['shop_bill_get' => $linked['own']['bill']->id, 'shop_document_get' => $linked['own']['upd']->id, 'cms_deal_get' => $linked['own']['service']->id] as $name => $id) {
+                    [$status, $out] = $tool($name, ['id' => (int)$id]);
+                    $hits = $status === 'ok' ? $found($json($out), ['договор А']) : [];
+                    $report('MCP '.$name.' (своя запись под чужим договором: весь ответ с вложенными)', 'executeTool id='.(int)$id.($status === 'ok' ? '' : ' → ошибка: '.mb_substr((string)$out, 0, 80)),
+                        (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+                }
+                [$status, $out] = $tool('shop_document_list', ['cms_company_id' => (int)$A->id, 'limit' => 100]);
+                $hits = $status === 'ok' ? $found($json($out), ['договор А']) : [];
+                $report('MCP shop_document_list (компания А: основания документов)', 'executeTool cms_company_id='.(int)$A->id, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
             }
             foreach (['cms_deal_list', 'shop_bill_list', 'shop_document_list'] as $name) {
                 [$status, $out] = $tool($name, ['cms_lead_id' => $foreign->id]);

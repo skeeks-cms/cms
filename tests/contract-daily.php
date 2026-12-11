@@ -105,6 +105,15 @@ try {
     $unsignedOurs = $contract(['status' => CmsContract::STATUS_DRAFT]);
     $sent($unsignedOurs, $shift(-15));
     $service->signOur($unsignedOurs, $shift(-14));
+    // Step Д1-11 (В9): a replaced contract no longer waits for signatures — it stays in the list, the reminders stop.
+    $unsignedReplaced = $contract([]);
+    $sent($unsignedReplaced, $shift(-8));
+    CmsContract::updateAll(['replaced_end_at' => $shift(-2)], ['id' => (int)$unsignedReplaced->id]);
+    $unsignedToReplace = $contract([]);
+    $sent($unsignedToReplace, $shift(-8));
+    CmsContract::updateAll(['replaced_end_at' => $shift(5)], ['id' => (int)$unsignedToReplace->id]);
+    // В8: auto-prolongation without a positive period prolongs nothing — no reminder of a deadline to refuse it.
+    $deadlineNoPeriod = $contract(['end_at' => $shift(20), 'is_auto_prolong' => 1, 'prolong_months' => null, 'notice_days' => 10, 'remind_days' => 14]);
     // The author gets the reminder when there is no responsible, or the responsible no longer works.
     $noWorker = $contract(['status' => CmsContract::STATUS_DRAFT, 'worker_id' => null]);
     CmsContract::updateAll(['worker_id' => null], ['id' => (int)$noWorker->id]);
@@ -175,6 +184,17 @@ try {
 
     $stand->check(count($notes($unsigned, 'contract.unsigned', (int)$worker->id)) === 1, 'отправлен 8 дней назад и не подписан: напоминание ответственному');
     $stand->check(!$notes($unsignedFresh, 'contract.unsigned'), 'отправлен 3 дня назад: напоминания ещё нет');
+    $stand->check(!$notes($unsignedReplaced, 'contract.unsigned') && $fresh($unsignedReplaced)->getState($now) === CmsContract::STATE_REPLACED
+        && CmsContract::find()->control(\skeeks\cms\models\queries\CmsContractQuery::CONTROL_SENT_UNSIGNED, $now)->andWhere([CmsContract::tableName().'.id' => (int)$unsignedReplaced->id])->exists(),
+        'В9: заменённый договор о подписи не напоминает, но в списке «Отправлены, не подписаны» остаётся');
+    $stand->check(count($notes($unsignedToReplace, 'contract.unsigned', (int)$worker->id)) === 1, 'В9: договор, который только заменяется с будущей даты, напоминает как прежде');
+    $stand->check(!$notes($deadlineNoPeriod, 'contract.refusal_deadline'), 'В8: автопродление без числа месяцев — о сроке отказа не напоминаем (продлевать нечем)');
+    $laterNote = $notes($replacedLater, 'contract.prolonged', (int)$worker->id);
+    $laterFeed = $feed($replacedLater, ContractFeed::TYPE_PROLONGED);
+    $stand->check(count($laterNote) === 1 && mb_strpos((string)$laterNote[0]->name, 'но действует по '.CmsContract::formatDay($shift(30))) !== false
+        && count($laterFeed) === 1 && mb_strpos((string)$laterFeed[0]->comment, 'действует по '.CmsContract::formatDay($shift(30))) !== false,
+        'В8: продление договора, который заменяется раньше нового срока, называет фактический последний день');
+    $stand->check(mb_strpos((string)$notes($over, 'contract.prolonged', (int)$worker->id)[0]->name, 'но действует по') === false, 'В8: обычное продление сообщает только новый срок');
     $stand->check(count($notes($unsignedOurs, 'contract.unsigned', (int)$worker->id)) === 1, 'подписан только нами — всё ещё «не подписан» обеими сторонами');
     $stand->check(count($notes($noWorker, 'contract.unsigned', (int)$admin->id)) === 1 && !$notes($nobody, 'contract.unsigned'),
         'без ответственного напоминание уходит автору; без автора — никому');

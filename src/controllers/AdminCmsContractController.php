@@ -555,8 +555,9 @@ class AdminCmsContractController extends BackendModelStandartController
             } elseif ($model->parent_id) {
                 $model->parent_id = null;
             }
-            // A client given in the address but hidden from the employee is not carried by the form.
-            if (!$model->parent_id && !$request->isPost) {
+            // A client given in the address or in the request but hidden from the employee is not carried by the
+            // form — on a dynamic POST reload too (В10): the fields below are built from this client.
+            if (!$model->parent_id) {
                 if ($model->cms_company_id && !CmsCompany::find()->forManager()->andWhere([CmsCompany::tableName().'.id' => (int)$model->cms_company_id])->exists()) {
                     $model->cms_company_id = null;
                 }
@@ -651,7 +652,11 @@ class AdminCmsContractController extends BackendModelStandartController
                     Html::tag('p', ($parent ? 'К договору: '.Html::tag('strong', Html::encode($parent->asText)).'.' : 'К основному договору (он вам недоступен).')
                         .' Сторона и контрагенты — как в основном договоре.'),
                     ['class' => 'col-12'])
-                    .Html::activeHiddenInput($model, 'parent_id'),
+                    // Only a new document names its contract in the form (it was opened from the card of that
+                    // contract, by an employee who sees it). A stored document never moves to another contract, so
+                    // its form does not carry the id: an employee who does not see the contract would read it in
+                    // the page (Б5).
+                    .($model->isNewRecord ? Html::activeHiddenInput($model, 'parent_id') : ''),
             ];
         }
         $result['main'] = [
@@ -885,8 +890,16 @@ JS
         foreach ($contractors as $contractor) {
             $options[(int)$contractor->id] = $contractor->asShortText.($contractor->inn ? ', ИНН '.$contractor->inn : '');
         }
-        if ($model->contractor_id && !isset($options[(int)$model->contractor_id]) && $model->contractor) {
-            $options[(int)$model->contractor_id] = $model->contractor->asShortText;
+        if ($model->contractor_id && !isset($options[(int)$model->contractor_id])) {
+            // Requisites outside the chosen side: only the ones the stored contract already has are shown (an
+            // older record). An id that came with the request is dropped — a contractor of another client is never
+            // named by the form (В10).
+            $stored = $model->isNewRecord ? 0 : (int)$model->getOldAttribute('contractor_id');
+            if ($stored === (int)$model->contractor_id && $model->contractor) {
+                $options[$stored] = $model->contractor->asShortText;
+            } else {
+                $model->contractor_id = null;
+            }
         }
 
         return $options;
