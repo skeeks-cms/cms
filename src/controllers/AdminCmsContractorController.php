@@ -490,6 +490,11 @@ JS
 
         ];
 
+        // The ЭДО operator of our requisites: the windows of a contract offer it by default.
+        if ($model->hasAttribute('edo_operator') && $model->is_our) {
+            $fieldSet2['edo_operator'] = ['class' => SelectField::class, 'items' => \skeeks\cms\edo\EdoOperators::names()];
+        }
+
         if ($model->hasAttribute('delivery_address')) {
             //Адрес грузополучателя в документах — сразу после почтового индекса
             $position = array_search('mailing_postcode', array_keys($fieldSet2), true) + 1;

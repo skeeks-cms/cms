@@ -22,7 +22,9 @@ use yii\helpers\ArrayHelper;
  * @property int                 $cms_contract_id
  * @property int                 $sent_at
  * @property string              $method
- * @property string|null         $edo_operator
+ * @property string|null         $edo_operator a code of skeeks\cms\edo\EdoOperators, or the name of another operator
+ * @property string              $edoOperatorName
+ * @property string|null         $edoOperatorCode
  * @property string|null         $edo_external_id
  * @property string|null         $recipient
  * @property int|null            $storage_file_id
@@ -87,6 +89,18 @@ class CmsContractSend extends ActiveRecord
             'storage_file_id' => 'Файл',
             'comment' => 'Комментарий',
         ]);
+    }
+
+    /** The name of the ЭДО operator for a person: of the list (skeeks\cms\edo\EdoOperators), or the stored name of another one. */
+    public function getEdoOperatorName(): string
+    {
+        return \skeeks\cms\edo\EdoOperators::name($this->edo_operator);
+    }
+
+    /** The code of the ЭДО operator: of the list, EdoOperators::OTHER for another one, null without an operator. */
+    public function getEdoOperatorCode(): ?string
+    {
+        return \skeeks\cms\edo\EdoOperators::code($this->edo_operator);
     }
 
     public function getMethodName(): string

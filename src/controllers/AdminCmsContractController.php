@@ -163,6 +163,10 @@ class AdminCmsContractController extends BackendModelStandartController
                     if ($id === ContractService::ACTION_SENT && $form->canSignWithSend()) {
                         $form->sign_our = 1;
                     }
+                    // The ЭДО operator of our requisites (or of the latest sending) is offered by the window.
+                    if (in_array($id, [ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY], true)) {
+                        $form->applyEdoDefault();
+                    }
                     $event->sender->formModels = ['act' => $form];
                 },
                 'on beforeSave' => function (Event $event) {
@@ -1032,14 +1036,19 @@ JS
                 $edoClass = '.field-'.Html::getInputId($form, 'edo_operator').', .field-'.Html::getInputId($form, 'edo_external_id')
                     .', .field-'.Html::getInputId($form, 'sign_our');
                 $edo = CmsContractSend::METHOD_EDO;
+                $operatorId = Html::getInputId($form, 'edo_operator');
+                $operatorName = '.field-'.Html::getInputId($form, 'edo_operator_name');
+                $otherOperator = \skeeks\cms\edo\EdoOperators::OTHER;
                 $this->view->registerJs(<<<JS
 (function () {
     var toggle = function () {
         var isEdo = $('#{$methodId}').val() === '{$edo}';
         $('{$edoClass}').toggle(isEdo);
+        // «Другой» operator: its name is typed next to the list.
+        $('{$operatorName}').toggle(isEdo && $('#{$operatorId}').val() === '{$otherOperator}');
         $('[data-sx-send-need]').each(function () { $(this).prop('hidden', ($(this).data('sx-send-need') === 'edo') !== isEdo); });
     };
-    $('body').off('change.sxContractSend').on('change.sxContractSend', '#{$methodId}', toggle);
+    $('body').off('change.sxContractSend').on('change.sxContractSend', '#{$methodId}, #{$operatorId}', toggle);
     toggle();
 })();
 JS
@@ -1052,7 +1061,8 @@ JS
                     $note('CRM письмо не отправляет. Это запись о том, что вы отправили '.$word.' сами: почтой, через ЭДО или на бумаге.'),
                     'act.date' => $dateField(),
                     'act.method' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractSend::methods()],
-                    'act.edo_operator' => ['elementOptions' => ['placeholder' => 'Диадок, СБИС, Контур…']],
+                    'act.edo_operator' => ['class' => SelectField::class, 'items' => \skeeks\cms\edo\EdoOperators::options()],
+                    'act.edo_operator_name' => ['elementOptions' => ['placeholder' => 'Как называется оператор']],
                     'act.edo_external_id' => ['hint' => 'С оператором и номером документа файл прикладывать не обязательно.'],
                     // Through ЭДО the signature is put when the document is sent: one action, no signed file.
                     'act.sign_our' => $form->canSignWithSend() ? ['class' => BoolField::class, 'formElement' => BoolField::ELEMENT_CHECKBOX, 'allowNull' => false,
@@ -1090,14 +1100,18 @@ JS
                 $proofId = Html::getInputId($form, 'proof');
                 $edoFields = '.field-'.Html::getInputId($form, 'edo_operator').', .field-'.Html::getInputId($form, 'edo_external_id');
                 $byEdo = ContractActionForm::PROOF_EDO;
+                $operatorId = Html::getInputId($form, 'edo_operator');
+                $operatorName = '.field-'.Html::getInputId($form, 'edo_operator_name');
+                $otherOperator = \skeeks\cms\edo\EdoOperators::OTHER;
                 $this->view->registerJs(<<<JS
 (function () {
     var toggle = function () {
         var isEdo = $('#{$proofId}').val() === '{$byEdo}';
         $('{$edoFields}').toggle(isEdo);
+        $('{$operatorName}').toggle(isEdo && $('#{$operatorId}').val() === '{$otherOperator}');
         $('.sx-contract-action-files-group').toggle(!isEdo);
     };
-    $('body').off('change.sxContractProof').on('change.sxContractProof', '#{$proofId}', toggle);
+    $('body').off('change.sxContractProof').on('change.sxContractProof', '#{$proofId}, #{$operatorId}', toggle);
     toggle();
 })();
 JS
@@ -1107,7 +1121,8 @@ JS
                     'act.proof' => ['class' => SelectField::class, 'allowNull' => false, 'items' => ContractActionForm::proofs(),
                         'hint' => 'Подпись обеих сторон отмечается с подтверждением.'],
                     'files' => $filesField('Подписанный экземпляр или скан'),
-                    'act.edo_operator' => ['elementOptions' => ['placeholder' => 'Диадок, СБИС, Контур…']],
+                    'act.edo_operator' => ['class' => SelectField::class, 'items' => \skeeks\cms\edo\EdoOperators::options()],
+                    'act.edo_operator_name' => ['elementOptions' => ['placeholder' => 'Как называется оператор']],
                     'act.edo_external_id' => ['hint' => 'Вместе с подписью будет записана отправка через ЭДО.'],
                 ];
             case ContractService::ACTION_REFUSE:

@@ -366,7 +366,8 @@ try {
         $byWindow->refresh();
         $edoSend = $byWindow->edoDocument();
         $stand->check($ok === true && $byWindow->status === CmsContract::STATUS_ACTIVE && $sendsBefore === 0 && (int)$byWindow->getSends()->count() === 1
-            && $edoSend && $edoSend->edo_operator === 'Контур' && $edoSend->edo_external_id === 'sign-'.$n && (int)$edoSend->sent_at === $today
+            && $edoSend && $edoSend->edo_operator === \skeeks\cms\edo\EdoOperators::DIADOC && $edoSend->edoOperatorName === 'Контур.Диадок'
+            && $edoSend->edo_external_id === 'sign-'.$n && (int)$edoSend->sent_at === $today
             && (int)$byWindow->sent_at === $today && $byWindow->send_method === CmsContractSend::METHOD_EDO && $byWindow->snapshot_at
             && $byWindow->hasSignProof() && !$byWindow->getContractFiles()->exists(),
             'вторая подпись «'.$second.'» с ЭДО в окне: договор действует, отправка через ЭДО записана, файлов нет');
@@ -711,6 +712,86 @@ try {
     $stand->check(!$oldSent->save() && (int)CmsContract::findOne((int)$oldSent->id)->contractor_id === (int)$late->id, 'и очистить их нельзя');
     $oldSent = CmsContract::findOne((int)$oldSent->id);
     $stand->check($oldSent->requisitesError() === null && $window($oldSent, ContractService::ACTION_SIGN_OUR)->apply() === true, 'после дозаполнения подпись отмечается');
+
+    // 7g. The list of ЭДО operators (step Д1-9): one list with stable codes for the whole CRM.
+    $ops = \skeeks\cms\edo\EdoOperators::class;
+    $stand->check(array_keys($ops::names()) === ['diadoc', 'sbis', 'astral', 'taxcom', '1c-edo'] && array_key_last($ops::options()) === 'other',
+        'справочник: постоянные коды, «Другой» последним в выборе');
+    foreach (['диадок' => 'diadoc', 'Контур' => 'diadoc', 'Контур.Диадок' => 'diadoc', 'DIADOC' => 'diadoc', 'сбис' => 'sbis', 'Saby' => 'sbis', 'ТЕНЗОР' => 'sbis',
+                 'СБИС (Saby)' => 'sbis', 'Калуга-Астрал' => 'astral', 'астрал' => 'astral', 'такском' => 'taxcom', 'Taxcom' => 'taxcom', '1С-ЭДО' => '1c-edo', '1C ЭДО' => '1c-edo',
+                 'diadoc' => 'diadoc', '1c-edo' => '1c-edo'] as $text => $code) {
+        $stand->check($ops::code($text) === $code && $ops::normalize($text) === $code && $ops::name($text) === $ops::names()[$code], 'сопоставление: «'.$text.'» → '.$code);
+    }
+    $stand->check($ops::code('Синердокс') === 'other' && $ops::normalize(' Синердокс ') === 'Синердокс' && $ops::name('Синердокс') === 'Синердокс',
+        'несопоставленное значение — «Другой» с исходным текстом, ничего не теряется');
+    $stand->check($ops::code('') === null && $ops::code(null) === null && $ops::normalize('other') === null && $ops::name('other') === ''
+        && $ops::fromForm('other', '') === null && $ops::fromForm('other', ' Мой оператор ') === 'Мой оператор' && $ops::fromForm('sbis', 'лишнее') === 'sbis',
+        '«Другой» без названия — не оператор; с названием — хранится название');
+    $stand->check(!CmsContract::isEdoDocument('other', 'N-1') && CmsContract::isEdoDocument('diadoc', 'N-1') && CmsContract::isEdoDocument('Мой оператор', 'N-1')
+        && !CmsContract::isEdoDocument('diadoc', ''), 'правило «оператор и номер»: код или название другого оператора, плюс номер');
+
+    $opOur = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Наш оператор»']);
+    $opCompany = $stand->company('операторы ЭДО');
+    $opBase = ['cms_company_id' => $opCompany->id, 'our_contractor_id' => $opOur->id];
+    $opFirst = $stand->contract($opBase + ['number' => 'ОП-1']);
+    $stand->check($opFirst->defaultEdoOperator() === null, 'оператор по умолчанию: у наших реквизитов не указан и отправок не было — пусто');
+    $sendForm = static function (CmsContract $contract, array $input = []) use ($today) {
+        $form = new \skeeks\cms\contract\ContractActionForm(['contract' => $contract, 'action' => ContractService::ACTION_SENT]);
+        $form->applyEdoDefault();
+        $form->load(['ContractAction' => $input + ['date' => (string)$today, 'method' => CmsContractSend::METHOD_EDO, 'files' => '']]);
+
+        return $form;
+    };
+    $form = $sendForm($opFirst, ['edo_operator' => 'taxcom', 'edo_external_id' => 'T-1']);
+    $stand->check($form->apply() === true && $opFirst->getSends()->one()->edo_operator === 'taxcom' && $opFirst->getSends()->one()->edoOperatorName === 'Такском'
+        && $opFirst->getSends()->one()->edoOperatorCode === 'taxcom', 'окно: выбранный код сохраняется кодом и показывается названием');
+    $stand->check((string)CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_SENT, 'sub_model_id' => $opFirst->id])->one()->comment !== ''
+        && mb_strpos((string)CmsLog::find()->andWhere(['log_type' => \skeeks\cms\contract\ContractFeed::TYPE_SENT, 'sub_model_id' => $opFirst->id])->one()->comment, 'Такском') !== false,
+        'в ленте — название оператора, а не код');
+    $opSecond = $stand->contract($opBase + ['number' => 'ОП-2']);
+    $stand->check($opSecond->defaultEdoOperator() === 'taxcom' && $sendForm($opSecond)->edo_operator === 'taxcom',
+        'оператор по умолчанию: из последней отправки через ЭДО с теми же нашими реквизитами');
+    $otherOur = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Другие наши»']);
+    $opForeign = $stand->contract(['cms_company_id' => $opCompany->id, 'our_contractor_id' => $otherOur->id, 'number' => 'ОП-3']);
+    $stand->check($opForeign->defaultEdoOperator() === null, 'отправка с другими нашими реквизитами оператора не подсказывает');
+    if ($opOur->hasAttribute('edo_operator')) {
+        $opOur->edo_operator = 'sbis';
+        $stand->check($opOur->save() && CmsContract::findOne((int)$opSecond->id)->defaultEdoOperator() === 'sbis', 'оператор по умолчанию: указанный у наших реквизитов важнее последней отправки');
+        $opOur->edo_operator = 'Синердокс';
+        $stand->check(!$opOur->validate(['edo_operator']), 'у наших реквизитов оператор — только код справочника');
+        $opOur->edo_operator = 'sbis';
+    } else {
+        echo "skip  колонки cms_contractor.edo_operator нет: миграция m261211_100000 не применена\n";
+    }
+    // «Другой»: the name is required; a free text of an API call is matched to the list.
+    $form = $sendForm($opSecond, ['edo_operator' => 'other', 'edo_operator_name' => '', 'edo_external_id' => 'O-1']);
+    $stand->check($form->edoOperator() === null && $form->apply() === false && $form->getFirstError('edo_external_id') === CmsContract::SENT_EDO_ERROR,
+        'окно: «Другой» без названия оператором не считается — отправка без файла отклонена');
+    $form = $sendForm($opSecond, ['edo_operator' => 'other', 'edo_operator_name' => 'Синердокс', 'edo_external_id' => 'O-1']);
+    $form->apply();
+    $otherSend = $opSecond->getSends()->one();
+    $stand->check($otherSend && $otherSend->edo_operator === 'Синердокс' && $otherSend->edoOperatorCode === 'other' && $otherSend->edoOperatorName === 'Синердокс',
+        'окно: «Другой» с названием — хранится название, код «other»');
+    $opThird = $stand->contract($opBase + ['number' => 'ОП-4']);
+    $apiForm = new \skeeks\cms\contract\ContractActionForm(['contract' => $opThird, 'action' => ContractService::ACTION_SENT]);
+    $stand->check($apiForm->edo_operator === null, 'сама форма оператора не подставляет (его подставляет окно): вызов API называет оператора сам');
+    $apiForm->setAttributes(['date' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Контур Диадок', 'edo_external_id' => 'A-1']);
+    $stand->check($apiForm->apply() === true && $opThird->getSends()->one()->edo_operator === 'diadoc', 'свободный текст («Контур Диадок») принимается и сохраняется кодом');
+    // A value typed before the list is matched when it is read: nothing is rewritten, nothing is lost.
+    $db->createCommand()->update(CmsContractSend::tableName(), ['edo_operator' => 'Сбис онлайн'], ['id' => $opThird->getSends()->one()->id])->execute();
+    $legacy = $opThird->getSends()->one();
+    $stand->check($legacy->edo_operator === 'Сбис онлайн' && $legacy->edoOperatorCode === 'sbis' && $legacy->edoOperatorName === 'СБИС (Saby)' && $opThird->hasSignProof(),
+        'старое значение свободным текстом читается как оператор справочника и остаётся подтверждением');
+    // The second signature confirmed by ЭДО in its window takes the operator from the same list.
+    $opSign = $stand->contract($opBase + ['number' => 'ОП-5']);
+    $service->signParty($opSign, $today);
+    $opSign->refresh();
+    $signForm = new \skeeks\cms\contract\ContractActionForm(['contract' => $opSign, 'action' => ContractService::ACTION_SIGN_OUR]);
+    $signForm->applyEdoDefault();
+    $stand->check($signForm->edo_operator !== null, 'окно подписи: оператор подставлен по умолчанию');
+    $signForm->load(['ContractAction' => ['date' => (string)$today, 'files' => '', 'proof' => 'edo', 'edo_operator' => 'astral', 'edo_external_id' => 'S-9']]);
+    $stand->check($signForm->apply() === true && CmsContract::findOne((int)$opSign->id)->status === CmsContract::STATUS_ACTIVE
+        && $opSign->edoDocument()->edo_operator === 'astral', 'окно подписи: подтверждение ЭДО с оператором из списка — договор действует');
 
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');

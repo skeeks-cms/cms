@@ -241,6 +241,14 @@ class CmsContractor extends ActiveRecord
             $rules[] = [['registration_date'], 'default', 'value' => null];
         }
 
+        // The ЭДО operator of our requisites: a code of the common list (the column comes with a later migration).
+        if ($this->hasAttribute('edo_operator')) {
+            // Only of our requisites: the operator of a client's requisites belongs to the integration stage.
+            $rules[] = [['edo_operator'], 'filter', 'filter' => fn($value) => $this->is_our ? $value : null];
+            $rules[] = [['edo_operator'], 'default', 'value' => null];
+            $rules[] = [['edo_operator'], 'in', 'range' => array_keys(\skeeks\cms\edo\EdoOperators::names())];
+        }
+
         if ($this->hasAttribute('delivery_address')) {
             $rules[] = [['delivery_address'], 'string', 'max' => 255];
             $rules[] = [['delivery_address'], 'trim'];
@@ -273,6 +281,7 @@ class CmsContractor extends ActiveRecord
             'mailing_address'         => 'Почтовый адрес',
             'mailing_postcode'        => 'Индекс',
             'delivery_address'        => 'Адрес доставки',
+            'edo_operator'            => 'Оператор ЭДО',
             'cms_image_id'            => 'Фото или логотип',
             'stamp_id'                => 'Печать',
             'director_signature_id'   => 'Подпись директора',
@@ -294,6 +303,7 @@ class CmsContractor extends ActiveRecord
             'stamp_id'                => 'Используется при формировании счетов',
             'director_signature_id'   => 'Используется при формировании счетов',
             'signature_accountant_id' => 'Используется при формировании счетов',
+            'edo_operator'            => 'Через какого оператора ЭДО мы работаем с этими реквизитами. Подставляется при отметке отправки договора через ЭДО.',
             'delivery_address'        => 'Подставляется адресом грузополучателя в УПД, накладную и счёт-фактуру. Если не заполнен — юридический адрес.',
         ]);
     }

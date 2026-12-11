@@ -543,6 +543,16 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-9 (11.12.2026, ЭДО operators): `skeeks\cms\edo\EdoOperators` is the
+one list of operators for the CRM (codes `diadoc`, `sbis`, `astral`, `taxcom`,
+`1c-edo`, and `other`) — not a part of contracts. A stored value is a code or
+the name of another operator: write through `normalize()`, read through
+`code()` / `name()`; older free text is matched when it is read, no data
+migration. `cms_contractor.edo_operator` (m261211_100000, read through
+`hasAttribute()`) is the operator of our requisites;
+`CmsContract::defaultEdoOperator()` falls back to the latest ЭДО sending with
+the same requisites of ours. The windows put the default, the form model and
+the API do not.
 Step Д1-8 (11.12.2026, ЭДО in one action): «Отметить отправку» with the method
 ЭДО has «Подписан нами при отправке» (`ContractActionForm::$sign_our`, on in
 the window, off in the form itself and in the API). `ContractService::markSent()`

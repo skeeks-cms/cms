@@ -32,7 +32,10 @@ class ContractActionForm extends Model
 
     // «Отметить отправку»
     public $method = CmsContractSend::METHOD_EMAIL;
+    /** @var string|null a code of skeeks\cms\edo\EdoOperators (the select of the window), OTHER, or a free text (an API) */
     public $edo_operator;
+    /** @var string|null the name of the operator when «Другой» is chosen */
+    public $edo_operator_name;
     public $edo_external_id;
     public $recipient;
     public $storage_file_id;
@@ -94,7 +97,7 @@ class ContractActionForm extends Model
         $never = 'function () { return false; }';
 
         return [
-            [['edo_operator', 'edo_external_id', 'recipient', 'comment', 'reason'], 'trim'],
+            [['edo_operator', 'edo_operator_name', 'edo_external_id', 'recipient', 'comment', 'reason'], 'trim'],
             // Never from the request: the window and the API set the action themselves.
             [['!action'], 'validateAllowed', 'skipOnEmpty' => false],
             [['date'], 'required', 'message' => 'Укажите дату.',
@@ -104,7 +107,7 @@ class ContractActionForm extends Model
             [['storage_file_id'], 'validateStorageFile', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['method'], 'required', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['method'], 'in', 'range' => array_keys(CmsContractSend::methods())],
-            [['edo_operator', 'edo_external_id', 'recipient'], 'string', 'max' => 255],
+            [['edo_operator', 'edo_operator_name', 'edo_external_id', 'recipient'], 'string', 'max' => 255],
             [['comment', 'reason'], 'string', 'max' => 5000],
             [['side'], 'in', 'range' => array_keys(CmsContract::sides())],
             [['ends_at'], 'validateEndsAt', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_REFUSE), 'whenClient' => $never],
@@ -152,7 +155,7 @@ class ContractActionForm extends Model
     public function validateSentFile($attribute)
     {
         $error = $this->contract ? $this->contract->sentFileError((bool)$this->files, (int)$this->storage_file_id ?: null,
-            (string)$this->method, $this->edo_operator, $this->edo_external_id) : null;
+            (string)$this->method, $this->edoOperator(), $this->edo_external_id) : null;
         if ($error !== null) {
             // Where the person fixes it: the number of the ЭДО document, otherwise the file.
             $this->addError($error === CmsContract::SENT_EDO_ERROR ? 'edo_external_id' : $attribute, $error);
@@ -210,8 +213,37 @@ class ContractActionForm extends Model
         if ($reason !== null) {
             $this->addError($attribute, $reason);
         } elseif ($this->contract->signed_party_at && !$this->contract->hasSignProof()
-            && !CmsContract::isEdoDocument($this->edo_operator, $this->edo_external_id)) {
+            && !CmsContract::isEdoDocument($this->edoOperator(), $this->edo_external_id)) {
             $this->addError('edo_external_id', CmsContract::SIGN_PROOF_EDO_ERROR);
+        }
+    }
+
+    /**
+     * The operator to store: the code chosen in the window, the name typed
+     * for «Другой», or a free text of an API call matched to the list. Null
+     * — no operator («Другой» without a name is none).
+     */
+    public function edoOperator(): ?string
+    {
+        return \skeeks\cms\edo\EdoOperators::fromForm($this->edo_operator, $this->edo_operator_name);
+    }
+
+    /**
+     * The window offers the operator of our requisites (or of the latest
+     * sending through ЭДО) by default. Called by the window, not by init():
+     * an API call names its operator itself.
+     */
+    public function applyEdoDefault(): void
+    {
+        if ($this->edo_operator !== null || !$this->contract) {
+            return;
+        }
+        $default = $this->contract->defaultEdoOperator();
+        if (\skeeks\cms\edo\EdoOperators::code($default) === \skeeks\cms\edo\EdoOperators::OTHER) {
+            $this->edo_operator = \skeeks\cms\edo\EdoOperators::OTHER;
+            $this->edo_operator_name = $default;
+        } else {
+            $this->edo_operator = $default;
         }
     }
 
@@ -247,7 +279,7 @@ class ContractActionForm extends Model
             return;
         }
         if ($this->proof === self::PROOF_EDO) {
-            if (!CmsContract::isEdoDocument($this->edo_operator, $this->edo_external_id)) {
+            if (!CmsContract::isEdoDocument($this->edoOperator(), $this->edo_external_id)) {
                 $this->addError('edo_external_id', CmsContract::SIGN_PROOF_EDO_ERROR);
             }
         } elseif (!$this->files) {
@@ -278,6 +310,7 @@ class ContractActionForm extends Model
             'date' => $dates[$this->action] ?? 'Дата',
             'method' => 'Способ отправки',
             'edo_operator' => 'Оператор ЭДО',
+            'edo_operator_name' => 'Название оператора',
             'edo_external_id' => 'Номер документа в ЭДО',
             'recipient' => 'Кому',
             'storage_file_id' => 'Какой файл отправлен',
@@ -318,7 +351,7 @@ class ContractActionForm extends Model
                 $service->markSent($this->contract, [
                     'sent_at' => (int)$this->date,
                     'method' => $this->method,
-                    'edo_operator' => $this->edo_operator,
+                    'edo_operator' => $this->edoOperator(),
                     'edo_external_id' => $this->edo_external_id,
                     'recipient' => $this->recipient,
                     'comment' => $this->comment,
@@ -329,7 +362,7 @@ class ContractActionForm extends Model
                 break;
             case ContractService::ACTION_SIGN_OUR:
             case ContractService::ACTION_SIGN_PARTY:
-                $edo = $this->proofByEdo() ? ['edo_operator' => $this->edo_operator, 'edo_external_id' => $this->edo_external_id] : null;
+                $edo = $this->proofByEdo() ? ['edo_operator' => $this->edoOperator(), 'edo_external_id' => $this->edo_external_id] : null;
                 if ($this->action === ContractService::ACTION_SIGN_OUR) {
                     $service->signOur($this->contract, (int)$this->date, $this->files, $edo);
                 } else {

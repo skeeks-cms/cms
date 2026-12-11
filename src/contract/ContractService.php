@@ -167,6 +167,8 @@ class ContractService
             $send->edo_operator = null;
             $send->edo_external_id = null;
         }
+        // One list for the CRM: a recognized operator is stored as its code, another one by its name.
+        $send->edo_operator = \skeeks\cms\edo\EdoOperators::normalize($send->edo_operator);
         $files = $contract->attachFiles((array)($data['files'] ?? []), CmsContractFile::ROLE_SENT);
         if ($files) {
             $send->storage_file_id = (int)$files[0]->storage_file_id;
@@ -194,11 +196,12 @@ class ContractService
         $contract->ensureSnapshot();
         $this->save($contract);
 
-        $parts = [$send->methodName];
+        // Only the method is put in lower case: an operator is a name, a document number is kept as typed.
+        $parts = [mb_strtolower($send->methodName)];
         if ($send->method === CmsContractSend::METHOD_EDO) {
-            $parts[] = trim(($send->edo_operator ?: '').($send->edo_external_id ? ' № '.$send->edo_external_id : ''));
+            $parts[] = trim($send->edoOperatorName.($send->edo_external_id ? ' № '.$send->edo_external_id : ''));
         }
-        $comment = 'Отправлен '.$this->date((int)$send->sent_at).': '.mb_strtolower(implode(', ', array_filter($parts)))
+        $comment = 'Отправлен '.$this->date((int)$send->sent_at).': '.implode(', ', array_filter($parts))
             .($send->recipient ? '. Кому: '.$send->recipient : '');
         ContractFeed::write($contract, ContractFeed::TYPE_SENT, $comment, ['send_id' => (int)$send->id, 'method' => $send->method, 'sent_at' => (int)$send->sent_at]);
 

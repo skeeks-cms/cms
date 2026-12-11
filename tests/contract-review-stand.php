@@ -541,9 +541,17 @@ try {
         $edoDraft = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-2-'.$uniq]);
         $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id], ['ContractAction' => $byEdo + ['edo_operator' => 'СБИС', 'edo_external_id' => 'S-5']]);
         [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
-        $expect($row($edoDraft)->sent_at && mb_strpos($card, 'Документ в ЭДО: СБИС № S-5') !== false && mb_strpos($card, 'Приложите файл договора') === false
+        $expect($row($edoDraft)->sent_at && mb_strpos($card, 'Документ в ЭДО: СБИС (Saby) № S-5') !== false && mb_strpos($card, 'Приложите файл договора') === false
             && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2,
-            'POST отметки ЭДО с номером без файла принят; шаг «файл» в карточке — «Документ в ЭДО: СБИС № S-5», выполнен');
+            'POST отметки ЭДО с номером без файла принят; шаг «файл» в карточке — «Документ в ЭДО: СБИС (Saby) № S-5», выполнен');
+        // The operator is chosen from the common list (step Д1-9): a select in the windows, the name in the card.
+        [, $window] = $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id]);
+        $expect(preg_match('~<select[^>]*name="ContractAction\[edo_operator\]"~u', $window) === 1 && mb_strpos($window, '<option value="diadoc"') !== false
+            && mb_strpos($window, '<option value="other"') !== false && mb_strpos($window, 'name="ContractAction[edo_operator_name]"') !== false
+            && preg_match('~<option value="sbis" selected~u', $window) === 1,
+            'окно отправки: оператор — выпадающий список со справочником и «Другой», подставлен оператор последней отправки');
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
+        $expect(mb_strpos($card, 'СБИС (Saby) № S-5') !== false && $row($edoDraft)->getSends()->one()->edo_operator === 'sbis', 'история отправок показывает название, хранится код');
 
         // A hidden contract: the window and the POST answer as for a missing one, nothing is attached.
         $stand->actAs($admin);

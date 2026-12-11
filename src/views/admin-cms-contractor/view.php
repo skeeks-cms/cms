@@ -266,6 +266,12 @@ CSS
                 <div class="sx-contractor-label">Почтовый адрес</div>
                 <div class="sx-contractor-value"><?= $formatValue(trim($model->mailing_postcode.' '.$model->mailing_address)); ?></div>
             </div>
+            <?php if ($model->hasAttribute('edo_operator') && $model->is_our) : ?>
+                <div class="sx-surface sx-contractor-info">
+                    <div class="sx-contractor-label">Оператор ЭДО</div>
+                    <div class="sx-contractor-value"><?= $formatValue(\skeeks\cms\edo\EdoOperators::name($model->edo_operator)); ?></div>
+                </div>
+            <?php endif; ?>
             <?php if ($model->hasAttribute('delivery_address')) : ?>
                 <div class="sx-surface sx-contractor-info">
                     <div class="sx-contractor-label">Адрес доставки</div>

@@ -1446,7 +1446,33 @@ class CmsContract extends ActiveRecord
     /** A document at an ЭДО operator is named by the operator and its number there. */
     public static function isEdoDocument($edoOperator, $edoExternalId): bool
     {
-        return trim((string)$edoOperator) !== '' && trim((string)$edoExternalId) !== '';
+        // An operator is a code of the list or the name of another one («Другой» without a name is none).
+        return \skeeks\cms\edo\EdoOperators::normalize($edoOperator) !== null && trim((string)$edoExternalId) !== '';
+    }
+
+    /**
+     * The ЭДО operator a window of this contract offers by default: the one
+     * of our requisites, otherwise the operator of the latest sending through
+     * ЭДО made with the same requisites of ours. A stored value of
+     * EdoOperators (a code, or the name of another operator), or null.
+     */
+    public function defaultEdoOperator(): ?string
+    {
+        $our = $this->our_contractor_id ? $this->ourContractor : null;
+        if ($our && $our->hasAttribute('edo_operator') && ($own = \skeeks\cms\edo\EdoOperators::normalize($our->edo_operator)) !== null) {
+            return $own;
+        }
+        if (!$this->our_contractor_id) {
+            return null;
+        }
+        $last = CmsContractSend::find()->alias('send')
+            ->innerJoin(['contract' => self::tableName()], 'contract.id = send.cms_contract_id')
+            ->andWhere(['send.method' => CmsContractSend::METHOD_EDO, 'contract.our_contractor_id' => (int)$this->our_contractor_id])
+            ->andFilterWhere(['contract.cms_site_id' => $this->cms_site_id ? (int)$this->cms_site_id : null])
+            ->andWhere(['not', ['send.edo_operator' => null]])->andWhere(['<>', 'send.edo_operator', ''])
+            ->orderBy(['send.sent_at' => SORT_DESC, 'send.id' => SORT_DESC])->select('send.edo_operator')->limit(1)->scalar();
+
+        return \skeeks\cms\edo\EdoOperators::normalize($last ?: null);
     }
 
     /** The contract was sent through ЭДО (with or without the number): the signed copy lies at the operator. */

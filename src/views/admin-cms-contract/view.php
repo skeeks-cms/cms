@@ -96,7 +96,7 @@ if ($model->status === CmsContract::STATUS_DRAFT) {
     $edoDocument = $model->contractFiles ? null : $model->edoDocument();
     $steps = [
         $edoDocument
-            ? ['Документ в ЭДО: '.trim(($edoDocument->edo_operator ?: '').' № '.$edoDocument->edo_external_id), true, '']
+            ? ['Документ в ЭДО: '.trim($edoDocument->edoOperatorName.' № '.$edoDocument->edo_external_id), true, '']
             : ['Приложите файл '.$noun, (bool)$model->contractFiles, ''],
         // The two ways differ: through ЭДО the signature is put when the document is sent (no stamp, no scan).
         ['Подпишите, отправьте клиенту и отметьте отправку', (bool)$model->sent_at,
@@ -437,7 +437,7 @@ CSS
                             <td>
                                 <?= Html::encode($send->methodName); ?>
                                 <?php if ($send->method === CmsContractSend::METHOD_EDO && ($send->edo_operator || $send->edo_external_id)) : ?>
-                                    <div class="sx-contract-muted"><?= Html::encode(trim($send->edo_operator.($send->edo_external_id ? ' № '.$send->edo_external_id : ''))); ?></div>
+                                    <div class="sx-contract-muted"><?= Html::encode(trim($send->edoOperatorName.($send->edo_external_id ? ' № '.$send->edo_external_id : ''))); ?></div>
                                 <?php endif; ?>
                                 <?php if ($send->comment) : ?>
                                     <div class="sx-contract-muted"><?= Html::encode($send->comment); ?></div>
