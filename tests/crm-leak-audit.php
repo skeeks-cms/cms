@@ -1226,6 +1226,46 @@ try {
                 [$status, $out] = $tool('shop_document_list', ['cms_company_id' => (int)$A->id, 'limit' => 100]);
                 $hits = $status === 'ok' ? $found($json($out), ['договор А']) : [];
                 $report('MCP shop_document_list (компания А: основания документов)', 'executeTool cms_company_id='.(int)$A->id, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+                // Д1-13: the service is moved to work without a contract and the basis of the bill is refreshed — the
+                // links of the УПД no longer lead to the contract whose number it stores. In a transaction that is
+                // rolled back (the tools run in this process): the fixture of the pages stays as it was.
+                if (method_exists('\skeeks\cms\shop\contract\BillContracts', 'documentSource')) {
+                    $recalc = $db->beginTransaction();
+                    try {
+                        $db->createCommand()->update('cms_deal', ['cms_contract_id' => null], ['id' => (int)$linked['own']['service']->id])->execute();
+                        \skeeks\cms\shop\contract\BillContracts::refresh(ShopBill::findOne((int)$linked['own']['bill']->id));
+                        $after = ['shop_bill_get' => ['id' => (int)$linked['own']['bill']->id], 'shop_document_get' => ['id' => (int)$linked['own']['upd']->id],
+                            'shop_document_list' => ['cms_company_id' => (int)$A->id, 'limit' => 100], 'cms_deal_get' => ['id' => (int)$linked['own']['service']->id]];
+                        Yii::$app->user->setIdentity($admin);
+                        CrmAccess::instance()->resetMemo();
+                        [$adminStatus, $adminOut] = $tool('shop_document_get', $after['shop_document_get']);
+                        Yii::$app->user->setIdentity($worker);
+                        CrmAccess::instance()->resetMemo();
+                        $proved = $adminStatus === 'ok' && $found($json($adminOut), ['договор А'])
+                            && \skeeks\cms\shop\contract\BillContracts::documentContractIds(ShopDocument::findOne((int)$linked['own']['upd']->id)) === [];
+                        foreach ($after as $name => $args) {
+                            $place = 'MCP '.$name.' (свой УПД после пересчёта основания счёта: исходный договор)';
+                            if (!$proved) {
+                                $broken($place, 'executeTool '.http_build_query($args), 'проверка пустая: после пересчёта УПД не хранит номер договора или связь с договором осталась');
+                                continue;
+                            }
+                            [$status, $out] = $tool($name, $args);
+                            if ($status === 'broken') {
+                                $broken($place, 'executeTool '.http_build_query($args), mb_substr((string)$out, 0, 160));
+                                continue;
+                            }
+                            $hits = $status === 'ok' ? $found($json($out), ['договор А']) : [];
+                            if ($status === 'ok' && mb_strpos($json($out), 'basis_source') !== false) {
+                                $hits[] = 'служебные источники основания';
+                            }
+                            $report($place, 'executeTool '.http_build_query($args), (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+                        }
+                    } finally {
+                        $recalc->rollBack();
+                        Yii::$app->user->setIdentity($worker);
+                        CrmAccess::instance()->resetMemo();
+                    }
+                }
             }
             foreach (['cms_deal_list', 'shop_bill_list', 'shop_document_list'] as $name) {
                 [$status, $out] = $tool($name, ['cms_lead_id' => $foreign->id]);

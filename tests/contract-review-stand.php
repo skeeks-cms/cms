@@ -635,7 +635,9 @@ try {
         // The removal button posts the mark for its file only.
         $request('cms/admin-cms-contract/update', $pk, ['CmsContract' => ['number' => $own->number, 'newFiles' => '', 'fileRoles' => [$otherIds[0] => CmsContract::FILE_DELETE, $textIds[0] => '']]]);
         $expect(!$row($own)->roleFileIds(CmsContractFile::ROLE_OTHER) && $row($own)->roleFileIds(CmsContractFile::ROLE_DRAFT) === $textIds
-            && !CmsStorageFile::findOne($otherIds[0]), 'POST формы с отметкой удаления: файл удалён, соседний остался');
+            && CmsStorageFile::findOne($otherIds[0]) && in_array((int)$otherIds[0], \skeeks\cms\contract\ContractFileRemoval::pending(), true),
+            // Д1-13: the test runs inside a transaction — the file itself leaves the storage after the commit.
+            'POST формы с отметкой удаления: связь с файлом убрана (сам файл ждёт фиксации транзакции), соседний остался');
 
         // A contract signed by both sides: the card button, and the last signed copy stays.
         $stand->actAs($admin);
@@ -983,6 +985,51 @@ try {
             $stand->actAs($admin);
             $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopBillService::class)->billData(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id), true), JSON_UNESCAPED_UNICODE);
             $expect(mb_strpos($answer, $number) !== false, 'Б1: администратору тот же ответ основание называет');
+        }
+
+        // Д1-13 (п. 1). A new document prefilled from the bill: the form of an employee who does not see the contract
+        // does not name it either.
+        $stand->actAs($admin);
+        [$code, $form] = $request('cms/admin-cms-document/create', ['bill_id' => (int)$bill->id, 'type' => \skeeks\cms\shop\models\ShopDocument::TYPE_UPD]);
+        $expect($code === '200' && mb_strpos($form, $number) !== false, 'Д1-13: администратору форма нового документа из счёта показывает основание ('.$code.')');
+        $stand->actAs($worker);
+        [$code, $form] = $request('cms/admin-cms-document/create', ['bill_id' => (int)$bill->id, 'type' => \skeeks\cms\shop\models\ShopDocument::TYPE_UPD]);
+        if ($code !== '200') {
+            echo "skip  сотруднику форма нового документа недоступна ($code): проверка формы пропущена
+";
+        } else {
+            $expect(mb_strpos($form, $number) === false && mb_strpos($form, 'Договор, который вам недоступен') !== false,
+                'Д1-13: сотруднику без доступа к договору форма нового документа из счёта номер договора не называет');
+        }
+        // The service is moved to work without a contract and the basis of the bill is refreshed: the links of the
+        // document no longer lead to the contract, its stored number is still of that contract.
+        $stand->actAs($admin);
+        $db->createCommand()->update('cms_deal', ['cms_contract_id' => null], ['id' => $updDeal])->execute();
+        \skeeks\cms\shop\contract\BillContracts::refresh(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id));
+        $expect(\skeeks\cms\shop\contract\BillContracts::documentContractIds(\skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id)) === []
+            && $stored()['upd']['base_document_number'] === $number, 'заготовка: после пересчёта счёта по нынешним связям договоров у УПД нет, номер в УПД прежний');
+        [$code, $form] = $request('cms/admin-cms-document/update', ['pk' => (int)$upd->id]);
+        $expect($code === '200' && mb_strpos($form, $number) !== false, 'Д1-13: администратору форма документа после пересчёта показывает основание');
+        $stand->actAs($worker);
+        [$code, $form] = $request('cms/admin-cms-document/update', ['pk' => (int)$upd->id]);
+        if ($code !== '200') {
+            echo "skip  сотруднику форма документа недоступна ($code): проверка формы пропущена
+";
+        } else {
+            $expect(mb_strpos($form, $number) === false && mb_strpos($form, 'Договор, который вам недоступен') !== false,
+                'Д1-13: после пересчёта счёта форма документа сотруднику без доступа номер договора не называет');
+        }
+        [$code, $card] = $request('cms/admin-cms-document/view', ['pk' => (int)$upd->id]);
+        $expect($code !== '200' || mb_strpos($card, $number) === false, 'Д1-13: карточка документа после пересчёта номер договора сотруднику не называет ('.$code.')');
+        if (class_exists('\skeeks\cms\mcp\services\ShopBillService')) {
+            $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopBillService::class)->billData(\skeeks\cms\shop\models\ShopBill::findOne((int)$bill->id), true), JSON_UNESCAPED_UNICODE);
+            $expect(mb_strpos($answer, '"documents"') !== false && mb_strpos($answer, $number) === false, 'Д1-13: shop_bill_get после пересчёта — весь ответ со вложенным УПД без номера исходного договора');
+            $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopDocumentService::class)->documentData(\skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id), true), JSON_UNESCAPED_UNICODE);
+            $expect(mb_strpos($answer, $number) === false && mb_strpos($answer, '"contract_basis_hidden":true') !== false && mb_strpos($answer, 'basis_source') === false,
+                'Д1-13: shop_document_get после пересчёта — без номера, с пометкой, без служебных источников');
+            $stand->actAs($admin);
+            $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopDocumentService::class)->documentData(\skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id), true), JSON_UNESCAPED_UNICODE);
+            $expect(mb_strpos($answer, $number) !== false && mb_strpos($answer, 'basis_source') === false, 'Д1-13: администратору основание отдаётся, служебных источников в ответе нет');
         }
         $stand->actAs($worker);
     });

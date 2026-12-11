@@ -546,6 +546,14 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-13 (11.12.2026, the second release review). A file of a contract
+leaves the storage only when the removal is final:
+`contract\ContractFileRemoval::schedule()` — after the commit of the outermost
+transaction and only without links left; `_saveFormFiles()` and the delete of
+a draft remove links and schedule, they never call `StorageFile::delete()`.
+The form of a new document prefilled from a bill hides the basis of a
+contract its employee does not see (as the form of a stored one). Test with
+real commits: `tests/contract-file-removal-stand.php`.
 Step Д1-12 (11.12.2026, the rest of the review of Д1-6…Д1-10). The replacement
 is applied whichever contract becomes active later: `applySign()` also calls
 `ContractService::applyReplacementOf()` — the acting replacer of a contract

@@ -1923,19 +1923,21 @@ class CmsContract extends ActiveRecord
             $this->attachFiles($newFiles, $this->newFilesResolvedRole($event && $event->name === self::EVENT_AFTER_INSERT));
             $this->newFilesOther = null;
         }
+        // Only the links are removed here — rows a rollback brings back. The files themselves leave the storage
+        // after the commit of the outermost transaction (contract\ContractFileRemoval): a refusal below, or a
+        // rollback of whatever called this save, leaves every file where it was.
         foreach ($removed as $file) {
-            $storage = $file->storageFile;
             $file->delete();
-            if ($storage) {
-                $storage->delete();
-            }
         }
         if ($removed) {
             unset($this->contractFiles);
         }
-        // After every change of the files: a signed contract keeps its confirmation.
+        // After every change of the files and before any of them is deleted: a signed contract keeps its confirmation.
         if ($confirmed && !$this->hasSignProof()) {
             throw new \yii\base\UserException(self::SIGN_PROOF_KEEP_ERROR);
+        }
+        foreach ($removed as $file) {
+            \skeeks\cms\contract\ContractFileRemoval::schedule((int)$file->storage_file_id);
         }
     }
 
@@ -1960,7 +1962,7 @@ class CmsContract extends ActiveRecord
         return null;
     }
 
-    /** @var CmsStorageFile[] */
+    /** @var int[] the storage files of a contract that is being deleted */
     private $_deletedFiles = [];
 
     public function _beforeDeleteContract($event)
@@ -1968,14 +1970,14 @@ class CmsContract extends ActiveRecord
         if ($error = $this->deleteError()) {
             throw new \yii\base\UserException($error);
         }
-        $this->_deletedFiles = CmsStorageFile::find()
-            ->andWhere(['id' => CmsContractFile::find()->select('storage_file_id')->andWhere(['cms_contract_id' => (int)$this->id])])->all();
+        $this->_deletedFiles = array_map('intval', CmsContractFile::find()->select('storage_file_id')->andWhere(['cms_contract_id' => (int)$this->id])->column());
     }
 
     public function _afterDeleteContract()
     {
-        foreach ($this->_deletedFiles as $file) {
-            $file->delete();
+        // The links went with the contract; the files go when the removal is final (contract\ContractFileRemoval).
+        foreach ($this->_deletedFiles as $storageFileId) {
+            \skeeks\cms\contract\ContractFileRemoval::schedule($storageFileId);
         }
         $this->_deletedFiles = [];
     }

@@ -1321,8 +1321,10 @@ JS
         // The basis stored in the document may be a contract the employee does not see (Д1-11, Б1): its number and
         // date are not put into the form then — the fields are replaced by a note and the stored basis stays as it
         // is on save (ShopDocument keeps the keys a form does not send). The printed form prints it as before.
+        // Д1-13: the same for a new document prefilled from a bill — the basis of the bill is not put into the form
+        // of an employee who does not see its contract, and the saved document takes it from the bill itself.
         $basisHidden = false;
-        if (!$model->isNewRecord && class_exists('\skeeks\cms\shop\contract\BillContracts') && method_exists('\skeeks\cms\shop\contract\BillContracts', 'documentDataFor')) {
+        if (class_exists('\skeeks\cms\shop\contract\BillContracts') && method_exists('\skeeks\cms\shop\contract\BillContracts', 'documentDataFor')) {
             $basisHidden = \skeeks\cms\shop\contract\BillContracts::documentDataFor($model, (array)$model->document_data)[1];
         }
         $basisNote = Html::tag('div', Html::tag('div',
