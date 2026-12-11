@@ -216,7 +216,7 @@ class ContractService
         // Only the method is put in lower case: an operator is a name, a document number is kept as typed.
         $parts = [mb_strtolower($send->methodName)];
         if ($send->method === CmsContractSend::METHOD_EDO) {
-            $parts[] = trim($send->edoOperatorName.($send->edo_external_id ? ' № '.$send->edo_external_id : ''));
+            $parts[] = $send->edoDocumentText;
         }
         $comment = 'Отправлен '.$this->date((int)$send->sent_at).': '.implode(', ', array_filter($parts))
             .($send->recipient ? '. Кому: '.$send->recipient : '');

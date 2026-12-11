@@ -977,31 +977,40 @@ JS
             'widgetClass' => DateTimeInputWidget::class,
             'widgetConfig' => ['type' => DateTimeInputWidget::TYPE_DATE, 'allowClear' => false],
         ];
-        // $hintHtml — a ready hint (parts shown by the chosen method) instead of the plain $hint.
-        $filesField = function (string $label, string $hint = '', ?string $hintHtml = null) use ($form): array {
-            $fieldId = 'sx-contract-action-files';
-            // The field is not an ActiveField: its error of a refused save is put under it. The shell repeats every
-            // error at the save button; when each one is already shown at its visible field, that line is cut to a
-            // short one — a long text is read once, where it is fixed.
-            $errorKey = Json::encode(Html::getInputId($form, 'files'));
-            $this->view->registerJs(<<<JS
+        // The windows of the actions are short: the shell (cms-backend, model-update) prints the summary of errors
+        // above the fields and once more under the buttons, and its short line stands beside the button. Here the
+        // second summary is not shown and the line goes under the button — one summary above, the text at the field.
+        $this->view->registerCss(<<<CSS
+.sx-backend-form > .error-summary ~ .error-summary { display: none !important; }
+.sx-backend-form .sx-buttons-standart .sx-success-meessage { display: block; margin: 8px 0 0; }
+.sx-backend-form .sx-buttons-standart .sx-form-submit-error { display: block; white-space: normal; }
+CSS
+        );
+        // Every action window (not only the ones with files): the files field is not an ActiveField — its error of
+        // a refused save is put under it. The shell repeats every error at the save button; when each one is already shown at its visible field, that line is cut to a
+        // short one — a long text is read once, where it is fixed.
+        $errorKey = Json::encode(Html::getInputId($form, 'files'));
+        $this->view->registerJs(<<<JS
 $(document).off('ajaxComplete.sxContractFiles').on('ajaxComplete.sxContractFiles', function (e, xhr) {
     var validation = ((xhr.responseJSON || {}).data || {}).validation;
     if (!validation || $.isArray(validation)) {
-        validation = {};
+    validation = {};
     }
     var errors = [].concat(validation[{$errorKey}] || []);
     $('.sx-contract-action-files-error').text(errors.join(' ')).prop('hidden', !errors.length);
     var ids = $.grep(Object.keys(validation), function (id) { return [].concat(validation[id] || []).length > 0; }), shown = ids.length > 0;
     $.each(ids, function (i, id) {
-        shown = shown && (id === {$errorKey} ? $('.sx-contract-action-files-error').is(':visible') : $('.field-' + id).is(':visible'));
+    shown = shown && (id === {$errorKey} ? $('.sx-contract-action-files-error').is(':visible') : $('.field-' + id).is(':visible'));
     });
     if (shown) {
-        setTimeout(function () { $('.sx-form-submit-error').text('Не удалось сохранить: исправьте отмеченное поле.'); }, 0);
+    setTimeout(function () { $('.sx-form-submit-error').text('Не удалось сохранить: исправьте отмеченное поле.'); }, 0);
     }
 });
 JS
-            );
+        );
+        // $hintHtml — a ready hint (parts shown by the chosen method) instead of the plain $hint.
+        $filesField = function (string $label, string $hint = '', ?string $hintHtml = null) use ($form): array {
+            $fieldId = 'sx-contract-action-files';
 
             return [
                 'class' => HtmlBlock::class,
@@ -1067,7 +1076,7 @@ JS
                     'act.method' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractSend::methods()],
                     'act.edo_operator' => ['class' => SelectField::class, 'items' => \skeeks\cms\edo\EdoOperators::options()],
                     'act.edo_operator_name' => ['elementOptions' => ['placeholder' => 'Как называется оператор']],
-                    'act.edo_external_id' => ['hint' => 'С оператором и номером документа файл прикладывать не обязательно.'],
+                    'act.edo_external_id' => ['hint' => CmsContract::EDO_DOCUMENT_HINT.' С оператором файл прикладывать не обязательно.'],
                     // Through ЭДО the signature is put when the document is sent: one action, no signed file.
                     'act.sign_our' => $form->canSignWithSend() ? ['class' => BoolField::class, 'formElement' => BoolField::ELEMENT_CHECKBOX, 'allowNull' => false,
                         'hint' => 'В ЭДО подпись ставится при отправке: печать и скан не нужны. Отметка отправки и наша подпись сохранятся вместе.'] : null,
@@ -1096,7 +1105,7 @@ JS
                         'files' => $filesField('Подписанный экземпляр', $contract->hasEdoSend()
                             ? 'Прикладывать не нужно: '.($contract->parent_id ? 'документ' : 'договор').' отправлен через ЭДО, подписанный экземпляр лежит у оператора.'
                             : (!$other ? 'Необязательно.'
-                                : 'Необязательно: подтверждение у договора уже есть (скан, подписанный экземпляр или отправка через ЭДО с номером).')),
+                                : 'Необязательно: подтверждение у договора уже есть (скан, подписанный экземпляр или отправка через ЭДО).')),
                     ];
                 }
                 // The second signature without a confirmation: a signed copy, or the document at the ЭДО operator
@@ -1127,7 +1136,7 @@ JS
                     'files' => $filesField('Подписанный экземпляр или скан'),
                     'act.edo_operator' => ['class' => SelectField::class, 'items' => \skeeks\cms\edo\EdoOperators::options()],
                     'act.edo_operator_name' => ['elementOptions' => ['placeholder' => 'Как называется оператор']],
-                    'act.edo_external_id' => ['hint' => 'Вместе с подписью будет записана отправка через ЭДО.'],
+                    'act.edo_external_id' => ['hint' => CmsContract::EDO_DOCUMENT_HINT.' Вместе с подписью будет записана отправка через ЭДО.'],
                 ];
             case ContractService::ACTION_REFUSE:
                 return [

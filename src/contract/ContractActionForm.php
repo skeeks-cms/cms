@@ -107,7 +107,8 @@ class ContractActionForm extends Model
             [['storage_file_id'], 'validateStorageFile', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['method'], 'required', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['method'], 'in', 'range' => array_keys(CmsContractSend::methods())],
-            [['edo_operator', 'edo_operator_name', 'edo_external_id', 'recipient'], 'string', 'max' => 255],
+            [['edo_operator', 'edo_operator_name', 'recipient'], 'string', 'max' => 255],
+            [['edo_external_id'], 'string', 'max' => CmsContract::edoDocumentMax()],
             [['comment', 'reason'], 'string', 'max' => 5000],
             [['side'], 'in', 'range' => array_keys(CmsContract::sides())],
             [['ends_at'], 'validateEndsAt', 'skipOnEmpty' => false, 'when' => $is(ContractService::ACTION_REFUSE), 'whenClient' => $never],
@@ -157,8 +158,8 @@ class ContractActionForm extends Model
         $error = $this->contract ? $this->contract->sentFileError((bool)$this->files, (int)$this->storage_file_id ?: null,
             (string)$this->method, $this->edoOperator(), $this->edo_external_id) : null;
         if ($error !== null) {
-            // Where the person fixes it: the number of the ЭДО document, otherwise the file.
-            $this->addError($error === CmsContract::SENT_EDO_ERROR ? 'edo_external_id' : $attribute, $error);
+            // Where the person fixes it: the ЭДО operator, otherwise the file.
+            $this->addError($error === CmsContract::SENT_EDO_ERROR ? $this->edoOperatorField() : $attribute, $error);
         }
     }
 
@@ -214,8 +215,14 @@ class ContractActionForm extends Model
             $this->addError($attribute, $reason);
         } elseif ($this->contract->signed_party_at && !$this->contract->hasSignProof()
             && !CmsContract::isEdoDocument($this->edoOperator(), $this->edo_external_id)) {
-            $this->addError('edo_external_id', CmsContract::SIGN_PROOF_EDO_ERROR);
+            $this->addError($this->edoOperatorField(), CmsContract::SIGN_PROOF_EDO_ERROR);
         }
+    }
+
+    /** The field a missing operator is fixed in: the name when «Другой» is chosen, otherwise the list. */
+    public function edoOperatorField(): string
+    {
+        return $this->edo_operator === \skeeks\cms\edo\EdoOperators::OTHER ? 'edo_operator_name' : 'edo_operator';
     }
 
     /**
@@ -280,7 +287,7 @@ class ContractActionForm extends Model
         }
         if ($this->proof === self::PROOF_EDO) {
             if (!CmsContract::isEdoDocument($this->edoOperator(), $this->edo_external_id)) {
-                $this->addError('edo_external_id', CmsContract::SIGN_PROOF_EDO_ERROR);
+                $this->addError($this->edoOperatorField(), CmsContract::SIGN_PROOF_EDO_ERROR);
             }
         } elseif (!$this->files) {
             $this->addError($attribute, CmsContract::SIGN_PROOF_WINDOW_ERROR);
@@ -311,7 +318,7 @@ class ContractActionForm extends Model
             'method' => 'Способ отправки',
             'edo_operator' => 'Оператор ЭДО',
             'edo_operator_name' => 'Название оператора',
-            'edo_external_id' => 'Номер документа в ЭДО',
+            'edo_external_id' => CmsContract::EDO_DOCUMENT_LABEL,
             'recipient' => 'Кому',
             'storage_file_id' => 'Какой файл отправлен',
             'comment' => 'Комментарий',

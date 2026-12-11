@@ -169,8 +169,23 @@ class CmsContract extends ActiveRecord
     /** A sending by mail or on paper is marked only with a file: the mark records what exactly was sent. */
     const SENT_FILE_ERROR = 'Приложите файл договора: отметка фиксирует, что именно отправлено.';
 
-    /** A sending through ЭДО: the document is at the operator, so its number is enough; otherwise a file. */
-    const SENT_EDO_ERROR = 'Укажите оператора ЭДО и номер документа или приложите файл.';
+    /** A sending through ЭДО: the document is at the operator, so the operator is enough; otherwise a file. */
+    const SENT_EDO_ERROR = 'Укажите оператора ЭДО или приложите файл.';
+
+    /** The field of an ЭДО document: its number at the operator or a link to it — optional (owner's decision 11.12.2026). */
+    const EDO_DOCUMENT_LABEL = 'Номер или ссылка на документ';
+    const EDO_DOCUMENT_HINT = 'Необязательно. Если есть — ссылка на документ у оператора или его идентификатор.';
+    /**
+     * The longest value of that field — the size of the column: 2000 after
+     * m261211_130000 (a link fits), 255 on a database without that migration.
+     */
+    public static function edoDocumentMax(): int
+    {
+        $schema = \Yii::$app->db->getTableSchema(CmsContractSend::tableName());
+        $column = $schema ? $schema->getColumn('edo_external_id') : null;
+
+        return $column && (int)$column->size > 0 ? (int)$column->size : 255;
+    }
 
     /** A sending and a signature are marked for a contract that names the requisites of both sides. */
     const REQUISITES_PARTY_ERROR = 'Укажите реквизиты контрагента в договоре: без них отправка и подпись не отмечаются.';
@@ -183,10 +198,10 @@ class CmsContract extends ActiveRecord
     const SIGN_WITH_SEND_ERROR = 'Подпись вместе с отправкой отмечается только при отправке через ЭДО.';
 
     /** The window of the second signature: one short line at the field of the chosen confirmation. */
-    const SIGN_PROOF_WINDOW_ERROR = 'Прикрепите подписанный экземпляр или укажите номер документа в ЭДО.';
+    const SIGN_PROOF_WINDOW_ERROR = 'Прикрепите подписанный экземпляр или укажите оператора ЭДО.';
 
-    /** The second signature confirmed by ЭДО in its window names the document. */
-    const SIGN_PROOF_EDO_ERROR = 'Укажите оператора ЭДО и номер документа.';
+    /** The second signature confirmed by ЭДО in its window names the operator (the number or a link is optional). */
+    const SIGN_PROOF_EDO_ERROR = 'Укажите оператора ЭДО.';
 
     /** A sending of a contract with several files does not guess which one was sent. */
     const SENT_FILE_CHOOSE_ERROR = 'У договора несколько файлов: выберите, какой из них отправлен, или приложите отправленный файл.';
@@ -195,7 +210,7 @@ class CmsContract extends ActiveRecord
     const PARENT_HIDDEN_ERROR = 'Основной договор вам недоступен: изменить его срок нельзя.';
 
     /** The text of the refusal of «signed by both» without a confirmation. */
-    const SIGN_PROOF_ERROR = 'Подпись обеих сторон отмечается с подтверждением: прикрепите подписанный экземпляр или скан либо отметьте отправку через ЭДО с номером документа.';
+    const SIGN_PROOF_ERROR = 'Подпись обеих сторон отмечается с подтверждением: прикрепите подписанный экземпляр или скан либо отметьте отправку через ЭДО с оператором.';
 
     public static function tableName()
     {
@@ -811,9 +826,10 @@ class CmsContract extends ActiveRecord
     }
 
     /**
-     * The confirmation of both signatures (owner's decision 10.12.2026): a
-     * file «Подписан обеими сторонами» or «Скан», or a sending through ЭДО
-     * with the number of the document at the operator. The files of the form
+     * The confirmation of both signatures (owner's decisions 10.12.2026 and
+     * 11.12.2026): a file «Подписан обеими сторонами» or «Скан», or a sending
+     * through ЭДО that names the operator — the number of the document or a
+     * link to it is an extra detail, not a condition. The files of the form
      * being saved (newFiles, fileRoles) are counted as they will be after it.
      */
     public function hasSignProof(): bool
@@ -841,7 +857,7 @@ class CmsContract extends ActiveRecord
         return !$this->isNewRecord && CmsContractSend::find()
                 ->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
                 ->andWhere(CmsContractSend::actualCondition())
-                ->andWhere(['not', ['edo_external_id' => null]])->andWhere(['<>', 'edo_external_id', ''])->exists();
+                ->andWhere(CmsContractSend::edoDocumentCondition())->exists();
     }
 
     /** The one refusal of a second signature without a confirmation: the form, the windows and the service say it. */
@@ -1527,8 +1543,8 @@ class CmsContract extends ActiveRecord
      * What «Отметить отправку» needs to tell what was sent (owner's decisions
      * 10.12.2026 and 11.12.2026). By mail and on paper — a file: a new one of
      * the mark, a chosen file of the contract, or its only file. Through ЭДО
-     * the document lies at the operator: the operator and the number of the
-     * document are enough, a file is optional. The one rule of the window
+     * the document lies at the operator: the operator is enough (the number
+     * or a link is optional), a file is optional. The one rule of the window
      * (ContractActionForm) and of the service.
      *
      * @param bool        $hasNewFiles   the mark attaches files itself
@@ -1559,11 +1575,14 @@ class CmsContract extends ActiveRecord
             ->orderBy(['priority' => SORT_ASC, 'id' => SORT_ASC]);
     }
 
-    /** A document at an ЭДО operator is named by the operator and its number there. */
-    public static function isEdoDocument($edoOperator, $edoExternalId): bool
+    /**
+     * A document at an ЭДО operator is named by the operator: a code of the
+     * list or the name of another one («Другой» without a name is none). Its
+     * number or a link ($edoExternalId) is optional and decides nothing.
+     */
+    public static function isEdoDocument($edoOperator, $edoExternalId = null): bool
     {
-        // An operator is a code of the list or the name of another one («Другой» without a name is none).
-        return \skeeks\cms\edo\EdoOperators::normalize($edoOperator) !== null && trim((string)$edoExternalId) !== '';
+        return \skeeks\cms\edo\EdoOperators::normalize($edoOperator) !== null;
     }
 
     /**
@@ -1598,13 +1617,13 @@ class CmsContract extends ActiveRecord
             ->andWhere(CmsContractSend::actualCondition())->exists();
     }
 
-    /** The latest sending through ЭДО with the number of the document: where the document lies when there is no file. */
+    /** The latest sending through ЭДО that names the operator: where the document lies when there is no file. */
     public function edoDocument(): ?CmsContractSend
     {
         return CmsContractSend::find()
             ->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])
             ->andWhere(CmsContractSend::actualCondition())
-            ->andWhere(['not', ['edo_external_id' => null]])->andWhere(['<>', 'edo_external_id', ''])
+            ->andWhere(CmsContractSend::edoDocumentCondition())
             ->orderBy(['sent_at' => SORT_DESC, 'id' => SORT_DESC])->limit(1)->one();
     }
 

@@ -66,6 +66,39 @@ class CmsContractSend extends ActiveRecord
         return CmsContract::hasColumn('stale_at', static::tableName()) ? [($table ? $table.'.' : '').'stale_at' => null] : [];
     }
 
+    /**
+     * A where condition: a sending through ЭДО names its operator — that is
+     * what confirms a signature (CmsContract::hasSignProof()); the number or
+     * a link is optional. The caller adds the method.
+     *
+     * @param string|null $table the table or alias of the sendings
+     */
+    public static function edoDocumentCondition(?string $table = null): array
+    {
+        $column = ($table ? $table.'.' : '').'edo_operator';
+
+        return ['and', ['not', [$column => null]], ['<>', $column, '']];
+    }
+
+    /** The number of the ЭДО document is a link to it (http/https): a card shows it as a link. */
+    public function getEdoDocumentUrl(): ?string
+    {
+        $value = trim((string)$this->edo_external_id);
+
+        return preg_match('~^https?://\S+$~i', $value) ? $value : null;
+    }
+
+    /** «Контур.Диадок № 123», «Контур.Диадок, https://…», «Контур.Диадок» — the ЭДО document as a plain text. */
+    public function getEdoDocumentText(): string
+    {
+        $value = trim((string)$this->edo_external_id);
+        if ($value === '') {
+            return $this->edoOperatorName;
+        }
+
+        return trim($this->edoOperatorName.($this->getEdoDocumentUrl() ? ', ' : ' № ').$value, ' ,');
+    }
+
     /** The sending was made before the sides of the contract were changed. */
     public function getIsStale(): bool
     {
@@ -90,7 +123,8 @@ class CmsContractSend extends ActiveRecord
             [['cms_contract_id', 'sent_at', 'method'], 'required'],
             [['cms_contract_id', 'sent_at', 'storage_file_id'], 'integer'],
             [['method'], 'in', 'range' => array_keys(self::methods())],
-            [['edo_operator', 'edo_external_id', 'recipient'], 'string', 'max' => 255],
+            [['edo_operator', 'recipient'], 'string', 'max' => 255],
+            [['edo_external_id'], 'string', 'max' => CmsContract::edoDocumentMax()],
             [['comment'], 'string', 'max' => 5000],
         ]);
     }
@@ -101,7 +135,7 @@ class CmsContractSend extends ActiveRecord
             'sent_at' => 'Дата отправки',
             'method' => 'Способ',
             'edo_operator' => 'Оператор ЭДО',
-            'edo_external_id' => 'Номер документа в ЭДО',
+            'edo_external_id' => CmsContract::EDO_DOCUMENT_LABEL,
             'recipient' => 'Кому',
             'storage_file_id' => 'Файл',
             'comment' => 'Комментарий',

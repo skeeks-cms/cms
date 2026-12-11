@@ -521,21 +521,36 @@ try {
             $request('cms/admin-cms-contract/sent', $edoPk, ['ContractAction' => ['method' => $method, 'edo_operator' => 'Диадок', 'edo_external_id' => 'D-1'] + $byEdo]);
             $expect(!CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->exists(), 'POST отметки без файла, '.$label.': отказ, даже с полями ЭДО в запросе');
         }
-        $request('cms/admin-cms-contract/sent', $edoPk, ['ContractAction' => $byEdo + ['edo_operator' => 'Диадок']]);
-        $expect(!CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->exists(), 'POST отметки ЭДО без номера и без файла: отказ');
+        $request('cms/admin-cms-contract/sent', $edoPk, ['ContractAction' => $byEdo + ['edo_operator' => '', 'edo_external_id' => 'D-1']]);
+        $expect(!CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->exists(), 'POST отметки ЭДО без оператора и без файла: отказ');
         $request('cms/admin-cms-contract/sign-our', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
         $expect((bool)$row($edo)->signed_our_at, 'первая подпись отмечена без файла');
         [, $window] = $request('cms/admin-cms-contract/sign-party', $edoPk);
         $expect(mb_strpos($window, 'ContractAction[proof]') !== false && mb_strpos($window, 'ContractAction[edo_external_id]') !== false
             && mb_strpos($window, 'Обязательно: подпись обеих сторон') === false, 'окно второй подписи: выбор «Чем подтверждается» и поля ЭДО, длинной подсказки нет');
+        $expect(mb_strpos($window, 'Номер или ссылка на документ') !== false && mb_strpos($window, 'Номер документа в ЭДО') === false
+            && mb_strpos($window, 'Необязательно. Если есть — ссылка на документ у оператора или его идентификатор.') !== false,
+            'окно второй подписи: поле «Номер или ссылка на документ» с подсказкой «Необязательно…»');
+        $request('cms/admin-cms-contract/sign-party', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '', 'proof' => 'edo', 'edo_operator' => '', 'edo_external_id' => 'D-0']]);
+        $expect(!$row($edo)->signed_party_at, 'POST второй подписи с ЭДО без оператора: отказ');
         $request('cms/admin-cms-contract/sign-party', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
         $expect(!$row($edo)->signed_party_at, 'POST второй подписи без подтверждения: отказ');
-        $request('cms/admin-cms-contract/sign-party', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '', 'proof' => 'edo', 'edo_operator' => 'Диадок', 'edo_external_id' => 'D-77']]);
+        $docUrl = 'https://diadoc.kontur.ru/Document/Show?letterId=77&documentId=D-77';
+        $request('cms/admin-cms-contract/sign-party', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '', 'proof' => 'edo', 'edo_operator' => 'Диадок', 'edo_external_id' => $docUrl]]);
         $signed = $row($edo);
         $edoSend = $signed->edoDocument();
-        $expect($signed->status === CmsContract::STATUS_ACTIVE && $signed->signed_party_at && $edoSend && $edoSend->edo_external_id === 'D-77'
+        $expect($signed->status === CmsContract::STATUS_ACTIVE && $signed->signed_party_at && $edoSend && $edoSend->edo_external_id === $docUrl
             && (int)CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->count() === 1 && !$signed->getContractFiles()->exists(),
             'POST второй подписи с ЭДО в окне: договор действует, отправка через ЭДО записана, файлов нет');
+        [, $card] = $request('cms/admin-cms-contract/view', $edoPk);
+        $expect(preg_match('~<a [^>]*href="'.preg_quote(\yii\helpers\Html::encode($docUrl), '~').'"[^>]*>~u', $card, $anchor) === 1 && mb_strpos($anchor[0], 'target="_blank"') !== false, 'карточка: ссылка на документ ЭДО в истории отправок — ссылкой в новом окне');
+        // The number is optional: the second signature with ЭДО and the operator alone makes the contract active.
+        $bareEdo = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ЭДО-БЕЗ-НОМЕРА-'.$uniq]);
+        $barePk = ['pk' => (int)$bareEdo->id];
+        $request('cms/admin-cms-contract/sign-our', $barePk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
+        $request('cms/admin-cms-contract/sign-party', $barePk, ['ContractAction' => ['date' => (string)$day, 'files' => '', 'proof' => 'edo', 'edo_operator' => 'diadoc', 'edo_external_id' => '']]);
+        $expect($row($bareEdo)->status === CmsContract::STATUS_ACTIVE && $row($bareEdo)->edoDocument() && $row($bareEdo)->edoDocument()->edo_external_id === null,
+            'POST второй подписи с ЭДО и оператором без номера: договор действует');
         [, $window] = $request('cms/admin-cms-contract/sent', $edoPk);
         $expect(mb_strpos($window, 'data-sx-send-need="edo"') !== false && mb_strpos($window, 'data-sx-send-need="file"') !== false, 'окно отправки: подсказка у файла зависит от способа');
         $edoDraft = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-2-'.$uniq]);

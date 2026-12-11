@@ -247,12 +247,12 @@ try {
     $form = $window($noFile, ContractService::ACTION_SENT);
     $stand->check($form->apply() === false && $form->files === [] && $form->getFirstError('files') === CmsContract::SENT_FILE_ERROR,
         'окно «Отметить отправку» без файла: ошибка у поля файла');
-    // By mail and on paper a file is needed; through ЭДО — the operator and the number of the document, or a file.
+    // By mail and on paper a file is needed; through ЭДО — the operator (the number or a link is optional), or a file.
     foreach ([
         'почта' => [['method' => CmsContractSend::METHOD_EMAIL, 'edo_operator' => 'Диадок', 'edo_external_id' => 'doc-0'], CmsContract::SENT_FILE_ERROR],
         'бумага' => [['method' => CmsContractSend::METHOD_PAPER], CmsContract::SENT_FILE_ERROR],
         'ЭДО без оператора и номера' => [['method' => CmsContractSend::METHOD_EDO], CmsContract::SENT_EDO_ERROR],
-        'ЭДО без номера' => [['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок'], CmsContract::SENT_EDO_ERROR],
+        'ЭДО, «Другой» без названия' => [['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'other', 'edo_external_id' => 'doc-0'], CmsContract::SENT_EDO_ERROR],
         'ЭДО без оператора' => [['method' => CmsContractSend::METHOD_EDO, 'edo_external_id' => 'doc-0'], CmsContract::SENT_EDO_ERROR],
     ] as $label => [$input, $expected]) {
         $refused = null;
@@ -263,9 +263,33 @@ try {
         }
         $stand->check($refused === $expected, 'служба отклоняет отметку отправки без файла: '.$label);
     }
-    $form = $window($noFile, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок']);
-    $stand->check($form->apply() === false && $form->getFirstError('edo_external_id') === CmsContract::SENT_EDO_ERROR && !$form->hasErrors('files'),
-        'окно: ЭДО без номера и без файла — одна ошибка у номера документа');
+    $form = $window($noFile, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_external_id' => 'doc-0']);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_operator') === CmsContract::SENT_EDO_ERROR && !$form->hasErrors('files')
+        && !$form->hasErrors('edo_external_id') && CmsContract::SENT_EDO_ERROR === 'Укажите оператора ЭДО или приложите файл.',
+        'окно: ЭДО без оператора и без файла — одна ошибка у оператора');
+    $form = $window($noFile, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'other', 'edo_operator_name' => '']);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_operator_name') === CmsContract::SENT_EDO_ERROR, 'окно: «Другой» без названия — ошибка у названия оператора');
+    $stand->check($form->getAttributeLabel('edo_external_id') === 'Номер или ссылка на документ'
+        && (new CmsContractSend())->getAttributeLabel('edo_external_id') === 'Номер или ссылка на документ', 'поле документа ЭДО называется «Номер или ссылка на документ»');
+    // Step Д1-10, the addition: the number is optional — a sending through ЭДО with the operator alone is accepted.
+    $edoBare = $stand->contract($base + ['number' => 'К-ЭДО-БЕЗ-НОМЕРА']);
+    $form = $window($edoBare, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc']);
+    $stand->check($form->apply() === true && $edoBare->getSends()->one()->edo_external_id === null && $edoBare->getSends()->one()->edo_operator === 'diadoc'
+        && $edoBare->edoDocument() !== null && $edoBare->getSends()->one()->edoDocumentText === 'Контур.Диадок',
+        'отправка через ЭДО с оператором без номера и без файла принимается');
+    // A link is kept whole and is told apart from a number.
+    $link = 'https://diadoc.kontur.ru/'.str_repeat('a', 700).'/Document/Show?letterId=1&documentId=2';
+    $edoLink = $stand->contract($base + ['number' => 'К-ЭДО-ССЫЛКА']);
+    $form = $window($edoLink, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'edo_external_id' => $link]);
+    $ok = $form->apply();
+    $linkSend = $edoLink->getSends()->one();
+    $stand->check($ok === true && $linkSend->edo_external_id === $link && $linkSend->edoDocumentUrl === $link && $linkSend->edoDocumentText === 'Контур.Диадок, '.$link,
+        'ссылка на документ сохраняется целиком ('.mb_strlen($link).' символов) и распознаётся как ссылка ('.json_encode($form->errors, JSON_UNESCAPED_UNICODE).')');
+    $plain = new CmsContractSend(['edo_operator' => 'sbis', 'edo_external_id' => 'ABC-1']);
+    $script = new CmsContractSend(['edo_operator' => 'sbis', 'edo_external_id' => 'javascript:alert(1)']);
+    $stand->check($plain->edoDocumentUrl === null && $plain->edoDocumentText === 'СБИС (Saby) № ABC-1' || $plain->edoDocumentUrl === null && mb_strpos($plain->edoDocumentText, '№ ABC-1') !== false,
+        'номер документа — текст, не ссылка');
+    $stand->check($script->edoDocumentUrl === null, 'ссылкой считается только http и https');
     // The document lies at the operator: no file is asked.
     $edoOnly = $stand->contract($base + ['number' => 'К-ЭДО']);
     $form = $window($edoOnly, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'doc-5']);
@@ -353,9 +377,13 @@ try {
     $form = $window($noFile, ContractService::ACTION_SIGN_PARTY);
     $stand->check($form->apply() === false && $form->getFirstError('files') === CmsContract::SIGN_PROOF_WINDOW_ERROR && count($form->getErrors()) === 1
         && $form->needsProof(), 'окно второй подписи без подтверждения: одна короткая ошибка у поля файлов');
-    $form = $window($noFile, ContractService::ACTION_SIGN_PARTY, ['proof' => 'edo', 'edo_operator' => 'Диадок']);
-    $stand->check($form->apply() === false && $form->getFirstError('edo_external_id') === CmsContract::SIGN_PROOF_EDO_ERROR && count($form->getErrors()) === 1,
-        'окно второй подписи, подтверждение ЭДО без номера: одна ошибка у номера документа');
+    $form = $window($noFile, ContractService::ACTION_SIGN_PARTY, ['proof' => 'edo', 'edo_external_id' => 'doc-1']);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_operator') === CmsContract::SIGN_PROOF_EDO_ERROR && count($form->getErrors()) === 1
+        && CmsContract::SIGN_PROOF_EDO_ERROR === 'Укажите оператора ЭДО.',
+        'окно второй подписи, подтверждение ЭДО без оператора: одна ошибка у оператора — «Укажите оператора ЭДО.»');
+    $form = $window($noFile, ContractService::ACTION_SIGN_PARTY, ['proof' => 'edo', 'edo_operator' => 'other', 'edo_operator_name' => '']);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_operator_name') === CmsContract::SIGN_PROOF_EDO_ERROR && count($form->getErrors()) === 1,
+        'окно второй подписи, «Другой» без названия: отказ, ошибка у названия оператора');
     $refused = null;
     try {
         $service->signParty($noFile, $today, [], ['edo_operator' => '', 'edo_external_id' => 'doc-1']);
@@ -402,14 +430,14 @@ try {
     $direct->signed_party_at = $today;
     $stand->check(!$direct->validate() && $direct->getFirstError('newFiles') === $proofError, 'модель: вторая отметка подписи без подтверждения не проходит проверку');
 
-    // An ЭДО sending without a number is not a confirmation, with a number it is.
+    // An ЭДО sending that names the operator is the confirmation; the number or a link is optional (owner's decision 11.12.2026).
     $service->markSent($noFile, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок']);
-    $stand->check($window($noFile, ContractService::ACTION_SIGN_PARTY)->validate() === false, 'отправка через ЭДО без номера документа подтверждением не считается');
-    $service->markSent($noFile, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'doc-77']);
-    $stand->check($window($noFile, ContractService::ACTION_SIGN_PARTY)->apply() === true, 'вторая подпись без файла при отправке через ЭДО с номером');
+    $stand->check(CmsContract::findOne((int)$noFile->id)->hasSignProof() && $window($noFile, ContractService::ACTION_SIGN_PARTY)->needsProof() === false,
+        'отправка через ЭДО с оператором без номера документа — подтверждение');
+    $stand->check($window($noFile, ContractService::ACTION_SIGN_PARTY)->apply() === true, 'вторая подпись без файла при отправке через ЭДО с оператором, без номера');
     $noFile->refresh();
     $stand->check($noFile->status === CmsContract::STATUS_ACTIVE && !$noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SIGNED_BOTH)
-        && !$noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN), 'договор подписан обеими по номеру ЭДО, подписанного экземпляра и скана нет');
+        && !$noFile->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_SCAN), 'договор подписан обеими по отправке через ЭДО, подписанного экземпляра и скана нет');
 
     // The file of the window itself is the confirmation, whichever signature is the second.
     foreach ([[ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY], [ContractService::ACTION_SIGN_PARTY, ContractService::ACTION_SIGN_OUR]] as $n => [$first, $second]) {
@@ -603,12 +631,12 @@ try {
     $partyFirst = $stand->contract($base + ['number' => 'К-ОШ5']);
     $service->signParty($partyFirst, $today - $day);
     $partyFirst->refresh();
-    $form = $window($partyFirst, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'sign_our' => '1', 'files' => [$token('edo.pdf')]]);
-    $stand->check($form->apply() === false && $form->getFirstError('edo_external_id') === CmsContract::SIGN_PROOF_EDO_ERROR,
-        'контрагент подписал раньше, ЭДО без номера: вторая подпись без подтверждения не отмечается, ошибка у номера');
+    $form = $window($partyFirst, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'sign_our' => '1', 'files' => [$token('edo.pdf')]]);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_operator') === CmsContract::SIGN_PROOF_EDO_ERROR,
+        'контрагент подписал раньше, ЭДО без оператора: вторая подпись без подтверждения не отмечается, ошибка у оператора');
     $refused = null;
     try {
-        $service->markSent($partyFirst, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'sign_our' => true, 'files' => [$token('edo2.pdf')]]);
+        $service->markSent($partyFirst, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'sign_our' => true, 'files' => [$token('edo2.pdf')]]);
     } catch (ContractException $e) {
         $refused = $e->getMessage();
     }
@@ -738,7 +766,8 @@ try {
         && $ops::fromForm('other', '') === null && $ops::fromForm('other', ' Мой оператор ') === 'Мой оператор' && $ops::fromForm('sbis', 'лишнее') === 'sbis',
         '«Другой» без названия — не оператор; с названием — хранится название');
     $stand->check(!CmsContract::isEdoDocument('other', 'N-1') && CmsContract::isEdoDocument('diadoc', 'N-1') && CmsContract::isEdoDocument('Мой оператор', 'N-1')
-        && !CmsContract::isEdoDocument('diadoc', ''), 'правило «оператор и номер»: код или название другого оператора, плюс номер');
+        && CmsContract::isEdoDocument('diadoc', '') && CmsContract::isEdoDocument('diadoc') && !CmsContract::isEdoDocument('', 'N-1') && !CmsContract::isEdoDocument(null, 'N-1'),
+        'документ ЭДО называет оператор — код или название другого оператора; номер или ссылка необязательны');
 
     $opOur = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Наш оператор»']);
     $opCompany = $stand->company('операторы ЭДО');
@@ -775,7 +804,7 @@ try {
     }
     // «Другой»: the name is required; a free text of an API call is matched to the list.
     $form = $sendForm($opSecond, ['edo_operator' => 'other', 'edo_operator_name' => '', 'edo_external_id' => 'O-1']);
-    $stand->check($form->edoOperator() === null && $form->apply() === false && $form->getFirstError('edo_external_id') === CmsContract::SENT_EDO_ERROR,
+    $stand->check($form->edoOperator() === null && $form->apply() === false && $form->getFirstError('edo_operator_name') === CmsContract::SENT_EDO_ERROR,
         'окно: «Другой» без названия оператором не считается — отправка без файла отклонена');
     $form = $sendForm($opSecond, ['edo_operator' => 'other', 'edo_operator_name' => 'Синердокс', 'edo_external_id' => 'O-1']);
     $form->apply();

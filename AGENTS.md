@@ -532,7 +532,10 @@ record that a person sent the contract — the CRM sends nothing before Д2, and
 the window says so. What the mark needs is `CmsContract::sentFileError()`: by
 mail and on paper a file (of the window, a chosen one, or the only file of the
 contract — `defaultSentFileId()`; several are never guessed), through ЭДО the
-operator and the number of the document, no file (11.12.2026). It is asked by
+operator, no file — the field «Номер или ссылка на документ»
+(`edo_external_id`, m261211_130000: up to 2000 characters, a link is shown as
+a link) is optional, and an ЭДО sending with an operator is what confirms both
+signatures (`hasSignProof()`, owner's decisions 11.12.2026). It is asked by
 `ContractActionForm` and by `ContractService`, so the API follows. The window
 of the second signature without a confirmation offers «Чем подтверждается»: a
 signed copy or the ЭДО document (`ContractActionForm::$proof`); with ЭДО
