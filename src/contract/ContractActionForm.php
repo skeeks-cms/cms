@@ -128,7 +128,16 @@ class ContractActionForm extends Model
         $reason = $this->contract ? ContractService::instance()->denyReason((string)$this->action, $this->contract) : 'Договор не найден.';
         if ($reason !== null) {
             $this->addError(in_array($this->action, [ContractService::ACTION_ATTACH, ContractService::ACTION_ATTACH_SIGNED], true) ? 'files' : 'date', $reason);
+        } elseif ($error = $this->requisitesError()) {
+            $this->addError('date', $error);
         }
+    }
+
+    /** A sending and a signature need the requisites of both sides in the contract (the service asks the same). */
+    public function requisitesError(): ?string
+    {
+        return $this->contract && in_array($this->action, [ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY], true)
+            ? $this->contract->requisitesError() : null;
     }
 
     /** «Какой файл отправлен» — only a file of this contract. */

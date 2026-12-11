@@ -129,6 +129,7 @@ class ContractService
     public function markSent(CmsContract $contract, array $data): CmsContractSend
     {
         $this->guard(self::ACTION_SENT, $contract);
+        $this->requisitesGuard($contract);
         // «Подписан нами при отправке» (owner's decision 11.12.2026): through ЭДО the signature is put when the
         // document is sent, so both marks are one action. A contract we have signed already just gets the sending.
         $signOur = !empty($data['sign_our']) && !$contract->signed_our_at;
@@ -268,6 +269,7 @@ class ContractService
             throw new ContractException(CmsContract::SIGN_PROOF_EDO_ERROR);
         }
         $this->guard($action, $contract);
+        $this->requisitesGuard($contract);
         if ($at <= 0) {
             throw new ContractException('Укажите дату подписания.');
         }
@@ -542,6 +544,18 @@ class ContractService
             throw new ContractException('Договор не найден.');
         }
         $this->guard($action, $contract);
+    }
+
+    /**
+     * A sending and a signature are marked for a contract with the requisites
+     * of both sides (owner's decision 11.12.2026). Not a part of denyReason():
+     * the buttons of the card stay, the window says what to do.
+     */
+    private function requisitesGuard(CmsContract $contract): void
+    {
+        if ($error = $contract->requisitesError()) {
+            throw new ContractException($error);
+        }
     }
 
     private function guard(string $action, CmsContract $contract): void

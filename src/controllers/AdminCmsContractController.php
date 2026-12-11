@@ -585,6 +585,11 @@ class AdminCmsContractController extends BackendModelStandartController
         ];
         $reload = ['data' => ['form-reload' => 'true']];
         $isChild = (bool)$model->parent_id;
+        // The only requisites of the chosen side are shown chosen (the model puts them on save as well).
+        $partyIds = $isChild ? [] : $model->partyContractorIds();
+        if (!$isChild && !$model->contractor_id && count($partyIds) === 1 && (!$request->isPost || $isReload)) {
+            $model->contractor_id = $partyIds[0];
+        }
         $statusField = $model->isNewRecord ? [
             'class' => SelectField::class,
             'allowNull' => false,
@@ -675,9 +680,10 @@ class AdminCmsContractController extends BackendModelStandartController
                 'fields' => array_filter([
                     $frozen ? [
                         'class' => HtmlBlock::class,
-                        'content' => Html::tag('div', Html::tag('p', $model->snapshot_at
+                        'content' => Html::tag('div', Html::tag('p', ($model->snapshot_at
                             ? 'Стороны зафиксированы при отправке или подписании. Чтобы их исправить, администратор возвращает договор в работу.'
-                            : 'У договора есть приложения или соглашения: стороны не меняются.'), ['class' => 'col-12']),
+                            : 'У договора есть приложения или соглашения: стороны не меняются.')
+                            .(!$model->getOldAttribute('contractor_id') || !$model->getOldAttribute('our_contractor_id') ? ' Незаполненные реквизиты можно указать.' : '')), ['class' => 'col-12']),
                     ] : [
                         'class' => HtmlBlock::class,
                         'content' => '<div class="col-12 form-group sx-contract-side" role="group" aria-label="С кем договор">'
@@ -688,16 +694,30 @@ class AdminCmsContractController extends BackendModelStandartController
                     // Both selects are always rendered with fixed ids: an AJAX search answers from a re-rendered page.
                     'cms_company_id' => $this->sideField(CmsCompany::class, 'sx-contract-company', $frozen),
                     'cms_user_id' => $this->sideField(CmsUser::class, 'sx-contract-client', $frozen),
+                    // The side has no requisites: a draft may be saved, but nothing is sent or signed without them.
+                    ($client = $model->getClient()) && !$partyIds ? [
+                        'class' => HtmlBlock::class,
+                        'content' => Html::tag('div', Html::tag('div',
+                            '<i class="fas fa-exclamation-triangle" aria-hidden="true"></i> У стороны нет реквизитов. Черновик сохранится, но отправку и подпись без реквизитов отметить нельзя. '
+                            .Html::a('Добавить реквизиты в карточке '.($client instanceof CmsCompany ? 'компании' : 'клиента'),
+                                \yii\helpers\Url::to([$client instanceof CmsCompany ? '/cms/admin-cms-company/view' : '/cms/admin-user/view', 'pk' => (int)$client->id]),
+                                ['target' => '_blank', 'data-pjax' => 0])
+                            .', затем выберите их здесь.',
+                            ['class' => 'sx-contract-warning', 'role' => 'status']), ['class' => 'col-12 form-group']),
+                    ] : null,
+                    // Empty requisites of a contract with fixed sides stay open: filling them is not a change of the sides.
                     'contractor_id' => [
                         'class' => SelectField::class,
                         'items' => $this->partyContractorOptions($model),
-                        'elementOptions' => $frozen ? ['disabled' => true] : [],
-                        'hint' => 'Из реквизитов выбранной стороны. Нет нужных — добавьте их в карточке компании или клиента.',
+                        'elementOptions' => $frozen && $model->getOldAttribute('contractor_id') ? ['disabled' => true] : [],
+                        'hint' => count($partyIds) > 1 && !$model->contractor_id
+                            ? 'У стороны несколько реквизитов — выберите, с какими заключается договор.'
+                            : 'Из реквизитов выбранной стороны. Единственные подставляются сами. Нет нужных — добавьте их в карточке компании или клиента.',
                     ],
                     'our_contractor_id' => [
                         'class' => SelectField::class,
                         'items' => $this->ourContractorOptions(),
-                        'elementOptions' => $frozen ? ['disabled' => true] : ($model->isNewRecord ? $reload : []),
+                        'elementOptions' => $frozen ? ($model->getOldAttribute('our_contractor_id') ? ['disabled' => true] : []) : ($model->isNewRecord ? $reload : []),
                     ],
                     'replaces_contract_id' => ($replaceable = $this->replaceableOptions($model)) || $model->replaces_contract_id ? [
                         'class' => SelectField::class,
@@ -730,6 +750,8 @@ class AdminCmsContractController extends BackendModelStandartController
             .' .sx-contract-form-file { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }'
             .' .sx-contract-form-file__name { flex: 1 1 220px; overflow-wrap: anywhere; }'
             .' .sx-contract-form-file__kind { color: var(--sx-color-text-muted); font-size: 13px; }'
+            .' .sx-contract-warning { padding: 10px 14px; border-radius: var(--sx-radius-md, 8px); background: var(--sx-color-warning-soft); color: var(--sx-color-warning-on-soft); }'
+            .' .sx-contract-warning a { color: inherit; text-decoration: underline; }'
             .' .sx-contract-form-file--removed .sx-contract-form-file__name { text-decoration: line-through; color: var(--sx-color-text-muted); }'
             .' .sx-contract-form-file--removed .sx-contract-form-file__kind { color: var(--sx-color-danger-on-surface, var(--sx-color-danger)); }', [], 'sx-contract-form-files');
         $files = [];
@@ -798,6 +820,16 @@ JS
             'name' => 'Файлы',
             'fields' => $files,
         ];
+
+        // «Файлы» right under the sides and the subject, above the term and the reminders (owner's decision
+        // 11.12.2026); a file stays optional at creation.
+        foreach (['parentTerm', 'term'] as $below) {
+            if (isset($result[$below])) {
+                $moved = $result[$below];
+                unset($result[$below]);
+                $result[$below] = $moved;
+            }
+        }
 
         $result['other'] = [
             'class' => FieldSet::class,
@@ -983,6 +1015,14 @@ JS
             'content' => Html::tag('div', Html::tag('p', Html::encode($text)), ['class' => 'col-12']),
         ];
         $word = $form->contract && $form->contract->parent_id ? 'документ' : 'договор';
+        // Without the requisites of both sides the mark is refused: the window says so at once, not only on save.
+        $requisites = ($requisitesError = $form->requisitesError()) ? [
+            'class' => HtmlBlock::class,
+            'content' => Html::tag('div', Html::tag('div',
+                '<i class="fas fa-exclamation-triangle" aria-hidden="true"></i> '.Html::encode($requisitesError).' Откройте «Редактировать» в карточке договора.',
+                ['role' => 'alert', 'style' => 'padding: 10px 14px; border-radius: 8px; background: var(--sx-color-warning-soft); color: var(--sx-color-warning-on-soft);']),
+                ['class' => 'col-12 form-group']),
+        ] : null;
         /** @var CmsContract $contract */
         $contract = $form->contract;
 
@@ -1007,6 +1047,7 @@ JS
                 $existing = $form->contractFileOptions();
 
                 return array_filter([
+                    $requisites,
                     // Д1 sends nothing: the owner took the mark for a letter sent by the CRM.
                     $note('CRM письмо не отправляет. Это запись о том, что вы отправили '.$word.' сами: почтой, через ЭДО или на бумаге.'),
                     'act.date' => $dateField(),
@@ -1030,7 +1071,7 @@ JS
                 $other = $id === ContractService::ACTION_SIGN_OUR ? $contract->signed_party_at : $contract->signed_our_at;
                 $activates = $other && $contract->status === CmsContract::STATUS_DRAFT;
 
-                $head = [
+                $head = array_filter([$requisites]) + [1 =>
                     $note($activates
                         ? 'Это вторая подпись: '.($contract->parent_id ? 'документ' : 'договор').' станет действующим.'
                         : 'Действующим '.($contract->parent_id ? 'документ' : 'договор').' станет, когда будут отмечены обе подписи.'),

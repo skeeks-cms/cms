@@ -169,6 +169,13 @@ class CmsContract extends ActiveRecord
     /** A sending through ЭДО: the document is at the operator, so its number is enough; otherwise a file. */
     const SENT_EDO_ERROR = 'Укажите оператора ЭДО и номер документа или приложите файл.';
 
+    /** A sending and a signature are marked for a contract that names the requisites of both sides. */
+    const REQUISITES_PARTY_ERROR = 'Укажите реквизиты контрагента в договоре: без них отправка и подпись не отмечаются.';
+    const REQUISITES_OUR_ERROR = 'Укажите наши реквизиты в договоре: без них отправка и подпись не отмечаются.';
+
+    /** The side has several requisites: the contract does not guess which ones it is made with. */
+    const REQUISITES_CHOOSE_ERROR = 'У стороны несколько реквизитов: выберите, с какими заключается договор.';
+
     /** «Подписан нами при отправке» is a thing of ЭДО: there the signature is put when the document is sent. */
     const SIGN_WITH_SEND_ERROR = 'Подпись вместе с отправкой отмечается только при отправке через ЭДО.';
 
@@ -542,6 +549,15 @@ class CmsContract extends ActiveRecord
         if ($insert && $this->status === self::STATUS_ACTIVE && !$this->snapshot_at) {
             $this->ensureSnapshot();
         }
+        // Requisites filled into a contract whose sides are fixed already: the empty side of the snapshot is
+        // completed (validateSide lets an empty value be filled and never a filled one be changed).
+        if (!$insert && $this->snapshot_at) {
+            foreach ([self::SNAPSHOT_OUR => 'our_contractor_id', self::SNAPSHOT_PARTY => 'contractor_id'] as $prefix => $attribute) {
+                if ($this->{$attribute} && $this->isAttributeChanged($attribute, false) && !$this->hasContractorSnapshot($prefix)) {
+                    $this->fillContractorSnapshot($prefix, CmsContractor::findOne((int)$this->{$attribute}));
+                }
+            }
+        }
 
         return true;
     }
@@ -575,6 +591,16 @@ class CmsContract extends ActiveRecord
             }
             if (!$this->worker_id && ($worker = CrmAccess::actingWorker())) {
                 $this->worker_id = (int)$worker->id;
+            }
+        }
+        // The requisites of the sides (owner's decision 11.12.2026): the only requisites of the chosen side and our
+        // default ones are put by themselves — in the form, the service and the API alike. Several are chosen by a person.
+        if (!$this->parent_id) {
+            if (!$this->contractor_id && count($ids = $this->partyContractorIds()) === 1) {
+                $this->contractor_id = $ids[0];
+            }
+            if (!$this->our_contractor_id && ($our = self::defaultOurContractorId())) {
+                $this->our_contractor_id = $our;
             }
         }
         // A child document takes the side, the contractors and the kind of its contract.
@@ -619,6 +645,7 @@ class CmsContract extends ActiveRecord
             [['worker_id'], 'exist', 'skipOnError' => true, 'targetClass' => CmsUser::class, 'targetAttribute' => ['worker_id' => 'id'],
                 'filter' => ['is_worker' => 1], 'message' => 'Ответственный — сотрудник.'],
             [['our_contractor_id', 'contractor_id'], 'validateContractor'],
+            [['contractor_id'], 'validateRequisites', 'skipOnEmpty' => false],
             [['replaces_contract_id'], 'validateReplaces'],
 
             [['newFiles'], 'filter', 'filter' => static fn($value) => array_values(array_filter((array)$value, static fn($one) => is_string($one) && $one !== ''))],
@@ -788,7 +815,14 @@ class CmsContract extends ActiveRecord
             return;
         }
         $sideChanged = !$this->isNewRecord && ($this->isAttributeChanged('cms_company_id', false) || $this->isAttributeChanged('cms_user_id', false));
-        $contractorsChanged = !$this->isNewRecord && ($this->isAttributeChanged('our_contractor_id', false) || $this->isAttributeChanged('contractor_id', false));
+        // Filling empty requisites is not a change of the sides: a contract sent before the requisites were asked
+        // for must be completable. A filled value never changes here.
+        $contractorsChanged = false;
+        foreach (['our_contractor_id', 'contractor_id'] as $requisites) {
+            if (!$this->isNewRecord && $this->isAttributeChanged($requisites, false) && $this->getOldAttribute($requisites)) {
+                $contractorsChanged = true;
+            }
+        }
         if (!$this->parent_id && ($sideChanged || $contractorsChanged)) {
             if ($this->getOldAttribute('snapshot_at')) {
                 $this->addError($sideChanged ? $attribute : 'contractor_id', 'Стороны договора зафиксированы при отправке или подписании и не меняются.');
@@ -807,6 +841,54 @@ class CmsContract extends ActiveRecord
         // The client must be available to the acting employee; a hidden one is never named.
         if (!$this->parent_id) {
             CrmAccess::instance()->validateLeadLink($this, $this->cms_company_id ? 'cms_company_id' : 'cms_user_id');
+        }
+    }
+
+    /** @return int[] the requisites (contractors) of the chosen side — the company, otherwise the person */
+    public function partyContractorIds(): array
+    {
+        if ($this->cms_company_id) {
+            $query = CmsCompany2contractor::find()->select('cms_contractor_id')->andWhere(['cms_company_id' => (int)$this->cms_company_id]);
+        } elseif ($this->cms_user_id) {
+            $query = CmsContractorMap::find()->select('cms_contractor_id')->andWhere(['cms_user_id' => (int)$this->cms_user_id]);
+        } else {
+            return [];
+        }
+
+        return array_values(array_unique(array_map('intval', $query->column())));
+    }
+
+    /**
+     * Why a sending or a signature cannot be marked yet: the contract names
+     * no requisites of a side (a snapshot written earlier counts). Child
+     * documents take the sides of their contract and are not asked.
+     */
+    public function requisitesError(): ?string
+    {
+        if ($this->parent_id) {
+            return null;
+        }
+        if (!$this->contractor_id && !$this->hasContractorSnapshot(self::SNAPSHOT_PARTY)) {
+            return self::REQUISITES_PARTY_ERROR;
+        }
+
+        return !$this->our_contractor_id && !$this->hasContractorSnapshot(self::SNAPSHOT_OUR) ? self::REQUISITES_OUR_ERROR : null;
+    }
+
+    /**
+     * The requisites of the other side in a form: several requisites of the
+     * side need a choice; a side without requisites may have a draft (the
+     * card warns), but a contract entered as active at once needs both.
+     */
+    public function validateRequisites($attribute)
+    {
+        if ($this->parent_id || (!$this->cms_company_id && !$this->cms_user_id)) {
+            return;
+        }
+        if (!$this->contractor_id && count($this->partyContractorIds()) > 1) {
+            $this->addError('contractor_id', self::REQUISITES_CHOOSE_ERROR);
+        } elseif ($this->isNewRecord && $this->status === self::STATUS_ACTIVE && ($error = $this->requisitesError())) {
+            $this->addError($error === self::REQUISITES_OUR_ERROR ? 'our_contractor_id' : 'contractor_id', $error);
         }
     }
 

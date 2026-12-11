@@ -550,7 +550,14 @@ with `sign_our` records the sending and our signature of the same day in one
 transaction, without a signed file; both rights are asked, another method is
 refused (`CmsContract::SIGN_WITH_SEND_ERROR`), a second signature still needs
 its confirmation (the ЭДО document of the same mark). The steps of a draft
-card name both ways (ЭДО; mail or paper).
+card name both ways (ЭДО; mail or paper). The requisites of the sides: the
+only requisites of the side and our default ones are put by the model
+(`beforeValidate()`), several need a choice, a side without requisites may
+have a draft with a warning; a sending and a signature are refused without the
+requisites of both sides (`CmsContract::requisitesError()`, asked by
+`ContractService`, not by `denyReason()` — the buttons stay). Empty requisites
+of a contract with fixed sides can be filled (the snapshot of that side is
+completed), filled ones never change. «Файлы» of the form is under the sides.
 Step Д1-7 (11.12.2026, files without a chosen kind): the role of a file is set
 by the action, a person sees only the kind — `CmsContractFile::kindName()`
 («Договор» for `draft` and `sent`, «Подписанный экземпляр» for the signed

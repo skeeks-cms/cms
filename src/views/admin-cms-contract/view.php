@@ -199,6 +199,8 @@ $this->registerCss(<<<CSS
 .sx-contract-side-card { padding: 14px; display: flex; flex-direction: column; gap: 4px; }
 .sx-contract-side-card__name { font-weight: 600; overflow-wrap: anywhere; }
 .sx-contract-side-card__link { margin-top: 6px; }
+.sx-contract-warning { margin-top: 12px; padding: 10px 14px; border-radius: var(--sx-radius-md, 8px); background: var(--sx-color-warning-soft); color: var(--sx-color-warning-on-soft); }
+.sx-contract-warning a { color: inherit; text-decoration: underline; margin-left: 4px; }
 .sx-contract-files { display: grid; gap: 10px; }
 .sx-contract-files__role { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .sx-contract-files__role > .sx-contract-label { flex: 0 0 200px; margin: 0; }
@@ -274,8 +276,17 @@ CSS
             <?= $sideCard('Мы', $model->ourRequisites); ?>
             <?= $sideCard('Контрагент', $model->partyRequisites, $clientLink); ?>
         </div>
-        <?php if (!$model->partyRequisites && $clientLink) : ?>
-            <p class="sx-contract-muted" style="margin: 10px 0 0;">Контрагент стороны не выбран: укажите его в договоре, чтобы реквизиты попали в документы.</p>
+        <?php if ($requisitesError = $model->requisitesError()) : ?>
+            <?php $sideHasRequisites = (bool)$model->partyContractorIds(); ?>
+            <div class="sx-contract-warning" role="status">
+                <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
+                <?= Html::encode($requisitesError); ?>
+                <?php if ($requisitesError === CmsContract::REQUISITES_PARTY_ERROR && !$sideHasRequisites) : ?>
+                    У стороны реквизитов пока нет: добавьте их в карточке <?= $model->company ? 'компании' : 'клиента'; ?>, затем выберите в договоре.
+                <?php elseif ($service->can(ContractService::ACTION_UPDATE, $model)) : ?>
+                    <?= Html::a('Указать в договоре', Url::to(['/cms/admin-cms-contract/update', 'pk' => $pk]), ['data-pjax' => 0]); ?>
+                <?php endif; ?>
+            </div>
         <?php endif; ?>
     </section>
 

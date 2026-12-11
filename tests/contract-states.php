@@ -641,6 +641,77 @@ try {
     }
     $stand->check(get_class(ContractService::instance()) === ContractService::class, 'служба возвращена');
 
+    // 7f. The requisites of the sides (step Д1-8, the addition): the only ones are put by themselves, several are
+    // chosen, without them a draft is saved but nothing is sent or signed.
+    $typeId7f = (int)$stand->type()->id;
+    $formContract = static function (\skeeks\cms\models\CmsCompany $company, array $input = []) use ($typeId7f): CmsContract {
+        $model = new CmsContract();
+        $model->load(['CmsContract' => $input + ['cms_contract_type_id' => $typeId7f, 'cms_company_id' => $company->id]]);
+
+        return $model;
+    };
+    $oneCompany = $stand->company('одни реквизиты');
+    $only = $stand->contractor(['name' => 'ООО «Единственные»'], $oneCompany);
+    $model = $formContract($oneCompany, ['number' => 'Р-1']);
+    $stand->check($model->save() && (int)$model->contractor_id === (int)$only->id && (int)$model->our_contractor_id > 0,
+        'одни реквизиты у стороны подставляются сами, наши — по умолчанию ('.json_encode($model->errors, JSON_UNESCAPED_UNICODE).')');
+    $second = $stand->contractor(['name' => 'ООО «Вторые»'], $oneCompany);
+    $model = $formContract($oneCompany, ['number' => 'Р-2']);
+    $stand->check(!$model->save() && $model->getFirstError('contractor_id') === CmsContract::REQUISITES_CHOOSE_ERROR, 'несколько реквизитов без выбора: форма не сохраняет, ошибка у поля');
+    $model = $formContract($oneCompany, ['number' => 'Р-2', 'contractor_id' => (string)$second->id]);
+    $stand->check($model->save() && (int)$model->contractor_id === (int)$second->id, 'несколько реквизитов с выбором: сохраняется');
+
+    $bare = $stand->company('без реквизитов');
+    $model = $formContract($bare, ['number' => 'Р-3']);
+    $stand->check($model->save() && !$model->contractor_id && $model->requisitesError() === CmsContract::REQUISITES_PARTY_ERROR, 'у стороны нет реквизитов: черновик сохраняется, договор знает, чего не хватает');
+    $noReq = CmsContract::findOne((int)$model->id);
+    $noReq->attachFiles([$token('text.docx')], \skeeks\cms\models\CmsContractFile::ROLE_DRAFT);
+    foreach (['отправка' => fn() => $service->markSent($noReq, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]),
+                 'отправка через ЭДО с подписью' => fn() => $service->markSent($noReq, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'r-1', 'sign_our' => true]),
+                 'подпись наша' => fn() => $service->signOur($noReq, $today),
+                 'подпись контрагента' => fn() => $service->signParty($noReq, $today, [$token('scan.pdf')])] as $label => $mark) {
+        $refused = null;
+        try {
+            $mark();
+        } catch (ContractException $e) {
+            $refused = $e->getMessage();
+        }
+        $stand->check($refused === CmsContract::REQUISITES_PARTY_ERROR, 'без реквизитов контрагента служба отклоняет: '.$label);
+    }
+    $noReq->refresh();
+    $stand->check(!$noReq->sent_at && !$noReq->signed_our_at && !$noReq->signed_party_at && !$noReq->snapshot_at && !$noReq->getSends()->exists()
+        && (int)$noReq->getContractFiles()->count() === 1, 'и ничего не записано: ни отправки, ни подписей, ни снимка, ни лишних файлов');
+    foreach ([ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY] as $actionId) {
+        $form = $window($noReq, $actionId);
+        $stand->check($service->can($actionId, $noReq) && $form->requisitesError() === CmsContract::REQUISITES_PARTY_ERROR && $form->apply() === false
+            && in_array(CmsContract::REQUISITES_PARTY_ERROR, $form->getErrors('date'), true), 'окно «'.$actionId.'»: кнопка остаётся, окно объясняет отказ');
+    }
+    $model = $formContract($bare, ['number' => 'Р-4', 'status' => CmsContract::STATUS_ACTIVE, 'newFiles' => [$token('signed.pdf')]]);
+    $stand->check(!$model->save() && $model->getFirstError('contractor_id') === CmsContract::REQUISITES_PARTY_ERROR, 'договор без реквизитов сразу действующим не вносится');
+    $appendix = $stand->contract(['parent_id' => $noReq->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => 'Р-3/1']);
+    $stand->check($appendix->requisitesError() === null, 'приложение берёт стороны у договора: своё правило реквизитов для него не дублируется');
+
+    // An old contract sent before the rule: the sides are fixed, the party is empty — it can be completed, not changed.
+    $db->createCommand()->update(CmsContract::tableName(), ['sent_at' => $today - $day, 'send_method' => CmsContractSend::METHOD_EMAIL, 'snapshot_at' => $today - $day,
+        'our_contractor_name' => 'ООО «Наша сторона»'], ['id' => $noReq->id])->execute();
+    $oldSent = CmsContract::findOne((int)$noReq->id);
+    $stand->check($oldSent->requisitesError() === CmsContract::REQUISITES_PARTY_ERROR && !$oldSent->partyRequisites, 'старый отправленный договор без реквизитов контрагента открывается, новая отметка для него закрыта');
+    $late = $stand->contractor(['name' => 'ООО «Дозаполнили»', 'inn' => '7792000001'], $bare);
+    $oldSent->load(['CmsContract' => ['contractor_id' => (string)$late->id]]);
+    $stand->check($oldSent->save() && (int)$oldSent->contractor_id === (int)$late->id, 'пустые реквизиты зафиксированного договора дозаполняются ('.json_encode($oldSent->errors, JSON_UNESCAPED_UNICODE).')');
+    $oldSent = CmsContract::findOne((int)$oldSent->id);
+    $stand->check($oldSent->contractor_name === 'ООО «Дозаполнили»' && $oldSent->contractor_inn === '7792000001' && !empty($oldSent->partyRequisites['is_snapshot'])
+        && $oldSent->our_contractor_name === 'ООО «Наша сторона»' && (int)$oldSent->snapshot_at === $today - $day,
+        'снимок дозаполненной стороны записан, снимок нашей стороны и его дата не тронуты');
+    $other = $stand->contractor(['name' => 'ООО «Другие»'], $bare);
+    $oldSent->load(['CmsContract' => ['contractor_id' => (string)$other->id]]);
+    $stand->check(!$oldSent->save() && $oldSent->hasErrors('contractor_id'), 'заполненные реквизиты зафиксированного договора сменить нельзя');
+    $oldSent = CmsContract::findOne((int)$oldSent->id);
+    $oldSent->load(['CmsContract' => ['contractor_id' => '']]);
+    $stand->check(!$oldSent->save() && (int)CmsContract::findOne((int)$oldSent->id)->contractor_id === (int)$late->id, 'и очистить их нельзя');
+    $oldSent = CmsContract::findOne((int)$oldSent->id);
+    $stand->check($oldSent->requisitesError() === null && $window($oldSent, ContractService::ACTION_SIGN_OUR)->apply() === true, 'после дозаполнения подпись отмечается');
+
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');
     $lonely = $stand->contract($base + ['number' => 'Д-3']);

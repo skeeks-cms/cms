@@ -643,6 +643,56 @@ try {
         $expect($row($mail)->sent_at && !$row($mail)->signed_our_at, 'POST отправки почтой с оставшейся галочкой: подпись не отмечена');
     });
 
+    // ----------------------------------------------------- Д1-8, addition
+    $section('Д1-8. реквизиты сторон и место блока «Файлы»', function () use ($expect, $request, $stand, $admin, $worker, $access, $row, $uniq, $day) {
+        $stand->actAs($admin);
+        $bare = $stand->company('без реквизитов '.$uniq);
+        $access->grantLink('company', (int)$bare->id, (int)$worker->id, CrmAccess::LEVEL_DEAL);
+        $access->resetMemo();
+        $stand->actAs($worker);
+        [, $form] = $request('cms/admin-cms-contract/create', ['CmsContract' => ['cms_company_id' => (int)$bare->id]]);
+        $expect(mb_strpos($form, 'У стороны нет реквизитов') !== false && mb_strpos($form, 'admin-cms-company/view') !== false, 'форма: у стороны нет реквизитов — заметное предупреждение со ссылкой на карточку компании');
+        $files = mb_strpos($form, 'CmsContract[newFiles]');
+        $term = mb_strpos($form, 'name="CmsContract[start_at]"');
+        $subject = mb_strpos($form, 'name="CmsContract[subject]"');
+        $side = mb_strpos($form, 'name="CmsContract[contractor_id]"');
+        $expect($files !== false && $term !== false && $subject < $files && $side < $files && $files < $term, 'форма: блок «Файлы» — сразу под сторонами и предметом, выше срока');
+        $request('cms/admin-cms-contract/create', [], ['CmsContract' => ['cms_company_id' => (int)$bare->id, 'cms_contract_type_id' => (int)$stand->type()->id, 'number' => 'РЕКВ-'.$uniq]]);
+        $draft = CmsContract::find()->andWhere(['number' => 'РЕКВ-'.$uniq])->one();
+        $expect($draft && !$draft->contractor_id && $draft->our_contractor_id && !$draft->getContractFiles()->exists(), 'POST создания без реквизитов и без файла: черновик сохранён, наши реквизиты подставлены');
+        if (!$draft) {
+            return;
+        }
+        $pk = ['pk' => (int)$draft->id];
+        [, $card] = $request('cms/admin-cms-contract/view', $pk);
+        $expect(mb_strpos($card, 'class="sx-contract-warning"') !== false && mb_strpos($card, 'Укажите реквизиты контрагента в договоре') !== false
+            && mb_strpos($card, 'admin-cms-contract/sent') !== false, 'карточка: предупреждение о реквизитах, кнопки отметок на месте');
+        [, $window] = $request('cms/admin-cms-contract/sent', $pk);
+        $expect(mb_strpos($window, 'Укажите реквизиты контрагента в договоре') !== false, 'окно отправки сразу объясняет отказ');
+        $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'Q-1', 'sign_our' => '1', 'files' => '']]);
+        $request('cms/admin-cms-contract/sign-our', $pk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
+        $expect(!$row($draft)->sent_at && !$row($draft)->signed_our_at && !CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$draft->id])->exists(), 'POST отправки и подписи без реквизитов: ничего не записано');
+
+        // Requisites appear at the side: the only ones are chosen by the form itself; then the marks pass.
+        $stand->actAs($admin);
+        $first = $stand->contractor(['name' => 'ООО «Появились»'], $bare);
+        $stand->actAs($worker);
+        [, $form] = $request('cms/admin-cms-contract/update', $pk);
+        $expect(preg_match('~<option value="'.(int)$first->id.'" selected~u', $form) === 1 && mb_strpos($form, 'У стороны нет реквизитов') === false, 'форма: единственные реквизиты показаны выбранными, предупреждения нет');
+        $request('cms/admin-cms-contract/update', $pk, ['CmsContract' => ['number' => $draft->number, 'newFiles' => '']]);
+        $expect((int)$row($draft)->contractor_id === (int)$first->id, 'POST формы без поля реквизитов: единственные подставлены');
+        $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'Q-1', 'files' => '']]);
+        $expect((bool)$row($draft)->sent_at && $row($draft)->contractor_name === 'ООО «Появились»', 'с реквизитами отправка отмечается, стороны зафиксированы');
+        // Several requisites: a new contract of this side asks to choose.
+        $stand->actAs($admin);
+        $stand->contractor(['name' => 'ООО «Ещё одни»'], $bare);
+        $stand->actAs($worker);
+        $request('cms/admin-cms-contract/create', [], ['CmsContract' => ['cms_company_id' => (int)$bare->id, 'cms_contract_type_id' => (int)$stand->type()->id, 'number' => 'РЕКВ-2-'.$uniq]]);
+        $expect(!CmsContract::find()->andWhere(['number' => 'РЕКВ-2-'.$uniq])->exists(), 'POST создания при нескольких реквизитах без выбора: не сохранён');
+        [, $form] = $request('cms/admin-cms-contract/update', $pk);
+        $expect(mb_strpos($form, 'Стороны зафиксированы') !== false && preg_match('~name="CmsContract\[contractor_id\]"[^>]*disabled~u', $form) === 1, 'форма зафиксированного договора: заполненные реквизиты закрыты');
+    });
+
     // ------------------------------------------------------------------ 15
     $section('15. расписание договоров и cms-job', function () use ($expect) {
         $agents = Yii::$app->get('cmsAgent', false);

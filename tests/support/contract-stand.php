@@ -130,6 +130,22 @@ return new class {
         }
         // The marks (signatures, a refusal, a termination) are not a part of a form either: the
         // fixture validates the contract without them and writes them as the service does.
+        // A sending and a signature need the requisites of both sides (step Д1-8): the fixture gives the side
+        // requisites, unless the test names `contractor_id` itself (null — a side without chosen requisites).
+        if (empty($attributes['parent_id']) && !array_key_exists('contractor_id', $attributes)) {
+            $probe = new \skeeks\cms\models\CmsContract(array_intersect_key($attributes, array_flip(['cms_company_id', 'cms_user_id'])));
+            $ids = $probe->partyContractorIds();
+            if (!$ids && ($probe->cms_company_id || $probe->cms_user_id)) {
+                $contractor = $this->contractor([]);
+                Yii::$app->db->createCommand()->insert($probe->cms_company_id ? '{{%cms_company2contractor}}' : \skeeks\cms\models\CmsContractorMap::tableName(),
+                    ($probe->cms_company_id ? ['cms_company_id' => (int)$probe->cms_company_id] : ['cms_user_id' => (int)$probe->cms_user_id])
+                    + ['cms_contractor_id' => (int)$contractor->id])->execute();
+                $ids = [(int)$contractor->id];
+            }
+            if ($ids) {
+                $attributes['contractor_id'] = $ids[0];
+            }
+        }
         $marks = array_intersect_key($attributes, array_flip(\skeeks\cms\models\CmsContract::serviceAttributes()));
         $contract->setAttributes(array_merge(['cms_contract_type_id' => (int)$this->type()->id], array_diff_key($attributes, $marks)), false);
         if (!$contract->validate()) {
