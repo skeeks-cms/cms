@@ -89,13 +89,22 @@ class ContractService
                     return 'Отказ заявляется по основному договору.';
                 }
 
-                return $status === CmsContract::STATUS_ACTIVE ? null : 'Отказ заявляется по действующему договору.';
+                if ($status !== CmsContract::STATUS_ACTIVE) {
+                    return 'Отказ заявляется по действующему договору.';
+                }
+
+                // «Заменён» only: a contract that is still to be replaced acts until that day and may be refused.
+                return $contract->getState() === CmsContract::STATE_REPLACED ? CmsContract::REPLACED_ERROR : null;
             case self::ACTION_TERMINATE:
                 if ($contract->parent_id) {
                     return 'Расторгается основной договор.';
                 }
 
-                return in_array($status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true) ? null : 'Расторгнуть можно действующий договор.';
+                if (!in_array($status, [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL], true)) {
+                    return 'Расторгнуть можно действующий договор.';
+                }
+
+                return $contract->getState() === CmsContract::STATE_REPLACED ? CmsContract::REPLACED_ERROR : null;
             case self::ACTION_REOPEN:
                 if (!$isAdmin) {
                     return 'Вернуть договор в работу может только администратор.';

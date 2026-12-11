@@ -187,6 +187,9 @@ class CmsContract extends ActiveRecord
         return $column && (int)$column->size > 0 ? (int)$column->size : 255;
     }
 
+    /** A replaced contract no longer acts: there is nothing to refuse or to terminate (owner's decision 11.12.2026). */
+    const REPLACED_ERROR = 'Договор заменён другим: отказ и расторжение недоступны. Если замена ошибочна — отмените её.';
+
     /** A sending and a signature are marked for a contract that names the requisites of both sides. */
     const REQUISITES_PARTY_ERROR = 'Укажите реквизиты контрагента в договоре: без них отправка и подпись не отмечаются.';
     const REQUISITES_OUR_ERROR = 'Укажите наши реквизиты в договоре: без них отправка и подпись не отмечаются.';

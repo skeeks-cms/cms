@@ -754,6 +754,15 @@ try {
             'карточка старого: состояние «Заменён», дата, ссылка на новый; «Отменить замену» нет, пока новый действует');
         $request('cms/admin-cms-contract/unreplace', ['pk' => (int)$old->id], ['ContractAction' => ['comment' => '']]);
         $expect($row($old)->replaced_end_at !== null, 'POST «Отменить замену», пока новый действует: отклонён');
+        // A replaced contract has no «Заявлен отказ» and «Расторгнуть»: no buttons, no windows, no POST.
+        $expect(mb_strpos($card, 'admin-cms-contract/refuse') === false && mb_strpos($card, 'admin-cms-contract/terminate') === false,
+            'карточка заменённого договора: кнопок «Заявлен отказ» и «Расторгнуть» нет');
+        [$refuseCode] = $request('cms/admin-cms-contract/refuse', ['pk' => (int)$old->id]);
+        [$terminateCode] = $request('cms/admin-cms-contract/terminate', ['pk' => (int)$old->id]);
+        $expect($refuseCode !== '200' && $terminateCode !== '200', 'окна отказа и расторжения заменённого договора не открываются ('.$refuseCode.', '.$terminateCode.')');
+        $request('cms/admin-cms-contract/refuse', ['pk' => (int)$old->id], ['ContractAction' => ['date' => (string)$day, 'side' => 'our', 'ends_at' => (string)($day + 30 * 86400)]]);
+        $request('cms/admin-cms-contract/terminate', ['pk' => (int)$old->id], ['ContractAction' => ['date' => (string)$day, 'reason' => 'проверка']]);
+        $expect($row($old)->status === CmsContract::STATUS_ACTIVE && !$row($old)->refusal_at && !$row($old)->terminated_at, 'POST отказа и расторжения заменённого договора: отклонены');
         [, $window] = $request('cms/admin-cms-contract/reopen', ['pk' => (int)$new->id]);
         $expect(mb_strpos($window, 'сам не восстановится') !== false && mb_strpos($window, 'подтверждать перестанут') !== false && mb_strpos($window, 'СТАР-'.$uniq) === false,
             'окно «Вернуть в работу» нового: предупреждает о старом договоре (не называя его) и о подтверждениях');
@@ -766,6 +775,9 @@ try {
         $expect(mb_strpos($window, 'Отметка о замене будет снята') !== false, 'окно «Отменить замену» говорит, что произойдёт');
         $request('cms/admin-cms-contract/unreplace', ['pk' => (int)$old->id], ['ContractAction' => ['comment' => '']]);
         $expect($row($old)->replaced_end_at === null && $row($old)->getState() === CmsContract::STATE_ACTIVE, 'POST «Отменить замену»: договор снова действует');
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$old->id]);
+        $expect(mb_strpos($card, 'admin-cms-contract/refuse') !== false && mb_strpos($card, 'admin-cms-contract/terminate') !== false,
+            'после отмены замены кнопки «Заявлен отказ» и «Расторгнуть» снова есть');
 
         // The sides of the reopened contract are changed through the form: the earlier copies are marked.
         $other = $stand->contractor(['name' => 'ООО «Другие реквизиты '.$uniq.'»'], $company);

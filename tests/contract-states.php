@@ -930,6 +930,27 @@ try {
     $stand->check(!$service->can(ContractService::ACTION_UNREPLACE, $oldNow) && mb_strpos((string)$service->denyReason(ContractService::ACTION_UNREPLACE, $oldNow), 'З-НОВЫЙ-2') === false,
         'отменить замену: пока заменивший договор действует — нельзя, причина его не называет');
     $stand->check(!$service->can(ContractService::ACTION_UNREPLACE, $withStart), 'отменить замену: у незаменённого договора действия нет');
+    // A replaced contract no longer acts: no refusal, no termination (owner's decision 11.12.2026); one that is
+    // only to be replaced still acts and may be refused or terminated.
+    $refusals = [];
+    foreach (['refuse' => fn() => $service->refuse($oldNow, $real, CmsContract::SIDE_OUR, $real + 30 * $day), 'terminate' => fn() => $service->terminate($oldNow, $real, 'проверка')] as $name => $call) {
+        try {
+            $call();
+            $refusals[$name] = null;
+        } catch (ContractException $e) {
+            $refusals[$name] = $e->getMessage();
+        }
+    }
+    $oldNow = CmsContract::findOne((int)$oldNow->id);
+    $stand->check($refusals === ['refuse' => CmsContract::REPLACED_ERROR, 'terminate' => CmsContract::REPLACED_ERROR] && $oldNow->status === CmsContract::STATUS_ACTIVE
+        && !$oldNow->refusal_at && !$oldNow->terminated_at && !$feedCount($types::TYPE_REFUSAL, $oldNow) && !$feedCount($types::TYPE_TERMINATED, $oldNow)
+        && mb_strpos(CmsContract::REPLACED_ERROR, 'З-НОВЫЙ') === false,
+        'заменённый договор: отказ и расторжение службой отклоняются, ничего не записано');
+    $stand->check(!$service->can(ContractService::ACTION_REFUSE, $oldNow) && !$service->can(ContractService::ACTION_TERMINATE, $oldNow)
+        && (new \skeeks\cms\contract\ContractActionForm(['contract' => $oldNow, 'action' => ContractService::ACTION_TERMINATE]))->apply() === false,
+        'заменённый договор: действий «Заявлен отказ» и «Расторгнуть» нет, окно отклоняет');
+    $stand->check($service->can(ContractService::ACTION_REFUSE, $oldOne) && $service->can(ContractService::ACTION_TERMINATE, $oldOne),
+        'договор, который только заменяется с будущей даты, действует: отказ и расторжение возможны');
     $service->reopen($newNow);
     $oldNow->refresh();
     $newNow->refresh();
@@ -942,6 +963,13 @@ try {
     $stand->check($unreplace->apply() === true && CmsContract::findOne((int)$oldNow->id)->replacedLastDay === null
         && CmsContract::findOne((int)$oldNow->id)->getState() === CmsContract::STATE_ACTIVE && $feedCount($types::TYPE_UNREPLACED, $oldNow) === 2,
         'отменить замену: отметка снята, договор снова действует по своему сроку, запись в ленте');
+    $restoredOld = CmsContract::findOne((int)$oldNow->id);
+    $service->refuse($restoredOld, $real, CmsContract::SIDE_OUR, $real + 30 * $day);
+    $stand->check(CmsContract::findOne((int)$oldNow->id)->status === CmsContract::STATUS_REFUSAL && $service->can(ContractService::ACTION_TERMINATE, CmsContract::findOne((int)$oldNow->id)),
+        'после отмены замены отказ и расторжение снова доступны по обычным правилам');
+    // Back to an active contract for the checks below.
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_ACTIVE, 'refusal_at' => null, 'refusal_side' => null, 'ends_at_planned' => null], ['id' => $oldNow->id])->execute();
+    $oldNow = CmsContract::findOne((int)$oldNow->id);
     // The sides were not changed: the confirmation still stands, the new one is signed again and replaces again.
     $service->signOur($newNow, $real);
     $service->signParty($newNow, $real);

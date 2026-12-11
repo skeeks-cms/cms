@@ -78,8 +78,10 @@ try {
     $replacedManual = $contract(['end_at' => $shift(-1), 'is_auto_prolong' => 0, 'replaced_end_at' => $shift(-3)]);
     // Replaced later than its term ends: it acts as before until then, so the term is prolonged.
     $replacedLater = $contract(['end_at' => $shift(-1), 'is_auto_prolong' => 1, 'prolong_months' => 12, 'replaced_end_at' => $shift(30)]);
-    $replacedRefusal = $contract(['end_at' => $shift(300), 'replaced_end_at' => $shift(-5)]);
+    // The refusal came first: a contract that is already «Заменён» takes no refusal.
+    $replacedRefusal = $contract(['end_at' => $shift(300)]);
     $service->refuse($replacedRefusal, $shift(-30), CmsContract::SIDE_OUR, $shift(-1));
+    CmsContract::updateAll(['replaced_end_at' => $shift(-5)], ['id' => (int)$replacedRefusal->id]);
     $replacedSoon = $contract(['end_at' => $shift(20), 'is_auto_prolong' => 1, 'prolong_months' => 12, 'notice_days' => 10, 'remind_days' => 14, 'replaced_end_at' => $shift(15)]);
 
     // ---------------------------------------------------------------- refusal → terminated
