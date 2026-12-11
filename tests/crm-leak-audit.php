@@ -1143,6 +1143,8 @@ try {
                 'cms_log_list (поиск по номеру договора)' => ['cms_log_list', ['q' => (string)$contractA->number]],
                 'cms_log_list (поиск по документу ЭДО)' => ['cms_log_list', ['q' => 'audit-'.$uniq]],
                 'cms_log_get (запись чужого договора)' => ['cms_log_get', ['id' => (int)$contractALog->id]],
+                // Д1-14: the history of the client reads the same feed.
+                'cms_crm_history_get (отметки чужого договора)' => ['cms_crm_history_get', ['record_type' => 'company', 'record_id' => (int)$A->id, 'limit' => 100]],
             ];
             foreach ($journal as $place => [$name, $args]) {
                 Yii::$app->user->setIdentity($admin);
@@ -1150,7 +1152,7 @@ try {
                 [$adminStatus, $adminOut] = $tool($name, $args);
                 Yii::$app->user->setIdentity($worker);
                 CrmAccess::instance()->resetMemo();
-                if ($adminStatus !== 'ok' || !$found($json($adminOut), ['договор А'])) {
+                if ($adminStatus !== 'ok' || (!$found($json($adminOut), ['договор А']) && mb_strpos($json($adminOut), 'audit-'.$uniq) === false)) {
                     $broken('MCP '.$place, 'executeTool '.http_build_query($args), 'проверка пустая: администратор контрольную запись этим запросом не получает');
                     continue;
                 }
@@ -1264,6 +1266,105 @@ try {
                         $recalc->rollBack();
                         Yii::$app->user->setIdentity($worker);
                         CrmAccess::instance()->resetMemo();
+                    }
+                }
+                // Д1-14. Two more places that keep the requisites of a contract, both in a transaction that is rolled back
+                // (the tools run in this process) and both proved under the administrator.
+                if (method_exists('\\skeeks\\cms\\shop\\contract\\BillContracts', 'sourceValue') && class_exists('\\skeeks\\cms\\mcp\\services\\CmsActivityService')) {
+                    $asUser = static function ($user) {
+                        Yii::$app->user->setIdentity($user);
+                        CrmAccess::instance()->resetMemo();
+                    };
+                    $checkTools = static function (array $d14Calls, callable $leak, string $suffix) use ($tool, $json, $report, $broken) {
+                        foreach ($d14Calls as $name => $args) {
+                            $place = 'MCP '.$name.' ('.$suffix.')';
+                            [$status, $out] = $tool($name, $args);
+                            if ($status === 'broken') {
+                                $broken($place, 'executeTool '.http_build_query($args), mb_substr((string)$out, 0, 160));
+                                continue;
+                            }
+                            $hits = $status === 'ok' ? $leak($json($out)) : [];
+                            $report($place, 'executeTool '.http_build_query($args), (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+                        }
+                    };
+                    $mine = $linked['own'];
+                    $docCode = $mine['upd']->skeeksModelCode;
+                    // 1. The journal of the document: an entry as it was written before the fix (the whole document data).
+                    $journalTx = $db->beginTransaction();
+                    try {
+                        $asUser($admin);
+                        $edited = ShopDocument::findOne((int)$mine['upd']->id);
+                        $data = (array)$edited->document_data;
+                        $data['upd']['status'] = '1';
+                        $edited->document_data = $data;
+                        $edited->comment_after = AUDIT_PREFIX.'правка УПД';
+                        $edited->save();
+                        $rawData = (array)ShopDocument::findOne((int)$mine['upd']->id)->document_data;
+                        $oldEntry = new CmsLog(['log_type' => CmsLog::LOG_TYPE_UPDATE, 'model_code' => $docCode, 'model_id' => (int)$mine['upd']->id, 'model_as_text' => (string)$edited->asText]);
+                        $oldEntry->data = ['document_data' => ['name' => 'Специфичные данные документа', 'value' => $rawData, 'as_text' => $rawData, 'old_value' => $rawData, 'old_as_text' => $rawData]];
+                        $oldEntry->save(false);
+                        [$adminStatus, $adminOut] = $tool('cms_log_get', ['id' => (int)$oldEntry->id]);
+                        $proved = $adminStatus === 'ok' && $found($json($adminOut), ['договор А']) && mb_strpos($json($adminOut), 'basis_source') !== false;
+                        require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_190000__update_cms_log__document_basis.php');
+                        (new m261211_190000__update_cms_log__document_basis(['db' => $db, 'compact' => true]))->safeUp();
+                        $asUser($worker);
+                        $d14Calls = ['cms_log_list' => ['model_code' => $docCode, 'model_id' => (int)$mine['upd']->id, 'limit' => 100], 'cms_log_get' => ['id' => (int)$oldEntry->id],
+                            'cms_company_timeline_get' => ['id' => (int)$A->id, 'limit' => 100]];
+                        if (!$proved) {
+                            foreach ($d14Calls as $name => $args) {
+                                $broken('MCP '.$name.' (журнал своего УПД: основание и источники)', 'executeTool '.http_build_query($args), 'проверка пустая: накопленная запись журнала номер основания администратору не отдаёт');
+                            }
+                        } else {
+                            $checkTools($d14Calls, static function (string $body) use ($found) {
+                                $hits = $found($body, ['договор А']);
+                                if (mb_strpos($body, 'basis_source') !== false) {
+                                    $hits[] = 'служебные источники основания';
+                                }
+
+                                return $hits;
+                            }, 'журнал своего УПД: основание и источники');
+                        }
+                    } catch (\Throwable $e) {
+                        $broken('MCP журнал своего УПД (основание и источники)', 'заготовка', mb_substr(get_class($e).': '.$e->getMessage(), 0, 160));
+                    } finally {
+                        $journalTx->rollBack();
+                        $asUser($worker);
+                    }
+                    // 2. An УПД by a contract without a number: only the date of the contract is stored.
+                    $bareTx = $db->beginTransaction();
+                    try {
+                        $asUser($admin);
+                        $bare = $contractOf(['cms_company_id' => $A->id], 'договор без номера', 'БЕЗНОМЕРА', (int)$admin->id);
+                        $db->createCommand()->update(CmsContract::tableName(), ['number' => '', 'contract_date' => '2031-07-19'], ['id' => (int)$bare->id])->execute();
+                        $db->createCommand()->insert(\skeeks\cms\models\CmsContractSend::tableName(), ['cms_contract_id' => (int)$bare->id, 'sent_at' => time() - 86400 * 20,
+                            'method' => \skeeks\cms\models\CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'audit-bare-'.$uniq, 'created_at' => time()])->execute();
+                        $db->createCommand()->update('cms_deal', ['cms_contract_id' => (int)$bare->id], ['id' => (int)$mine['service']->id])->execute();
+                        \skeeks\cms\shop\contract\BillContracts::refresh(ShopBill::findOne((int)$mine['bill']->id));
+                        $bareUpd = ShopDocument::createFromBill(ShopBill::findOne((int)$mine['bill']->id), ShopDocument::TYPE_UPD);
+                        $bareUpd->description = AUDIT_PREFIX.'УПД по договору без номера '.$uniq;
+                        $bareUpd->status = ShopDocument::STATUS_ISSUED;
+                        if (!$bareUpd->save()) {
+                            throw new RuntimeException(json_encode($bareUpd->errors, JSON_UNESCAPED_UNICODE));
+                        }
+                        ShopDocument::updateAll(['created_by' => (int)$worker->id], ['id' => (int)$bareUpd->id]);
+                        $dated = static fn(string $body): array => mb_strpos($body, '2031-07-19') !== false || mb_strpos($body, '19.07.2031') !== false ? ['дата договора без номера'] : [];
+                        [$adminStatus, $adminOut] = $tool('shop_document_get', ['id' => (int)$bareUpd->id]);
+                        $asUser($worker);
+                        $d14Calls = ['shop_document_get' => ['id' => (int)$bareUpd->id], 'shop_document_list' => ['cms_company_id' => (int)$A->id, 'limit' => 100],
+                            'shop_bill_get' => ['id' => (int)$mine['bill']->id], 'cms_deal_get' => ['id' => (int)$mine['service']->id],
+                            'cms_log_list' => ['model_code' => $docCode, 'model_id' => (int)$bareUpd->id, 'limit' => 100]];
+                        if ($adminStatus !== 'ok' || !$dated($json($adminOut))) {
+                            foreach ($d14Calls as $name => $args) {
+                                $broken('MCP '.$name.' (свой УПД по договору без номера)', 'executeTool '.http_build_query($args), 'проверка пустая: УПД не хранит дату договора или администратор её не получает');
+                            }
+                        } else {
+                            $checkTools($d14Calls, $dated, 'свой УПД по договору без номера');
+                        }
+                    } catch (\Throwable $e) {
+                        $broken('MCP свой УПД по договору без номера', 'заготовка', mb_substr(get_class($e).': '.$e->getMessage(), 0, 160));
+                    } finally {
+                        $bareTx->rollBack();
+                        $asUser($worker);
                     }
                 }
             }

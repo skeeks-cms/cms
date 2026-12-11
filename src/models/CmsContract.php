@@ -570,6 +570,15 @@ class CmsContract extends ActiveRecord
     }
 
     /**
+     * Attributes a list never shows as a column of its own (GridView): an automatic column would print the
+     * number of the parent or of the replaced contract to an employee who may not see it.
+     */
+    public function gridAutoColumnsExcluded(): array
+    {
+        return ['parent_id', 'replaces_contract_id'];
+    }
+
+    /**
      * The stored row of a contract, locked until the end of the transaction.
      * The row itself is read by the locking query: a plain read after
      * `SELECT id … FOR UPDATE` would come from the snapshot of a transaction

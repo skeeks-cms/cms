@@ -691,8 +691,15 @@ JS
         }
 
 
+        // A model may keep attributes out of the automatic columns (and of the export with them): a service column
+        // or an id of a record the viewer may not see — `gridAutoColumnsExcluded()`.
+        $excluded = is_object($model) && method_exists($model, 'gridAutoColumnsExcluded') ? (array)$model->gridAutoColumnsExcluded() : [];
+
         if (is_array($model) || is_object($model)) {
             foreach ($model as $name => $value) {
+                if (in_array($name, $excluded, true)) {
+                    continue;
+                }
                 if ($value === null || is_scalar($value) || is_callable([$value, '__toString'])) {
 
                     $key = $name;

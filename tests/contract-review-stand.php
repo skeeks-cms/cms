@@ -1031,6 +1031,171 @@ try {
             $answer = json_encode(Yii::createObject(\skeeks\cms\mcp\services\ShopDocumentService::class)->documentData(\skeeks\cms\shop\models\ShopDocument::findOne((int)$upd->id), true), JSON_UNESCAPED_UNICODE);
             $expect(mb_strpos($answer, $number) !== false && mb_strpos($answer, 'basis_source') === false, 'Д1-13: администратору основание отдаётся, служебных источников в ответе нет');
         }
+
+        // Д1-14 (п. 1). The journal of the document: an edit of the УПД leaves no number, date or service sources
+        // there — read by a limited employee through the card and the API of the journal.
+        $docClass = \skeeks\cms\shop\models\ShopDocument::class;
+        $stand->actAs($admin);
+        $edited = $docClass::findOne((int)$upd->id);
+        $changed = (array)$edited->document_data;
+        $changed['upd']['status'] = '1';
+        $edited->document_data = $changed;
+        $edited->comment_after = 'правка УПД для журнала '.$uniq;
+        $expect($edited->save(), 'заготовка: УПД с договорным основанием изменён ('.json_encode($edited->errors, JSON_UNESCAPED_UNICODE).')');
+        // An entry written before the fix: the whole document data with the basis and the sources.
+        $before = new \skeeks\cms\models\CmsLog(['log_type' => \skeeks\cms\models\CmsLog::LOG_TYPE_UPDATE, 'model_code' => $edited->skeeksModelCode, 'model_id' => (int)$upd->id, 'model_as_text' => (string)$edited->asText]);
+        $before->data = ['document_data' => ['name' => 'Специфичные данные документа', 'value' => $stored(), 'as_text' => $stored(), 'old_value' => $stored(), 'old_as_text' => $stored()]];
+        $before->save(false);
+        $journal = class_exists('\skeeks\cms\mcp\services\CmsActivityService') ? Yii::createObject(\skeeks\cms\mcp\services\CmsActivityService::class) : null;
+        $entries = static fn() => $journal ? json_encode($journal->logList(['model_code' => $edited->skeeksModelCode, 'model_id' => (int)$upd->id, 'limit' => 100]), JSON_UNESCAPED_UNICODE) : '';
+        if ($journal) {
+            $expect(mb_strpos($entries(), $number) !== false && mb_strpos($entries(), 'basis_source') !== false,
+                'заготовка (проверка не пустая): накопленная запись журнала отдаёт администратору номер основания и служебные источники');
+            require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_190000__update_cms_log__document_basis.php');
+            (new m261211_190000__update_cms_log__document_basis(['db' => $db, 'compact' => true]))->safeUp();
+            $expect(mb_strpos($entries(), $number) === false && mb_strpos($entries(), '2026-10-05') === false && mb_strpos($entries(), 'basis_source') === false
+                && mb_strpos($entries(), 'правка УПД для журнала') !== false,
+                'Д1-14: после миграции и для новых записей журнал УПД не хранит номер, дату и источники основания; остальная правка в журнале есть');
+            $stand->actAs($worker);
+            $list = $entries();
+            $expect(mb_strpos($list, 'правка УПД для журнала') !== false, 'заготовка: сотрудник журнал своего УПД через cms_log_list получает');
+            $expect(mb_strpos($list, $number) === false && mb_strpos($list, '2026-10-05') === false && mb_strpos($list, '05.10.2026') === false && mb_strpos($list, 'basis_source') === false
+                && !preg_match('~"ids":\\[~', $list), 'Д1-14: cms_log_list под сотрудником без доступа к договору — без номера, даты, id и служебного ключа');
+            $leaked = false;
+            foreach (\skeeks\cms\models\CmsLog::find()->andWhere(['model_code' => $edited->skeeksModelCode, 'model_id' => (int)$upd->id])->all() as $entry) {
+                $one = json_encode($journal->logGet(['id' => (int)$entry->id]), JSON_UNESCAPED_UNICODE);
+                $leaked = $leaked || mb_strpos($one, $number) !== false || mb_strpos($one, '2026-10-05') !== false || mb_strpos($one, 'basis_source') !== false;
+            }
+            $expect(!$leaked, 'Д1-14: cms_log_get каждой записи журнала УПД под сотрудником — без номера, даты и служебного ключа');
+            $timeline = json_encode($journal->companyTimeline(['id' => (int)$deal->id, 'limit' => 100]), JSON_UNESCAPED_UNICODE);
+            $expect(mb_strpos($timeline, $number) === false, 'Д1-14: лента клиента (cms_company_timeline_get) под сотрудником — без номера основания');
+        }
+        $stand->actAs($worker);
+        [$code, $card] = $request('cms/admin-cms-document/view', ['pk' => (int)$upd->id]);
+        $expect($code !== '200' || (mb_strpos($card, $number) === false && mb_strpos($card, 'basis_source') === false), 'Д1-14: карточка УПД с лентой под сотрудником — без номера основания ('.$code.')');
+
+        // Д1-14 (п. 2). An УПД by a contract without a number: the date of the contract follows the same rule.
+        $stand->actAs($admin);
+        $bare = $stand->contract(['cms_company_id' => $deal->id, 'worker_id' => $admin->id, 'number' => '', 'contract_date' => '2026-10-07']);
+        $service->markSent($bare, ['sent_at' => $day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'sign_our' => true]);
+        $service->signParty($row($bare), $day);
+        $db->createCommand()->insert('cms_deal', [
+            'created_at' => time(), 'start_at' => time(), 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type ORDER BY id LIMIT 1')->queryScalar(),
+            'cms_company_id' => $deal->id, 'name' => 'Услуга по договору без номера '.$uniq, 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+            'is_active' => 1, 'is_auto' => 0, 'cms_contract_id' => $bare->id, 'created_by' => (int)$worker->id,
+        ])->execute();
+        $bareDeal = (int)$db->getLastInsertID();
+        $bareBill = new \skeeks\cms\shop\models\ShopBill();
+        $bareBill->shop_pay_system_id = $bill->shop_pay_system_id;
+        $bareBill->cms_company_id = $deal->id;
+        $bareBill->currency_code = 'RUB';
+        $bareBill->amount = 1000;
+        $bareBill->description = 'Счёт по договору без номера '.$uniq;
+        $bareBill->receiver_contractor_id = $bill->receiver_contractor_id;
+        $bareBill->sender_contractor_id = $bill->sender_contractor_id;
+        $bareBill->deals = [$bareDeal];
+        $bareBill->billItemsData = [['name' => 'Строка', 'price' => 1000, 'quantity' => 1, 'amount' => 1000]];
+        if (!$bareBill->save()) {
+            throw new RuntimeException('bill: '.json_encode($bareBill->errors, JSON_UNESCAPED_UNICODE));
+        }
+        $bareUpd = $docClass::createFromBill(\skeeks\cms\shop\models\ShopBill::findOne((int)$bareBill->id), $docClass::TYPE_UPD);
+        $bareUpd->status = $docClass::STATUS_ISSUED;
+        if (!$bareUpd->save()) {
+            throw new RuntimeException('upd: '.json_encode($bareUpd->errors, JSON_UNESCAPED_UNICODE));
+        }
+        $db->createCommand()->update('shop_document', ['created_by' => (int)$worker->id], ['id' => $bareUpd->id])->execute();
+        $db->createCommand()->update('shop_bill', ['created_by' => (int)$worker->id], ['id' => $bareBill->id])->execute();
+        $bareData = (array)$docClass::findOne((int)$bareUpd->id)->document_data;
+        $expect($bareData['upd']['base_document_number'] === '' && $bareData['upd']['base_document_date'] === '2026-10-07', 'заготовка: УПД по договору без номера хранит дату договора');
+        $dated = static fn(string $body): bool => mb_strpos($body, '2026-10-07') !== false || mb_strpos($body, '07.10.2026') !== false;
+        [$code, $form] = $request('cms/admin-cms-document/update', ['pk' => (int)$bareUpd->id]);
+        $expect($code === '200' && $dated($form), 'Д1-14: администратору форма УПД по договору без номера показывает дату основания ('.$code.')');
+        $stand->actAs($worker);
+        foreach (['форма' => 'cms/admin-cms-document/update', 'карточка' => 'cms/admin-cms-document/view'] as $what => $route) {
+            [$code, $body] = $request($route, ['pk' => (int)$bareUpd->id]);
+            if ($code !== '200') {
+                echo "skip  сотруднику $what УПД недоступна ($code)\n";
+            } else {
+                $expect(!$dated($body), 'Д1-14: '.$what.' УПД по договору без номера сотруднику без доступа дату договора не называет');
+            }
+        }
+        if (class_exists('\skeeks\cms\mcp\services\ShopBillService')) {
+            $documents = Yii::createObject(\skeeks\cms\mcp\services\ShopDocumentService::class);
+            $bills = Yii::createObject(\skeeks\cms\mcp\services\ShopBillService::class);
+            $answers = [
+                'shop_document_get' => $documents->documentGet(['id' => (int)$bareUpd->id]),
+                'shop_document_list' => $documents->documentList(['cms_company_id' => (int)$deal->id, 'limit' => 100]),
+                'shop_bill_get' => $bills->billGet(['id' => (int)$bareBill->id]),
+            ];
+            foreach ($answers as $tool => $answer) {
+                $answer = json_encode($answer, JSON_UNESCAPED_UNICODE);
+                $expect(!$dated($answer) && mb_strpos($answer, 'basis_source') === false, 'Д1-14: '.$tool.' под сотрудником без доступа — без даты договора без номера и без служебного ключа');
+            }
+            $stand->actAs($admin);
+            $expect($dated(json_encode($documents->documentGet(['id' => (int)$bareUpd->id]), JSON_UNESCAPED_UNICODE)), 'Д1-14: администратору shop_document_get дату основания отдаёт');
+
+            // The fourth review: an УПД of step Д1-13 by two contracts — two rows of the basis and one stored id (the
+            // contract without a number was not matched). The employee sees only the contract of the stored id.
+            $stand->actAs($admin);
+            $seenContract = $stand->contract(['cms_company_id' => $deal->id, 'worker_id' => $worker->id, 'number' => 'ВИДИМ-ОСН-'.$uniq, 'contract_date' => '2026-10-09']);
+            $service->markSent($seenContract, ['sent_at' => $day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'sign_our' => true]);
+            $service->signParty($row($seenContract), $day);
+            $db->createCommand()->insert('cms_deal', [
+                'created_at' => time(), 'start_at' => time(), 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type ORDER BY id LIMIT 1')->queryScalar(),
+                'cms_company_id' => $deal->id, 'name' => 'Услуга по видимому договору '.$uniq, 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+                'is_active' => 1, 'is_auto' => 0, 'cms_contract_id' => $seenContract->id, 'created_by' => (int)$worker->id,
+            ])->execute();
+            $seenDeal = (int)$db->getLastInsertID();
+            $mixBill = new \skeeks\cms\shop\models\ShopBill();
+            $mixBill->shop_pay_system_id = $bill->shop_pay_system_id;
+            $mixBill->cms_company_id = $deal->id;
+            $mixBill->currency_code = 'RUB';
+            $mixBill->amount = 2000;
+            $mixBill->description = 'Счёт по двум договорам '.$uniq;
+            $mixBill->receiver_contractor_id = $bill->receiver_contractor_id;
+            $mixBill->sender_contractor_id = $bill->sender_contractor_id;
+            $mixBill->deals = [$bareDeal, $seenDeal];
+            $mixBill->billItemsData = [['name' => 'Строка 1', 'price' => 1000, 'quantity' => 1, 'amount' => 1000, 'cms_deal_id' => $bareDeal],
+                ['name' => 'Строка 2', 'price' => 1000, 'quantity' => 1, 'amount' => 1000, 'cms_deal_id' => $seenDeal]];
+            if (!$mixBill->save()) {
+                throw new RuntimeException('bill: '.json_encode($mixBill->errors, JSON_UNESCAPED_UNICODE));
+            }
+            $mixUpd = $docClass::createFromBill(\skeeks\cms\shop\models\ShopBill::findOne((int)$mixBill->id), $docClass::TYPE_UPD);
+            $mixUpd->status = $docClass::STATUS_ISSUED;
+            if (!$mixUpd->save()) {
+                throw new RuntimeException('upd: '.json_encode($mixUpd->errors, JSON_UNESCAPED_UNICODE));
+            }
+            $db->createCommand()->update('shop_document', ['created_by' => (int)$worker->id], ['id' => $mixUpd->id])->execute();
+            $db->createCommand()->update('shop_bill', ['created_by' => (int)$worker->id], ['id' => $mixBill->id])->execute();
+            $mixData = (array)$docClass::findOne((int)$mixUpd->id)->document_data;
+            $expect(count($mixData['upd']['base_documents'] ?? []) === 2, 'заготовка: УПД по двум договорам хранит две строки основания');
+            $mixData['basis_source'] = ['ids' => [(int)$seenContract->id]];
+            $db->createCommand()->update('shop_document', ['document_data' => json_encode($mixData, JSON_UNESCAPED_UNICODE)], ['id' => $mixUpd->id])->execute();
+            require_once Yii::getAlias('@skeeks/cms/shop/migrations/m261211_180000__update_shop_document__basis_source_state.php');
+            (new m261211_180000__update_shop_document__basis_source_state(['db' => $db, 'compact' => true]))->safeUp();
+            $after = (array)$docClass::findOne((int)$mixUpd->id)->document_data;
+            $ids = (array)($after['basis_source']['ids'] ?? []);
+            sort($ids);
+            $both = [(int)$bare->id, (int)$seenContract->id];
+            sort($both);
+            $expect(($after['basis_source']['state'] ?? '') === 'known' && $ids === $both, 'четвёртая проверка: миграция записала оба источника исторического УПД, а не один прежний id');
+            $stand->actAs($worker);
+            $expect(CmsContract::find()->forManager($worker)->andWhere([CmsContract::tableName().'.id' => (int)$seenContract->id])->exists()
+                && !CmsContract::find()->forManager($worker)->andWhere([CmsContract::tableName().'.id' => (int)$bare->id])->exists(), 'заготовка: сотруднику доступен только один из двух договоров');
+            foreach (['форма' => 'cms/admin-cms-document/update', 'карточка' => 'cms/admin-cms-document/view'] as $what => $route) {
+                [$code, $body] = $request($route, ['pk' => (int)$mixUpd->id]);
+                if ($code !== '200') {
+                    echo "skip  сотруднику $what исторического УПД недоступна ($code)\n";
+                } else {
+                    $expect(!$dated($body), 'четвёртая проверка: '.$what.' исторического УПД по двум договорам дату недоступного договора сотруднику не называет');
+                }
+            }
+            $answer = json_encode($documents->documentGet(['id' => (int)$mixUpd->id]), JSON_UNESCAPED_UNICODE);
+            $expect(!$dated($answer) && mb_strpos($answer, 'ВИДИМ-ОСН-') === false && mb_strpos($answer, '"contract_basis_hidden":true') !== false,
+                'четвёртая проверка: shop_document_get исторического УПД — сотруднику, который видит один из двух договоров, не отдаётся ни одна строка основания');
+            $answer = json_encode($bills->billGet(['id' => (int)$mixBill->id]), JSON_UNESCAPED_UNICODE);
+            $expect(!$dated($answer), 'четвёртая проверка: УПД внутри shop_bill_get — без даты недоступного договора');
+        }
         $stand->actAs($worker);
     });
 

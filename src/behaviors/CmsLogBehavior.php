@@ -56,6 +56,33 @@ class CmsLogBehavior extends Behavior
      */
     public $attribute_value_maps = [];
 
+    /**
+     * What of an attribute goes into the journal: attribute => callable($value, $owner, $attribute) that returns
+     * the value to store. Applied to the new and to the former value alike, before they are compared — a part of
+     * a value that names a record its reader may not see is taken out here and never reaches `cms_log`
+     * (skeeks/cms-shop: the contract basis of a document, step Д1-14). A change inside the removed part alone
+     * writes no entry of the attribute; tell about it with {@see $log_extra_changes}.
+     *
+     * @var array<string, callable>
+     */
+    public $log_value_filters = [];
+
+    /**
+     * Extra entries of an update: callable(array $changedAttributes, $owner) that returns
+     * [key => ['name' => …, 'value' => …, 'as_text' => …, 'old_value' => …, 'old_as_text' => …]] — a fact
+     * without the values («Основание изменено»).
+     *
+     * @var callable|null
+     */
+    public $log_extra_changes = null;
+
+    protected function filterValueForLog(string $attribute, $value)
+    {
+        $filter = ArrayHelper::getValue((array)$this->log_value_filters, $attribute);
+
+        return is_callable($filter) ? call_user_func($filter, $value, $this->owner, $attribute) : $value;
+    }
+
     public function hasAttributeValueMap(string $attribute): bool
     {
         return array_key_exists($attribute, (array) $this->attribute_value_maps);
@@ -277,6 +304,7 @@ class CmsLogBehavior extends Behavior
 
         foreach ($data as $key => $value)
         {
+            $value = $this->filterValueForLog((string)$key, $value);
             $newValueText = $this->formatAttributeValueForLog($key, $value);
 
             $result[$key] = [
@@ -358,7 +386,8 @@ class CmsLogBehavior extends Behavior
                 }
             }
 
-            if ($attrs) {
+            // Extra entries tell about attributes that are kept out of the journal: they are asked even when nothing else is left.
+            if ($attrs || is_callable($this->log_extra_changes)) {
                 foreach ($attrs as $key => $value)
                 {
                     if ($changedRelations && in_array($key, array_keys($changedRelations))) {
@@ -385,7 +414,8 @@ class CmsLogBehavior extends Behavior
                         ];
 
                     } else {
-                        $newValue = $this->owner->getAttribute($key);
+                        $newValue = $this->filterValueForLog((string)$key, $this->owner->getAttribute($key));
+                        $value = $this->filterValueForLog((string)$key, $value);
 
                         $newValueText = $this->formatAttributeValueForLog($key, $newValue);
                         $oldValueText = $this->formatAttributeValueForLog($key, $value);
@@ -405,6 +435,10 @@ class CmsLogBehavior extends Behavior
                         }
                     }
 
+                }
+
+                if (is_callable($this->log_extra_changes)) {
+                    $result = array_merge($result, (array)call_user_func($this->log_extra_changes, (array)$e->changedAttributes, $this->owner));
                 }
 
                 if ($result)

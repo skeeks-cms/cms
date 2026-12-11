@@ -183,8 +183,34 @@ try {
     $log = \skeeks\cms\models\CmsLog::find()->andWhere(['model_code' => $colleague->skeeksModelCode, 'model_id' => (int)$adminDeal->id])
         ->orderBy(['id' => SORT_DESC])->limit(5)->all();
     $texts = json_encode(array_map(static fn($row) => [$row->comment, $row->data], $log), JSON_UNESCAPED_UNICODE);
-    $stand->check(mb_strpos($texts, 'cms_contract_id') !== false && mb_strpos($texts, (string)$fullActive->id) !== false && mb_strpos($texts, 'ПОЛНЫЙ-') === false,
-        'смена договора услуги записана в её ленту без номера договора');
+    // Д1-14: neither the number nor the id — the change is told as a fact.
+    $stand->check(mb_strpos($texts, '"contract"') !== false && mb_strpos($texts, 'указан') !== false && mb_strpos($texts, 'cms_contract_id') === false
+        && !preg_match('~"(value|old_value)":"?'.(int)$fullActive->id.'(?!\d)~', $texts) && mb_strpos($texts, 'ПОЛНЫЙ-') === false,
+        'смена договора услуги записана в её ленту фактом — без номера и без id договора');
+    // Entries written before: the migration turns the id into the same fact and takes the related contracts out of
+    // the journal of a contract.
+    $oldDeal = new \skeeks\cms\models\CmsLog(['log_type' => \skeeks\cms\models\CmsLog::LOG_TYPE_UPDATE, 'model_code' => $colleague->skeeksModelCode, 'model_id' => (int)$adminDeal->id]);
+    $oldDeal->data = ['name' => ['name' => 'Название', 'value' => 'новое', 'as_text' => 'новое', 'old_value' => 'старое', 'old_as_text' => 'старое'],
+        'cms_contract_id' => ['name' => 'Договор', 'value' => 987654321, 'as_text' => 987654321, 'old_value' => 987654320, 'old_as_text' => 987654320]];
+    $oldDeal->save(false);
+    $oldContract = new \skeeks\cms\models\CmsLog(['log_type' => \skeeks\cms\models\CmsLog::LOG_TYPE_UPDATE, 'model_code' => $fullActive->skeeksModelCode, 'model_id' => (int)$fullActive->id]);
+    $oldContract->data = ['subject' => ['name' => 'Предмет', 'value' => 'новый', 'as_text' => 'новый', 'old_value' => '', 'old_as_text' => ''],
+        'replaces_contract_id' => ['name' => 'Заменяет договор', 'value' => 987654322, 'as_text' => 987654322, 'old_value' => null, 'old_as_text' => null],
+        'parent_id' => ['name' => 'Основной договор', 'value' => 987654323, 'as_text' => 987654323, 'old_value' => null, 'old_as_text' => null]];
+    $oldContract->save(false);
+    require_once Yii::getAlias('@skeeks/cms/migrations/m261211_200000__update_cms_log__contract_ids.php');
+    $idsMigration = new m261211_200000__update_cms_log__contract_ids(['db' => Yii::$app->db, 'compact' => true]);
+    $idsMigration->safeUp();
+    $idsMigration->safeUp();
+    $dealData = \skeeks\cms\models\CmsLog::findOne((int)$oldDeal->id)->data;
+    $contractData = \skeeks\cms\models\CmsLog::findOne((int)$oldContract->id)->data;
+    $stand->check(!isset($dealData['cms_contract_id']) && $dealData['contract']['value'] === 'указан другой' && $dealData['contract']['old_value'] === 'указан'
+        && $dealData['name']['old_value'] === 'старое' && mb_strpos(json_encode($dealData), '98765432') === false,
+        'Д1-14: миграция — накопленная запись ленты услуги хранит факт смены договора без id, остальные поля на месте');
+    $stand->check(!isset($contractData['replaces_contract_id']) && !isset($contractData['parent_id']) && $contractData['subject']['value'] === 'новый'
+        && mb_strpos(json_encode($contractData), '98765432') === false, 'Д1-14: миграция — из прежних записей журнала договора убраны основной и заменяемый договор (повтор ничего не меняет)');
+    $stand->check(in_array('cms_contract_id', (new CmsDeal())->gridAutoColumnsExcluded(), true) && (new CmsContract())->gridAutoColumnsExcluded() === ['parent_id', 'replaces_contract_id'],
+        'Д1-14: id договора услуги и связанные договоры не становятся автоматическими колонками списка');
 } finally {
     $transaction->rollBack();
 }

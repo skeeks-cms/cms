@@ -1666,20 +1666,65 @@ class CrmAccess extends Component
             $seen[] = ['and', [$table.'.model_code' => $code], [$table.'.model_id' => \skeeks\cms\models\queries\CmsLogQuery::feedIds($ids)]];
         }
         $condition = ['and'];
-        if (\Yii::$app->has('skeeks')) {
-            $skeeks = \Yii::$app->skeeks;
-            foreach (array_keys((array)$skeeks->logRenderers) as $logType) {
-                $renderer = $skeeks->getLogRenderer($logType);
-                if ($renderer instanceof \skeeks\cms\log\CmsLogFeedVisibilityInterface) {
-                    $visible = $renderer->feedVisibleCondition($identity, $table);
-                    $seen[] = ['and', [$table.'.log_type' => (string)$logType], $visible];
-                    $condition[] = ['or', [$table.'.log_type' => null], ['<>', $table.'.log_type', (string)$logType], $visible];
-                }
-            }
+        foreach ($this->foreignEntryConditions($identity, $table) as $logType => $visible) {
+            $seen[] = ['and', [$table.'.log_type' => (string)$logType], $visible];
+            $condition[] = ['or', [$table.'.log_type' => null], ['<>', $table.'.log_type', (string)$logType], $visible];
         }
         array_splice($condition, 1, 0, [count($seen) > 1 ? $seen : '0=1']);
 
         return $condition;
+    }
+
+    /**
+     * The entries another record writes into a feed (a contract, a proposal —
+     * CmsLogFeedVisibilityInterface): log type => the condition its visible entries match.
+     *
+     * @return array<string, array>
+     */
+    public function foreignEntryConditions($user, string $table): array
+    {
+        $identity = $this->identity($user);
+        $conditions = [];
+        if (!$identity || !\Yii::$app->has('skeeks')) {
+            return $conditions;
+        }
+        $skeeks = \Yii::$app->skeeks;
+        foreach (array_keys((array)$skeeks->logRenderers) as $logType) {
+            $renderer = $skeeks->getLogRenderer($logType);
+            if ($renderer instanceof \skeeks\cms\log\CmsLogFeedVisibilityInterface) {
+                $conditions[(string)$logType] = $renderer->feedVisibleCondition($identity, $table);
+            }
+        }
+
+        return $conditions;
+    }
+
+    /**
+     * The feed of a company or a person read outside its card (the history of a client in the API): the limit
+     * of the card (feedCondition()) and, for everybody but an administrator, only the entries of other records
+     * (contracts, proposals) the employee sees. Null — no limit.
+     *
+     * @param CmsCompany|User|\yii\db\ActiveRecord $record the record whose feed is read
+     */
+    public function feedReadCondition($user, $record, string $table): ?array
+    {
+        $identity = $this->identity($user);
+        if (!$identity) {
+            return ['and', '0=1'];
+        }
+        if ($this->isAdmin($identity)) {
+            return null;
+        }
+        $condition = ['and'];
+        $limit = $record instanceof CmsCompany || $record instanceof User ? $this->feedCondition($identity, $record) : null;
+        if ($limit !== null) {
+            $condition[] = $limit;
+        }
+        foreach ($this->foreignEntryConditions($identity, $table) as $logType => $visible) {
+            $condition[] = ['or', [$table.'.log_type' => null], ['<>', $table.'.log_type', (string)$logType], $visible];
+        }
+
+        return count($condition) > 1 ? $condition : null;
     }
 
     /**

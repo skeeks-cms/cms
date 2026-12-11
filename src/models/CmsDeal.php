@@ -152,11 +152,38 @@ class CmsDeal extends ActiveRecord
                 'class' => CmsLogBehavior::class,
                 'relation_map' => [
                     'cms_deal_type_id' => 'dealType',
-                    // No `cms_contract_id` here on purpose: the feed of a service is read by employees who may not see
-                    // its contract (CmsContractQuery::forManager()), so a change is logged by the id, not by the number.
                 ],
+                // The feed of a service is read by employees who may not see its contract
+                // (CmsContractQuery::forManager()): neither the number nor the id goes into the journal — a change
+                // of the contract is told as a fact (step Д1-14).
+                'no_log_fields' => ['cms_contract_id'],
+                'log_extra_changes' => [static::class, 'contractChangeForLog'],
             ],
         ]);
+    }
+
+    /**
+     * The journal entry of a change of the contract of a service: what happened, without the contract.
+     *
+     * @param array $changedAttributes the former values of the changed attributes
+     * @param CmsDeal $deal
+     */
+    public static function contractChangeForLog(array $changedAttributes, $deal): array
+    {
+        if (!array_key_exists('cms_contract_id', $changedAttributes) || (int)$changedAttributes['cms_contract_id'] === (int)$deal->cms_contract_id) {
+            return [];
+        }
+        $word = static fn($id): string => (int)$id ? 'указан' : 'не указан';
+        $new = (int)$changedAttributes['cms_contract_id'] && (int)$deal->cms_contract_id ? 'указан другой' : $word($deal->cms_contract_id);
+
+        return ['contract' => ['name' => 'Договор', 'value' => $new, 'as_text' => $new,
+            'old_value' => $word($changedAttributes['cms_contract_id']), 'old_as_text' => $word($changedAttributes['cms_contract_id'])]];
+    }
+
+    /** Attributes a list never shows as a column of its own (GridView): the raw id of a contract the viewer may not see. */
+    public function gridAutoColumnsExcluded(): array
+    {
+        return ['cms_contract_id'];
     }
 
     /**

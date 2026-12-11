@@ -546,6 +546,12 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-14 (12.12.2026, the third release review and a sweep of the places that keep contract requisites).
+`CmsLogBehavior`: `log_value_filters` (what of an attribute goes into the journal) and `log_extra_changes` (a fact
+without values). The journal of a service keeps no contract id (`CmsDeal::contractChangeForLog()`), m261211_200000
+cleans the stored entries of services and contracts. `GridView` skips `gridAutoColumnsExcluded()` of a model.
+`CrmAccess::feedReadCondition()` / `foreignEntryConditions()` — a client feed read outside its card. The list of
+places — the skill, `references/crm-contracts.md` («Where the requisites of a contract are kept or copied»).
 Step Д1-13 (11.12.2026, the second release review). A file of a contract
 leaves the storage only when the removal is final:
 `contract\ContractFileRemoval::schedule()` — after the commit of the outermost
