@@ -157,7 +157,13 @@ class AdminCmsContractController extends BackendModelStandartController
                 },
                 'on initFormModels' => function (Event $event) use ($id) {
                     // Only the form of the action is validated: unrelated fields of the contract cannot block it.
-                    $event->sender->formModels = ['act' => new ContractActionForm(['contract' => $this->model, 'action' => $id])];
+                    $form = new ContractActionForm(['contract' => $this->model, 'action' => $id]);
+                    // «Подписан нами при отправке» is on in the window (a POST brings its own value); the form
+                    // itself keeps it off, so an API call signs only when it asks to.
+                    if ($id === ContractService::ACTION_SENT && $form->canSignWithSend()) {
+                        $form->sign_our = 1;
+                    }
+                    $event->sender->formModels = ['act' => $form];
                 },
                 'on beforeSave' => function (Event $event) {
                     $event->sender->isSaveFormModels = false;
@@ -983,7 +989,8 @@ JS
         switch ($id) {
             case ContractService::ACTION_SENT:
                 $methodId = Html::getInputId($form, 'method');
-                $edoClass = '.field-'.Html::getInputId($form, 'edo_operator').', .field-'.Html::getInputId($form, 'edo_external_id');
+                $edoClass = '.field-'.Html::getInputId($form, 'edo_operator').', .field-'.Html::getInputId($form, 'edo_external_id')
+                    .', .field-'.Html::getInputId($form, 'sign_our');
                 $edo = CmsContractSend::METHOD_EDO;
                 $this->view->registerJs(<<<JS
 (function () {
@@ -1006,6 +1013,9 @@ JS
                     'act.method' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractSend::methods()],
                     'act.edo_operator' => ['elementOptions' => ['placeholder' => 'Диадок, СБИС, Контур…']],
                     'act.edo_external_id' => ['hint' => 'С оператором и номером документа файл прикладывать не обязательно.'],
+                    // Through ЭДО the signature is put when the document is sent: one action, no signed file.
+                    'act.sign_our' => $form->canSignWithSend() ? ['class' => BoolField::class, 'formElement' => BoolField::ELEMENT_CHECKBOX, 'allowNull' => false,
+                        'hint' => 'В ЭДО подпись ставится при отправке: печать и скан не нужны. Отметка отправки и наша подпись сохранятся вместе.'] : null,
                     'act.recipient' => ['elementOptions' => ['placeholder' => 'Почта, ФИО или должность получателя']],
                     'act.storage_file_id' => $existing ? ['class' => SelectField::class, 'items' => $existing, 'hint' => 'Или прикрепите отправленный файл ниже.'] : null,
                     // By mail and on paper a file is needed, through ЭДО the operator and the number are enough.
@@ -1028,8 +1038,10 @@ JS
                 ];
                 if (!$form->needsProof()) {
                     return $head + [
-                        'files' => $filesField('Подписанный экземпляр', !$other ? 'Необязательно. Роль файла проставится сама.'
-                            : 'Необязательно: подтверждение у договора уже есть (скан, подписанный экземпляр или отправка через ЭДО с номером).'),
+                        'files' => $filesField('Подписанный экземпляр', $contract->hasEdoSend()
+                            ? 'Прикладывать не нужно: '.($contract->parent_id ? 'документ' : 'договор').' отправлен через ЭДО, подписанный экземпляр лежит у оператора.'
+                            : (!$other ? 'Необязательно.'
+                                : 'Необязательно: подтверждение у договора уже есть (скан, подписанный экземпляр или отправка через ЭДО с номером).')),
                     ];
                 }
                 // The second signature without a confirmation: a signed copy, or the document at the ЭДО operator

@@ -123,13 +123,38 @@ class ContractService
      * @param array $data sent_at (unix day), method (CmsContractSend::METHOD_*), edo_operator, edo_external_id,
      *                    recipient, comment, storage_file_id (a file of the contract) or files (tokens of new files);
      *                    with neither — the only file of the contract; through ЭДО with the operator and the
-     *                    number of the document no file is needed
+     *                    number of the document no file is needed; sign_our — «Подписан нами при отправке»
+     *                    (only through ЭДО): our signature of the same day in the same transaction
      */
     public function markSent(CmsContract $contract, array $data): CmsContractSend
     {
         $this->guard(self::ACTION_SENT, $contract);
+        // «Подписан нами при отправке» (owner's decision 11.12.2026): through ЭДО the signature is put when the
+        // document is sent, so both marks are one action. A contract we have signed already just gets the sending.
+        $signOur = !empty($data['sign_our']) && !$contract->signed_our_at;
+        if (!empty($data['sign_our']) && ($data['method'] ?? null) !== CmsContractSend::METHOD_EDO) {
+            throw new ContractException(CmsContract::SIGN_WITH_SEND_ERROR);
+        }
+        if (!$signOur) {
+            return $this->transaction(fn() => $this->recordSend($contract, $data));
+        }
+        // Both rights: the sending (above) and our signature.
+        $this->guard(self::ACTION_SIGN_OUR, $contract);
+        $at = (int)($data['sent_at'] ?? 0);
+        if ($at <= 0) {
+            throw new ContractException('Укажите дату отправки.');
+        }
 
-        return $this->transaction(fn() => $this->recordSend($contract, $data));
+        return $this->transaction(function () use ($contract, $data, $at) {
+            // As a signature: the row is locked, a signature marked meanwhile is seen.
+            $this->lockedGuard(self::ACTION_SENT, $contract);
+            $this->guard(self::ACTION_SIGN_OUR, $contract);
+            $send = $this->recordSend($contract, $data);
+            // No signed file: the copy is at the operator. A second signature is confirmed by this very sending.
+            $this->applySign($contract, self::ACTION_SIGN_OUR, $at, []);
+
+            return $send;
+        });
     }
 
     /** The body of a sending mark, inside the transaction of its caller (markSent(), a signature confirmed by ЭДО). */
@@ -254,37 +279,46 @@ class ContractService
                 $this->recordSend($contract, ['sent_at' => $at, 'method' => CmsContractSend::METHOD_EDO]
                     + array_intersect_key($edo, array_flip(['edo_operator', 'edo_external_id', 'recipient', 'comment'])));
             }
-            $our = $action === self::ACTION_SIGN_OUR;
-            if ($our) {
-                $contract->signed_our_at = $at;
-                $role = $contract->signed_party_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SIGNED_OUR;
-            } else {
-                $contract->signed_party_at = $at;
-                $role = $contract->signed_our_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SCAN;
-            }
-            $contract->attachFiles($files, $role);
-            // The second signature only with a confirmation; the files of this mark count.
-            if ($error = $contract->signProofError()) {
-                throw new ContractException($error);
-            }
-            $contract->ensureSnapshot();
-
-            // Both signatures make a draft active (owner's decision 10.12.2026); the start is the day of the second one.
-            $activated = false;
-            if ($contract->status === CmsContract::STATUS_DRAFT && $contract->signed_our_at && $contract->signed_party_at) {
-                $contract->status = CmsContract::STATUS_ACTIVE;
-                if (!$contract->start_at) {
-                    $contract->start_at = max((int)$contract->signed_our_at, (int)$contract->signed_party_at);
-                }
-                $activated = true;
-            }
-            $this->save($contract, ['start_at']);
-
-            $comment = ($our ? 'Подписан нами ' : 'Подписан контрагентом ').$this->date($at)
-                .($activated ? '. Подписан обеими сторонами: '.($contract->parent_id ? 'документ' : 'договор').' действует с '.$this->date((int)$contract->start_at) : '');
-            ContractFeed::write($contract, $our ? ContractFeed::TYPE_SIGNED_OUR : ContractFeed::TYPE_SIGNED_PARTY, $comment,
-                ['signed_at' => $at, 'activated' => $activated]);
+            $this->applySign($contract, $action, $at, $files);
         });
+    }
+
+    /**
+     * The body of a signature mark, inside the transaction of its caller and
+     * after the row lock (sign(), a sending through ЭДО signed by us at once).
+     */
+    private function applySign(CmsContract $contract, string $action, int $at, array $files): void
+    {
+        $our = $action === self::ACTION_SIGN_OUR;
+        if ($our) {
+            $contract->signed_our_at = $at;
+            $role = $contract->signed_party_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SIGNED_OUR;
+        } else {
+            $contract->signed_party_at = $at;
+            $role = $contract->signed_our_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SCAN;
+        }
+        $contract->attachFiles($files, $role);
+        // The second signature only with a confirmation; the files of this mark count.
+        if ($error = $contract->signProofError()) {
+            throw new ContractException($error);
+        }
+        $contract->ensureSnapshot();
+
+        // Both signatures make a draft active (owner's decision 10.12.2026); the start is the day of the second one.
+        $activated = false;
+        if ($contract->status === CmsContract::STATUS_DRAFT && $contract->signed_our_at && $contract->signed_party_at) {
+            $contract->status = CmsContract::STATUS_ACTIVE;
+            if (!$contract->start_at) {
+                $contract->start_at = max((int)$contract->signed_our_at, (int)$contract->signed_party_at);
+            }
+            $activated = true;
+        }
+        $this->save($contract, ['start_at']);
+
+        $comment = ($our ? 'Подписан нами ' : 'Подписан контрагентом ').$this->date($at)
+            .($activated ? '. Подписан обеими сторонами: '.($contract->parent_id ? 'документ' : 'договор').' действует с '.$this->date((int)$contract->start_at) : '');
+        ContractFeed::write($contract, $our ? ContractFeed::TYPE_SIGNED_OUR : ContractFeed::TYPE_SIGNED_PARTY, $comment,
+            ['signed_at' => $at, 'activated' => $activated]);
     }
 
     /**

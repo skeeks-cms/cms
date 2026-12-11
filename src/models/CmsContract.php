@@ -169,6 +169,9 @@ class CmsContract extends ActiveRecord
     /** A sending through ЭДО: the document is at the operator, so its number is enough; otherwise a file. */
     const SENT_EDO_ERROR = 'Укажите оператора ЭДО и номер документа или приложите файл.';
 
+    /** «Подписан нами при отправке» is a thing of ЭДО: there the signature is put when the document is sent. */
+    const SIGN_WITH_SEND_ERROR = 'Подпись вместе с отправкой отмечается только при отправке через ЭДО.';
+
     /** The window of the second signature: one short line at the field of the chosen confirmation. */
     const SIGN_PROOF_WINDOW_ERROR = 'Прикрепите подписанный экземпляр или укажите номер документа в ЭДО.';
 
@@ -1362,6 +1365,12 @@ class CmsContract extends ActiveRecord
     public static function isEdoDocument($edoOperator, $edoExternalId): bool
     {
         return trim((string)$edoOperator) !== '' && trim((string)$edoExternalId) !== '';
+    }
+
+    /** The contract was sent through ЭДО (with or without the number): the signed copy lies at the operator. */
+    public function hasEdoSend(): bool
+    {
+        return CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$this->id, 'method' => CmsContractSend::METHOD_EDO])->exists();
     }
 
     /** The latest sending through ЭДО with the number of the document: where the document lies when there is no file. */

@@ -38,6 +38,12 @@ class ContractActionForm extends Model
     public $storage_file_id;
     public $comment;
 
+    /**
+     * @var bool|int|string «Подписан нами при отправке» (only through ЭДО): our signature is marked with the
+     * sending. Off by default — the window of the card switches it on, an API call asks for it explicitly
+     */
+    public $sign_our;
+
     /** @var array tokens of files attached in the window */
     public $files = [];
 
@@ -110,6 +116,8 @@ class ContractActionForm extends Model
             [['other'], 'boolean'],
             [['role'], 'in', 'range' => array_keys(CmsContractFile::roles())],
             [['proof'], 'in', 'range' => array_keys(self::proofs())],
+            [['sign_our'], 'boolean'],
+            [['sign_our'], 'validateSignWithSend', 'when' => $is(ContractService::ACTION_SENT), 'whenClient' => $never],
             [['files'], 'validateSignProof', 'skipOnEmpty' => false,
                 'when' => $is(ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY), 'whenClient' => $never],
         ];
@@ -160,6 +168,42 @@ class ContractActionForm extends Model
 
         return (bool)($this->action === ContractService::ACTION_SIGN_OUR ? $this->contract->signed_party_at
             : ($this->action === ContractService::ACTION_SIGN_PARTY ? $this->contract->signed_our_at : null));
+    }
+
+    /** «Подписан нами при отправке» may be offered: we have not signed yet and may mark our signature. */
+    public function canSignWithSend(): bool
+    {
+        return $this->contract && !$this->contract->signed_our_at
+            && ContractService::instance()->can(ContractService::ACTION_SIGN_OUR, $this->contract);
+    }
+
+    /**
+     * This sending also marks our signature: the mark is on, the method is
+     * ЭДО and we have not signed. With another method the mark of the window
+     * (on by default there) is simply not used.
+     */
+    public function signsWithSend(): bool
+    {
+        return (bool)$this->sign_our && $this->method === CmsContractSend::METHOD_EDO && $this->contract && !$this->contract->signed_our_at;
+    }
+
+    /**
+     * Our signature with the sending needs the right to sign, and — when the
+     * other side has signed already — the confirmation of both signatures:
+     * the ЭДО document of this very window (or what the contract has).
+     */
+    public function validateSignWithSend($attribute)
+    {
+        if (!$this->signsWithSend()) {
+            return;
+        }
+        $reason = ContractService::instance()->denyReason(ContractService::ACTION_SIGN_OUR, $this->contract);
+        if ($reason !== null) {
+            $this->addError($attribute, $reason);
+        } elseif ($this->contract->signed_party_at && !$this->contract->hasSignProof()
+            && !CmsContract::isEdoDocument($this->edo_operator, $this->edo_external_id)) {
+            $this->addError('edo_external_id', CmsContract::SIGN_PROOF_EDO_ERROR);
+        }
     }
 
     /** @return array PROOF_* => label */
@@ -236,6 +280,7 @@ class ContractActionForm extends Model
             'role' => 'Что это за файл',
             'other' => 'Это не текст договора',
             'proof' => 'Чем подтверждается',
+            'sign_our' => 'Подписан нами при отправке',
         ];
     }
 
@@ -270,6 +315,7 @@ class ContractActionForm extends Model
                     'comment' => $this->comment,
                     'storage_file_id' => $this->storage_file_id,
                     'files' => $this->files,
+                    'sign_our' => $this->signsWithSend(),
                 ]);
                 break;
             case ContractService::ACTION_SIGN_OUR:

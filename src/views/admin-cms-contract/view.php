@@ -98,8 +98,13 @@ if ($model->status === CmsContract::STATUS_DRAFT) {
         $edoDocument
             ? ['Документ в ЭДО: '.trim(($edoDocument->edo_operator ?: '').' № '.$edoDocument->edo_external_id), true, '']
             : ['Приложите файл '.$noun, (bool)$model->contractFiles, ''],
-        ['Отправьте клиенту и отметьте отправку', (bool)$model->sent_at, 'CRM письмо не отправляет: отметка — запись о том, что вы отправили '.($isChild ? 'документ' : 'договор').' сами'],
-        ['Отметьте подписи: после второй '.($isChild ? 'документ' : 'договор').' станет действующим', $signed >= 2, $signed === 1 ? 'Отмечена одна из двух' : ''],
+        // The two ways differ: through ЭДО the signature is put when the document is sent (no stamp, no scan).
+        ['Подпишите, отправьте клиенту и отметьте отправку', (bool)$model->sent_at,
+            'Через ЭДО: подпишите и отправьте у оператора, затем отметьте здесь — печать и скан не нужны. '
+            .'Почтой или на бумаге: подпишите, приложите скан, отправьте и отметьте. CRM письмо не отправляет'],
+        $model->send_method === CmsContractSend::METHOD_EDO && $model->signed_our_at && !$model->signed_party_at
+            ? ['Дождитесь подписи контрагента в ЭДО и отметьте её: '.($isChild ? 'документ' : 'договор').' станет действующим', false, '']
+            : ['Отметьте подписи: после второй '.($isChild ? 'документ' : 'договор').' станет действующим', $signed >= 2, $signed === 1 ? 'Отмечена одна из двух' : ''],
     ];
 }
 $canAttach = $service->can(ContractService::ACTION_ATTACH, $model);

@@ -543,6 +543,104 @@ try {
     $kinds->load(['CmsContract' => ['newFiles' => '', 'fileRoles' => [$textId => CmsContract::FILE_DELETE, $kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)[0] => '']]]);
     $stand->check($kinds->save() && !$kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_OTHER) && count($kinds->roleFileIds(\skeeks\cms\models\CmsContractFile::ROLE_DRAFT)) === 2, 'удаление кнопкой: отмеченный файл удалён, файл с пустой отметкой остался');
 
+    // 7e. Through ЭДО the sending and our signature are one action (step Д1-8).
+    $feed = static fn(CmsContract $contract, string $type): int => (int)CmsLog::find()->andWhere(['log_type' => $type, 'sub_model_id' => $contract->id])->count();
+    $sentType = \skeeks\cms\contract\ContractFeed::TYPE_SENT;
+    $ourType = \skeeks\cms\contract\ContractFeed::TYPE_SIGNED_OUR;
+    $edoInput = ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'one-1'];
+    $oneStep = $stand->contract($base + ['number' => 'К-ОШ']);
+    $form = $window($oneStep, ContractService::ACTION_SENT, $edoInput + ['sign_our' => '1']);
+    $stand->check($form->canSignWithSend() && $form->signsWithSend() && $form->apply() === true, 'окно: ЭДО с галочкой «Подписан нами при отправке» принято');
+    $oneStep->refresh();
+    $stand->check((int)$oneStep->sent_at === $today && (int)$oneStep->signed_our_at === $today && !$oneStep->signed_party_at && $oneStep->status === CmsContract::STATUS_DRAFT
+        && $oneStep->snapshot_at && (int)$oneStep->getSends()->count() === 1 && !$oneStep->getContractFiles()->exists(),
+        'отправка и наша подпись записаны вместе датой отправки, подписанный файл не потребовался, стороны зафиксированы');
+    $stand->check($feed($oneStep, $sentType) === 1 && $feed($oneStep, $ourType) === 1, 'в ленте две обычные записи: «Отправлен» и «Подписан нами»');
+    // We have signed already: the mark does nothing, only the sending is written.
+    $form = $window($oneStep, ContractService::ACTION_SENT, ['edo_external_id' => 'one-2'] + $edoInput + ['sign_our' => '1']);
+    $stand->check(!$form->canSignWithSend() && !$form->signsWithSend() && $form->apply() === true && (int)$oneStep->getSends()->count() === 2
+        && $feed($oneStep, $ourType) === 1, 'уже подписан нами: галочка ничего не делает, второй записи о подписи нет');
+    $service->markSent($oneStep, ['sent_at' => $today, 'sign_our' => true] + $edoInput);
+    $stand->check($feed($oneStep, $ourType) === 1 && (int)$oneStep->getSends()->count() === 3, 'служба с sign_our у подписанного нами договора пишет только отправку');
+    // Without the mark — only the sending.
+    $onlySent = $stand->contract($base + ['number' => 'К-ОШ2']);
+    $form = $window($onlySent, ContractService::ACTION_SENT, $edoInput + ['sign_our' => '0']);
+    $form->apply();
+    $onlySent->refresh();
+    $stand->check($onlySent->sent_at && !$onlySent->signed_our_at && $feed($onlySent, $ourType) === 0, 'ЭДО без галочки: только отправка');
+    $plainForm = new \skeeks\cms\contract\ContractActionForm(['contract' => $onlySent, 'action' => ContractService::ACTION_SENT]);
+    $stand->check(!$plainForm->sign_our, 'сама форма галочку не включает (её включает окно карточки): вызов без параметра не подписывает');
+    // Another method does not take the mark: the window ignores it, the service refuses.
+    $byMail = $stand->contract($base + ['number' => 'К-ОШ3']);
+    $form = $window($byMail, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EMAIL, 'sign_our' => '1', 'files' => [$token('mail.pdf')]]);
+    $stand->check(!$form->signsWithSend() && $form->apply() === true, 'окно: почта с оставшейся галочкой — принята как обычная отправка');
+    $byMail->refresh();
+    $stand->check($byMail->sent_at && !$byMail->signed_our_at, 'и наша подпись при почте не отмечена');
+    foreach ([CmsContractSend::METHOD_EMAIL, CmsContractSend::METHOD_PAPER] as $method) {
+        $paper = $stand->contract($base + ['number' => 'К-ОШ4-'.$method]);
+        $refused = null;
+        try {
+            $service->markSent($paper, ['sent_at' => $today, 'method' => $method, 'sign_our' => true, 'files' => [$token('paper.pdf')]]);
+        } catch (ContractException $e) {
+            $refused = $e->getMessage();
+        }
+        $paper->refresh();
+        $stand->check($refused === CmsContract::SIGN_WITH_SEND_ERROR && !$paper->sent_at && !$paper->signed_our_at && !$paper->getSends()->exists(),
+            'служба: подпись вместе с отправкой при способе «'.$method.'» — отказ, ничего не записано');
+    }
+    // The other side signed earlier: our signature with the sending is the second one — the ЭДО document confirms it.
+    $partyFirst = $stand->contract($base + ['number' => 'К-ОШ5']);
+    $service->signParty($partyFirst, $today - $day);
+    $partyFirst->refresh();
+    $form = $window($partyFirst, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'sign_our' => '1', 'files' => [$token('edo.pdf')]]);
+    $stand->check($form->apply() === false && $form->getFirstError('edo_external_id') === CmsContract::SIGN_PROOF_EDO_ERROR,
+        'контрагент подписал раньше, ЭДО без номера: вторая подпись без подтверждения не отмечается, ошибка у номера');
+    $refused = null;
+    try {
+        $service->markSent($partyFirst, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'sign_our' => true, 'files' => [$token('edo2.pdf')]]);
+    } catch (ContractException $e) {
+        $refused = $e->getMessage();
+    }
+    $partyFirst->refresh();
+    $stand->check($refused === CmsContract::SIGN_PROOF_ERROR && !$partyFirst->sent_at && !$partyFirst->signed_our_at && !$partyFirst->getSends()->exists()
+        && !$partyFirst->getContractFiles()->exists(), 'служба: то же — отказ, и отправка не осталась записанной (одна транзакция)');
+    $form = $window($partyFirst, ContractService::ACTION_SENT, $edoInput + ['sign_our' => '1']);
+    $ok = $form->apply();
+    $partyFirst->refresh();
+    $stand->check($ok === true && $partyFirst->status === CmsContract::STATUS_ACTIVE && (int)$partyFirst->signed_our_at === $today && $partyFirst->hasSignProof()
+        && (int)$partyFirst->start_at === $today, 'контрагент подписал раньше, ЭДО с номером: договор становится действующим');
+    // No right to mark our signature: a refusal, nothing is written.
+    $noRight = $stand->contract($base + ['number' => 'К-ОШ6']);
+    $realService = Yii::$container->getDefinitions()[ContractService::class] ?? null;
+    Yii::$container->set(ContractService::class, static fn() => new class extends ContractService {
+        public function denyReason(string $action, CmsContract $contract, $user = null): ?string
+        {
+            return $action === self::ACTION_SIGN_OUR ? 'Нет права отмечать нашу подпись.' : parent::denyReason($action, $contract, $user);
+        }
+    });
+    try {
+        $form = $window($noRight, ContractService::ACTION_SENT, $edoInput + ['sign_our' => '1']);
+        $stand->check(!$form->canSignWithSend() && $form->apply() === false && $form->getFirstError('sign_our') === 'Нет права отмечать нашу подпись.',
+            'нет права на нашу подпись: окно галочку не предлагает и присланную отклоняет');
+        $refused = null;
+        try {
+            ContractService::instance()->markSent($noRight, ['sent_at' => $today, 'sign_our' => true] + $edoInput);
+        } catch (ContractException $e) {
+            $refused = $e->getMessage();
+        }
+        $noRight->refresh();
+        $stand->check($refused === 'Нет права отмечать нашу подпись.' && !$noRight->sent_at && !$noRight->signed_our_at && !$noRight->getSends()->exists(),
+            'служба без права на подпись: отказ, ни отправки, ни подписи');
+        $stand->check($window($noRight, ContractService::ACTION_SENT, $edoInput)->apply() === true, 'без галочки отправка тем же сотрудником принимается');
+    } finally {
+        if ($realService) {
+            Yii::$container->set(ContractService::class, $realService);
+        } else {
+            Yii::$container->clear(ContractService::class);
+        }
+    }
+    $stand->check(get_class(ContractService::instance()) === ContractService::class, 'служба возвращена');
+
     // 8. Deleting: a draft without children only.
     $stand->check($draft->deleteError() !== null, 'договор с дочерними документами не удаляется');
     $lonely = $stand->contract($base + ['number' => 'Д-3']);

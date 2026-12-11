@@ -543,6 +543,14 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-8 (11.12.2026, ЭДО in one action): «Отметить отправку» with the method
+ЭДО has «Подписан нами при отправке» (`ContractActionForm::$sign_our`, on in
+the window, off in the form itself and in the API). `ContractService::markSent()`
+with `sign_our` records the sending and our signature of the same day in one
+transaction, without a signed file; both rights are asked, another method is
+refused (`CmsContract::SIGN_WITH_SEND_ERROR`), a second signature still needs
+its confirmation (the ЭДО document of the same mark). The steps of a draft
+card name both ways (ЭДО; mail or paper).
 Step Д1-7 (11.12.2026, files without a chosen kind): the role of a file is set
 by the action, a person sees only the kind — `CmsContractFile::kindName()`
 («Договор» for `draft` and `sent`, «Подписанный экземпляр» for the signed

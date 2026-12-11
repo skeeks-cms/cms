@@ -608,6 +608,41 @@ try {
         $expect(mb_strpos($card, '<div class="sx-contract-label">Подписанный экземпляр</div>') !== false, 'карточка: подпись «Подписанный экземпляр»');
     });
 
+    // --------------------------------------------------------------- Д1-8
+    $section('Д1-8. ЭДО: отправка и наша подпись одним действием', function () use ($expect, $request, $stand, $admin, $worker, $deal, $row, $uniq, $day) {
+        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ЭДО-РАЗ-'.$uniq]);
+        $pk = ['pk' => (int)$own->id];
+        [, $card] = $request('cms/admin-cms-contract/view', $pk);
+        $expect(mb_strpos($card, 'Через ЭДО: подпишите и отправьте у оператора') !== false && mb_strpos($card, 'печать и скан не нужны') !== false
+            && mb_strpos($card, 'Почтой или на бумаге: подпишите, приложите скан') !== false, 'шаги черновика называют оба пути и говорят, что при ЭДО печать и скан не нужны');
+        [, $window] = $request('cms/admin-cms-contract/sent', $pk);
+        $expect(preg_match('~<input type="checkbox"[^>]*name="ContractAction\[sign_our\]"[^>]*checked~u', $window) === 1
+            || preg_match('~name="ContractAction\[sign_our\]"[^>]*checked~u', $window) === 1, 'окно отправки: галочка «Подписан нами при отправке» есть и включена');
+        $edo = ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'R-1', 'files' => ''];
+        $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => $edo + ['sign_our' => '1']]);
+        $saved = $row($own);
+        $expect((int)$saved->sent_at === $day && (int)$saved->signed_our_at === $day && !$saved->signed_party_at && $saved->status === CmsContract::STATUS_DRAFT
+            && (int)CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$own->id])->count() === 1 && !$saved->getContractFiles()->exists(),
+            'POST отправки через ЭДО с галочкой: отправка и наша подпись, без файла');
+        [, $card] = $request('cms/admin-cms-contract/view', $pk);
+        $expect(mb_strpos($card, 'Дождитесь подписи контрагента в ЭДО и отметьте её') !== false, 'после этого третий шаг — «Дождитесь подписи контрагента в ЭДО и отметьте её»');
+        [, $window] = $request('cms/admin-cms-contract/sent', $pk);
+        $expect(mb_strpos($window, 'ContractAction[sign_our]') === false, 'у подписанного нами договора галочки в окне отправки нет');
+        [, $window] = $request('cms/admin-cms-contract/sign-party', $pk);
+        $expect(mb_strpos($window, 'ContractAction[proof]') === false && mb_strpos($window, 'подписанный экземпляр лежит у оператора') !== false,
+            'окно подписи контрагента после отправки через ЭДО: файл не нужен, выбора подтверждения нет');
+
+        $plain = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ЭДО-РАЗ-2-'.$uniq]);
+        $request('cms/admin-cms-contract/sent', ['pk' => (int)$plain->id], ['ContractAction' => ['edo_external_id' => 'R-2', 'sign_our' => '0'] + $edo]);
+        $expect($row($plain)->sent_at && !$row($plain)->signed_our_at, 'POST отправки через ЭДО без галочки: только отправка');
+        [, $window] = $request('cms/admin-cms-contract/sign-our', ['pk' => (int)$plain->id]);
+        $expect(mb_strpos($window, 'Прикладывать не нужно') !== false, 'окно «Подписан нами» после отправки через ЭДО: подсказка, что файл не нужен');
+        $mail = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ЭДО-РАЗ-3-'.$uniq]);
+        $request('cms/admin-cms-contract/sent', ['pk' => (int)$mail->id], ['ContractAction' => ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EMAIL, 'sign_our' => '1',
+            'files' => [$stand->token('mail.pdf')]]]);
+        $expect($row($mail)->sent_at && !$row($mail)->signed_our_at, 'POST отправки почтой с оставшейся галочкой: подпись не отмечена');
+    });
+
     // ------------------------------------------------------------------ 15
     $section('15. расписание договоров и cms-job', function () use ($expect) {
         $agents = Yii::$app->get('cmsAgent', false);
