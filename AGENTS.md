@@ -546,6 +546,12 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д1-15 (12.12.2026, owner's remark). The file of the contract itself is required before any sending (ЭДО
+too) and any signature: `CmsContract::hasContractFile()` / `contractFileError()` (`CONTRACT_FILE_ERROR`) — the
+form, the windows (`ContractActionForm::needsContractFile()`), `ContractService` under the lock, the API. The last
+file of a sent or signed contract stays (`CONTRACT_FILE_KEEP_ERROR`). Contracts marked before the rule:
+`lacksContractFile()`, a warning in the card, the control list `no_file`. The test fixture gives a contract its
+text by default. Details — the skill, `references/crm-contracts.md`.
 Step Д1-14 (12.12.2026, the third release review and a sweep of the places that keep contract requisites).
 `CmsLogBehavior`: `log_value_filters` (what of an attribute goes into the journal) and `log_extra_changes` (a fact
 without values). The journal of a service keeps no contract id (`CmsDeal::contractChangeForLog()`), m261211_200000

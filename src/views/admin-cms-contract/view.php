@@ -82,7 +82,8 @@ $actions = [];
 $pk = (int)$model->id;
 foreach ([
     // A mark, not a sending: the CRM sends nothing here, so no «paper plane».
-    ContractService::ACTION_SENT => ['Отметить отправку', 'fas fa-clipboard-check', $model->sent_at ? 'secondary' : 'primary'],
+    // Without the file of the contract the first thing to do is to attach it (Д1-15): the mark is not the main button.
+    ContractService::ACTION_SENT => ['Отметить отправку', 'fas fa-clipboard-check', $model->sent_at || !$model->hasContractFile() ? 'secondary' : 'primary'],
     ContractService::ACTION_SIGN_OUR => ['Подписан нами', 'fas fa-signature', 'secondary'],
     ContractService::ACTION_SIGN_PARTY => ['Подписан контрагентом', 'fas fa-signature', 'secondary'],
     ContractService::ACTION_REFUSE => ['Заявлен отказ', 'fas fa-hourglass-half', 'secondary'],
@@ -100,22 +101,23 @@ $steps = [];
 if ($model->status === CmsContract::STATUS_DRAFT) {
     $signed = (int)(bool)$model->signed_our_at + (int)(bool)$model->signed_party_at;
     $noun = $isChild ? 'документа' : 'договора';
-    // A document sent through ЭДО lies at the operator: the step is done without a file and says where it is.
-    $edoDocument = $model->contractFiles ? null : $model->edoDocument();
+    // The contract itself comes first (owner's remark 12.12.2026, Д1-15): without its file nothing is sent or
+    // signed, through ЭДО too — so the next steps are not shown as done while the file is missing.
+    $hasFile = $model->hasContractFile();
     $steps = [
-        $edoDocument
-            ? ['Документ в ЭДО: '.$edoDocument->edoDocumentText, true, '']
-            : ['Приложите файл '.$noun, (bool)$model->contractFiles, ''],
+        ['Прикрепите текст '.$noun, $hasFile, 'Без файла '.$noun.' отправка и подписи не отмечаются'],
         // The two ways differ: through ЭДО the signature is put when the document is sent (no stamp, no scan).
-        ['Подпишите, отправьте клиенту и отметьте отправку', (bool)$model->sent_at,
+        ['Подпишите, отправьте клиенту и отметьте отправку', $hasFile && $model->sent_at,
             'Через ЭДО: подпишите и отправьте у оператора, затем отметьте здесь — печать и скан не нужны. '
             .'Почтой или на бумаге: подпишите, приложите скан, отправьте и отметьте. CRM письмо не отправляет'],
         $model->send_method === CmsContractSend::METHOD_EDO && $model->signed_our_at && !$model->signed_party_at
             ? ['Дождитесь подписи контрагента в ЭДО и отметьте её: '.($isChild ? 'документ' : 'договор').' станет действующим', false, '']
-            : ['Отметьте подписи: после второй '.($isChild ? 'документ' : 'договор').' станет действующим', $signed >= 2, $signed === 1 ? 'Отмечена одна из двух' : ''],
+            : ['Отметьте подписи: после второй '.($isChild ? 'документ' : 'договор').' станет действующим', $hasFile && $signed >= 2, $signed === 1 ? 'Отмечена одна из двух' : ''],
     ];
 }
 $canAttach = $service->can(ContractService::ACTION_ATTACH, $model);
+// Marked as sent or signed before the rule, without the contract itself: nothing is repaired, the card warns.
+$lacksFile = $model->lacksContractFile();
 
 $sideCard = static function (string $title, array $requisites, $link = '') use ($muted): string {
     if (!$requisites) {
@@ -276,6 +278,16 @@ CSS
                     </li>
                 <?php endforeach; ?>
             </ol>
+        <?php endif; ?>
+        <?php if ($lacksFile) : ?>
+            <div class="sx-contract-warning" role="status" data-sx-contract-no-file>
+                <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
+                У <?= $isChild ? 'документа' : 'договора'; ?> нет файла: он отмечен отправленным или подписанным, а самого <?= $isChild ? 'документа' : 'договора'; ?> в CRM нет.
+                <?php if ($canAttach) : ?>
+                    <?= Html::a('Прикрепить текст '.($isChild ? 'документа' : 'договора'), Url::to(['/cms/admin-cms-contract/'.ContractService::ACTION_ATTACH, 'pk' => $pk]),
+                        ['data-pjax' => 0, 'class' => 'sx-contract-no-file-link']); ?>
+                <?php endif; ?>
+            </div>
         <?php endif; ?>
         <?php if ($actions) : ?>
             <div class="sx-contract-actions"><?= implode('', $actions); ?></div>

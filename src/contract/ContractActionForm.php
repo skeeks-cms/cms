@@ -279,8 +279,21 @@ class ContractActionForm extends Model
      * has, a file of this window, or the ЭДО document named in it. One short
      * error at the field of the chosen confirmation.
      */
+    /** The window must bring the file of the contract: the contract has none yet (step Д1-15). */
+    public function needsContractFile(): bool
+    {
+        return $this->contract && in_array($this->action, [ContractService::ACTION_SENT, ContractService::ACTION_SIGN_OUR, ContractService::ACTION_SIGN_PARTY], true)
+            && !$this->contract->hasContractFile();
+    }
+
     public function validateSignProof($attribute)
     {
+        // The contract itself first: without its file no signature is marked, whatever confirms it.
+        if ($this->needsContractFile() && !$this->files) {
+            $this->addError($attribute, CmsContract::CONTRACT_FILE_ERROR);
+
+            return;
+        }
         if (!$this->needsProof()) {
             return;
         }

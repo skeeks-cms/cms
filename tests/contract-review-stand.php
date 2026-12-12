@@ -277,7 +277,7 @@ try {
     // ------------------------------------------------------------------ 6
     $section('6. подтверждение подписи не теряется', function () use ($expect, $stand, $row, $admin, $worker, $full, $uniq) {
         $stand->actAs($admin);
-        $signed = $stand->contract(['cms_company_id' => $full->id, 'number' => 'СКАН-'.$uniq, 'status' => CmsContract::STATUS_ACTIVE]);
+        $signed = $stand->contract(['cms_company_id' => $full->id, 'number' => 'СКАН-'.$uniq, 'status' => CmsContract::STATUS_ACTIVE, 'text_file' => false]);
         $scan = (int)$signed->attachFiles([$stand->token('scan.pdf')], CmsContractFile::ROLE_SCAN)[0]->storage_file_id;
         $linked = static fn() => CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$signed->id, 'storage_file_id' => $scan])->exists();
 
@@ -508,11 +508,11 @@ try {
 
     // --------------------------------------------------------------- Д1-6
     $section('Д1-6. понятность карточки: отметка отправки с файлом, шаги черновика, файл из карточки', function () use ($expect, $request, $stand, $admin, $worker, $deal, $hidden, $main, $row, $uniq, $day) {
-        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-'.$uniq]);
+        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-'.$uniq, 'text_file' => false]);
         $pk = ['pk' => (int)$own->id];
         [$code, $card] = $request('cms/admin-cms-contract/view', $pk);
-        $expect($code === '200' && mb_strpos($card, '<ol class="sx-contract-steps"') !== false && mb_strpos($card, 'Приложите файл договора') !== false
-            && mb_strpos($card, 'sx-contract-step sx-contract-step--done') === false, 'карточка черновика показывает три шага, ни один не выполнен');
+        $expect($code === '200' && mb_strpos($card, '<ol class="sx-contract-steps"') !== false && mb_strpos($card, 'Прикрепите текст договора') !== false
+            && mb_strpos($card, 'sx-contract-step sx-contract-step--done') === false, 'карточка черновика показывает три шага, первый — «Прикрепите текст договора», ни один не выполнен');
         $expect(mb_strpos($card, 'admin-cms-contract/attach') !== false && mb_strpos($card, 'в форме договора') === false,
             'блок «Файлы»: кнопка «Прикрепить файл», пустое состояние не отсылает в форму');
         $expect(mb_strpos($card, 'fa-clipboard-check') !== false && mb_strpos($card, 'fa-paper-plane') === false, 'кнопка «Отметить отправку» без значка «самолётик»');
@@ -536,7 +536,7 @@ try {
         $expect(mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2, 'после файла и отметки два шага из трёх выполнены');
 
         // Through ЭДО the document lies at the operator: the operator and the number, no file (owner's decision 11.12.2026).
-        $edo = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-'.$uniq]);
+        $edo = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-'.$uniq, 'text_file' => false]);
         $edoPk = ['pk' => (int)$edo->id];
         $byEdo = ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EDO, 'files' => ''];
         foreach ([CmsContractSend::METHOD_EMAIL => 'почта', CmsContractSend::METHOD_PAPER => 'бумага'] as $method => $label) {
@@ -545,8 +545,18 @@ try {
         }
         $request('cms/admin-cms-contract/sent', $edoPk, ['ContractAction' => $byEdo + ['edo_operator' => '', 'edo_external_id' => 'D-1']]);
         $expect(!CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->exists(), 'POST отметки ЭДО без оператора и без файла: отказ');
+        // Д1-15: no signature without the contract itself; with its text the first signature needs no signed copy.
         $request('cms/admin-cms-contract/sign-our', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
-        $expect((bool)$row($edo)->signed_our_at, 'первая подпись отмечена без файла');
+        $expect(!$row($edo)->signed_our_at, 'Д1-15: POST первой подписи без файла договора — отказ');
+        $request('cms/admin-cms-contract/sent', $edoPk, ['ContractAction' => $byEdo + ['edo_operator' => 'Диадок', 'edo_external_id' => 'D-1', 'sign_our' => '1']]);
+        $expect(!$row($edo)->sent_at && !$row($edo)->signed_our_at && !CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->exists(),
+            'Д1-15: POST отметки ЭДО с оператором и подписью при отправке без файла договора — отказ, ничего не записано');
+        [, $window] = $request('cms/admin-cms-contract/sign-our', $edoPk);
+        $expect(mb_strpos($window, 'Обязательно: у договора нет файла') !== false && mb_strpos($window, 'ContractAction[proof]') === false,
+            'Д1-15: окно подписи без файла договора просит файл');
+        $request('cms/admin-cms-contract/attach', $edoPk, ['ContractAction' => ['files' => [$stand->token('edo-text.docx')]]]);
+        $request('cms/admin-cms-contract/sign-our', $edoPk, ['ContractAction' => ['date' => (string)$day, 'files' => '']]);
+        $expect((bool)$row($edo)->signed_our_at, 'с текстом договора первая подпись отмечается без подписанного экземпляра');
         [, $window] = $request('cms/admin-cms-contract/sign-party', $edoPk);
         $expect(mb_strpos($window, 'ContractAction[proof]') !== false && mb_strpos($window, 'ContractAction[edo_external_id]') !== false
             && mb_strpos($window, 'Обязательно: подпись обеих сторон') === false, 'окно второй подписи: выбор «Чем подтверждается» и поля ЭДО, длинной подсказки нет');
@@ -562,8 +572,8 @@ try {
         $signed = $row($edo);
         $edoSend = $signed->edoDocument();
         $expect($signed->status === CmsContract::STATUS_ACTIVE && $signed->signed_party_at && $edoSend && $edoSend->edo_external_id === $docUrl
-            && (int)CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->count() === 1 && !$signed->getContractFiles()->exists(),
-            'POST второй подписи с ЭДО в окне: договор действует, отправка через ЭДО записана, файлов нет');
+            && (int)CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$edo->id])->count() === 1 && !$signed->getContractFiles()->andWhere(['role' => \skeeks\cms\models\CmsContractFile::SIGNED_ROLES])->exists(),
+            'POST второй подписи с ЭДО в окне: договор действует, отправка через ЭДО записана, подписанного экземпляра нет');
         [, $card] = $request('cms/admin-cms-contract/view', $edoPk);
         $expect(preg_match('~<a [^>]*href="'.preg_quote(\yii\helpers\Html::encode($docUrl), '~').'"[^>]*>~u', $card, $anchor) === 1 && mb_strpos($anchor[0], 'target="_blank"') !== false, 'карточка: ссылка на документ ЭДО в истории отправок — ссылкой в новом окне');
         // The number is optional: the second signature with ЭДО and the operator alone makes the contract active.
@@ -573,14 +583,29 @@ try {
         $request('cms/admin-cms-contract/sign-party', $barePk, ['ContractAction' => ['date' => (string)$day, 'files' => '', 'proof' => 'edo', 'edo_operator' => 'diadoc', 'edo_external_id' => '']]);
         $expect($row($bareEdo)->status === CmsContract::STATUS_ACTIVE && $row($bareEdo)->edoDocument() && $row($bareEdo)->edoDocument()->edo_external_id === null,
             'POST второй подписи с ЭДО и оператором без номера: договор действует');
-        [, $window] = $request('cms/admin-cms-contract/sent', $edoPk);
-        $expect(mb_strpos($window, 'data-sx-send-need="edo"') !== false && mb_strpos($window, 'data-sx-send-need="file"') !== false, 'окно отправки: подсказка у файла зависит от способа');
-        $edoDraft = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-2-'.$uniq]);
+        $edoDraft = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-ЭДО-2-'.$uniq, 'text_file' => false]);
+        [, $window] = $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id]);
+        $expect(mb_strpos($window, 'data-sx-send-need="edo"') !== false && mb_strpos($window, 'data-sx-send-need="file"') !== false
+            && mb_strpos($window, 'приложите текст договора — подписанный экземпляр не нужен') !== false && mb_strpos($window, 'файл прикладывать не обязательно') === false,
+            'Д1-15: окно отправки без файла договора — файл обязателен при любом способе, при ЭДО сказано, что подписанный экземпляр не нужен');
+        // Д1-15: through ЭДО too the contract itself must be in the CRM — the mark is refused, the steps are not done.
         $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id], ['ContractAction' => $byEdo + ['edo_operator' => 'СБИС', 'edo_external_id' => 'S-5']]);
         [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
-        $expect($row($edoDraft)->sent_at && mb_strpos($card, 'Документ в ЭДО: СБИС (Saby) № S-5') !== false && mb_strpos($card, 'Приложите файл договора') === false
-            && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2,
-            'POST отметки ЭДО с номером без файла принят; шаг «файл» в карточке — «Документ в ЭДО: СБИС (Saby) № S-5», выполнен');
+        $expect(!$row($edoDraft)->sent_at && mb_strpos($card, 'Прикрепите текст договора') !== false && mb_strpos($card, 'Документ в ЭДО:') === false
+            && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 0,
+            'Д1-15: POST отметки ЭДО с номером без файла договора — отказ; в карточке первый шаг «Прикрепите текст договора», выполненных шагов нет');
+        $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id], ['ContractAction' => ['files' => [$stand->token('edo-sent.docx')], 'edo_operator' => 'СБИС', 'edo_external_id' => 'S-5'] + $byEdo]);
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
+        $expect($row($edoDraft)->sent_at && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2 && !$row($edoDraft)->roleFileIds(CmsContractFile::ROLE_SIGNED_BOTH),
+            'Д1-15: с файлом договора, приложенным в окне, отметка ЭДО принята — два шага выполнены, подписанный экземпляр не понадобился');
+        // A contract marked before the rule (sent and signed without its file): the card warns, the steps are not done.
+        $legacy = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'БЕЗ-ФАЙЛА-'.$uniq, 'text_file' => false]);
+        \Yii::$app->db->createCommand()->update(CmsContract::tableName(), ['sent_at' => $day, 'send_method' => CmsContractSend::METHOD_EDO, 'signed_our_at' => $day], ['id' => $legacy->id])->execute();
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$legacy->id]);
+        $expect(mb_strpos($card, 'data-sx-contract-no-file') !== false && mb_strpos($card, 'нет файла') !== false && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 0,
+            'Д1-15: прежний договор с отметками без файла — в карточке предупреждение «нет файла», шаги выполненными не показаны');
+        [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
+        $expect(mb_strpos($card, 'data-sx-contract-no-file') === false, 'Д1-15: у договора с файлом предупреждения нет');
         // The operator is chosen from the common list (step Д1-9): a select in the windows, the name in the card.
         [, $window] = $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id]);
         $expect(preg_match('~<select[^>]*name="ContractAction\[edo_operator\]"~u', $window) === 1 && mb_strpos($window, '<option value="diadoc"') !== false
@@ -592,12 +617,12 @@ try {
 
         // A hidden contract: the window and the POST answer as for a missing one, nothing is attached.
         $stand->actAs($admin);
-        $foreign = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $admin->id, 'number' => 'ШАГИ-ЧУЖОЙ-'.$uniq]);
+        $foreign = $stand->contract(['cms_company_id' => $hidden->id, 'worker_id' => $admin->id, 'number' => 'ШАГИ-ЧУЖОЙ-'.$uniq, 'text_file' => false]);
         [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$main->id]);
         $expect(mb_strpos($card, '<ol class="sx-contract-steps"') === false, 'у действующего договора подсказки шагов нет');
-        $child = $stand->contract(['parent_id' => $main->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => 'ШАГИ-ПРИЛ-'.$uniq]);
+        $child = $stand->contract(['parent_id' => $main->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => 'ШАГИ-ПРИЛ-'.$uniq, 'text_file' => false]);
         [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$child->id]);
-        $expect(mb_strpos($card, 'Приложите файл документа') !== false && mb_strpos($card, 'Приложите файл договора') === false, 'у приложения шаги говорят «документ»');
+        $expect(mb_strpos($card, 'Прикрепите текст документа') !== false && mb_strpos($card, 'Прикрепите текст договора') === false, 'у приложения шаги говорят «документ»');
         $stand->actAs($worker);
         [$code] = $request('cms/admin-cms-contract/attach', ['pk' => (int)$foreign->id], ['ContractAction' => ['files' => [$stand->token('foreign.docx')]]]);
         $expect($code === '404' && !$foreign->getContractFiles()->exists(), 'прикрепление к недоступному договору: 404, файла нет');
@@ -605,7 +630,7 @@ try {
 
     // --------------------------------------------------------------- Д1-7
     $section('Д1-7. файлы без выбора вида: форма, карточка, окна', function () use ($expect, $request, $stand, $admin, $worker, $deal, $row, $uniq, $day) {
-        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ВИД-'.$uniq]);
+        $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ВИД-'.$uniq, 'text_file' => false]);
         $pk = ['pk' => (int)$own->id];
         $request('cms/admin-cms-contract/update', $pk, ['CmsContract' => ['number' => $own->number, 'newFiles' => [$stand->token('text.docx')]]]);
         $textIds = $row($own)->roleFileIds(CmsContractFile::ROLE_DRAFT);
@@ -669,7 +694,7 @@ try {
         $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => $edo + ['sign_our' => '1']]);
         $saved = $row($own);
         $expect((int)$saved->sent_at === $day && (int)$saved->signed_our_at === $day && !$saved->signed_party_at && $saved->status === CmsContract::STATUS_DRAFT
-            && (int)CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$own->id])->count() === 1 && !$saved->getContractFiles()->exists(),
+            && (int)CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$own->id])->count() === 1 && !$saved->getContractFiles()->andWhere(['role' => \skeeks\cms\models\CmsContractFile::SIGNED_ROLES])->exists(),
             'POST отправки через ЭДО с галочкой: отправка и наша подпись, без файла');
         [, $card] = $request('cms/admin-cms-contract/view', $pk);
         $expect(mb_strpos($card, 'Дождитесь подписи контрагента в ЭДО и отметьте её') !== false, 'после этого третий шаг — «Дождитесь подписи контрагента в ЭДО и отметьте её»');
@@ -728,8 +753,8 @@ try {
         $expect(preg_match('~<option value="'.(int)$first->id.'" selected~u', $form) === 1 && mb_strpos($form, 'У стороны нет реквизитов') === false, 'форма: единственные реквизиты показаны выбранными, предупреждения нет');
         $request('cms/admin-cms-contract/update', $pk, ['CmsContract' => ['number' => $draft->number, 'newFiles' => '']]);
         $expect((int)$row($draft)->contractor_id === (int)$first->id, 'POST формы без поля реквизитов: единственные подставлены');
-        $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'Q-1', 'files' => '']]);
-        $expect((bool)$row($draft)->sent_at && $row($draft)->contractor_name === 'ООО «Появились»', 'с реквизитами отправка отмечается, стороны зафиксированы');
+        $request('cms/admin-cms-contract/sent', $pk, ['ContractAction' => ['date' => (string)$day, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'Q-1', 'files' => [$stand->token('rekv-text.docx')]]]);
+        $expect((bool)$row($draft)->sent_at && $row($draft)->contractor_name === 'ООО «Появились»', 'с реквизитами и файлом договора отправка отмечается, стороны зафиксированы');
         // Several requisites: a new contract of this side asks to choose.
         $stand->actAs($admin);
         $stand->contractor(['name' => 'ООО «Ещё одни»'], $bare);

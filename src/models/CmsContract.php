@@ -171,7 +171,17 @@ class CmsContract extends ActiveRecord
     const FOREIGN_FILE_ERROR = 'Выберите файл этого договора.';
 
     /** A sending by mail or on paper is marked only with a file: the mark records what exactly was sent. */
-    const SENT_FILE_ERROR = 'Приложите файл договора: отметка фиксирует, что именно отправлено.';
+    const SENT_FILE_ERROR = self::CONTRACT_FILE_ERROR;
+
+    /**
+     * The contract itself must be in the CRM before it is sent or signed (owner's remark 12.12.2026, step Д1-15):
+     * a file of the contract — its text, the sent file, a signed copy or a scan; not «Другое» and not a copy made
+     * before the sides were changed. Through ЭДО too: the operator confirms the signatures, not replaces the file.
+     */
+    const CONTRACT_FILE_ERROR = 'Прикрепите файл договора: без него договор нельзя отправить и подписать.';
+
+    /** The last file of a contract that was sent or signed stays. */
+    const CONTRACT_FILE_KEEP_ERROR = 'Договор отправлен или подписан: последний файл договора удалить нельзя. Сначала прикрепите другой.';
 
     /** A sending through ЭДО always names its operator — with a file too: without one it confirms nothing. */
     const SENT_EDO_ERROR = 'Укажите оператора ЭДО.';
@@ -676,7 +686,8 @@ class CmsContract extends ActiveRecord
             if (!$insert && $this->isAttributeChanged('status', false)) {
                 throw new \yii\base\InvalidCallException('CmsContract: the status is changed only by contract\\ContractService.');
             }
-            if ($insert && $this->status !== self::STATUS_DRAFT && ($this->status !== self::STATUS_ACTIVE || $this->signProofError() || $this->requisitesError())) {
+            if ($insert && $this->status !== self::STATUS_DRAFT
+                && ($this->status !== self::STATUS_ACTIVE || $this->signProofError() || $this->requisitesError() || $this->contractFileError())) {
                 throw new \yii\base\InvalidCallException('CmsContract: a new contract is a draft, or an active one with its confirmation and requisites.');
             }
             // В12: a change of a side needs the columns that mark the earlier confirmations.
@@ -999,6 +1010,68 @@ class CmsContract extends ActiveRecord
         return $this->needsSignProof() && !$this->hasSignProof() ? self::SIGN_PROOF_ERROR : null;
     }
 
+    /**
+     * The contract has a file of the contract itself (step Д1-15): one the
+     * selection sendableFiles() gives — the text, the sent file, a signed
+     * copy or a scan; not «Другое», not a copy made before the sides were
+     * changed. The files of the form being saved (newFiles, fileRoles) are
+     * counted as they will be after it. The one function of the rule: the
+     * form, the windows, the service and the API ask here.
+     */
+    public function hasContractFile(): bool
+    {
+        if (array_filter((array)$this->newFiles, static fn($one) => is_string($one) && $one !== '')
+            && $this->newFilesResolvedRole($this->isNewRecord) !== CmsContractFile::ROLE_OTHER) {
+            return true;
+        }
+        if ($this->isNewRecord) {
+            return false;
+        }
+        $removed = self::fileRemovals($this->fileRoles) ?: [];
+        $query = $this->sendableFiles();
+        if ($removed) {
+            $query->andWhere(['not in', 'storage_file_id', array_keys($removed)]);
+        }
+
+        return $query->exists();
+    }
+
+    /** Why the contract cannot be sent or signed yet; null — it has its file (or the action brings one). */
+    public function contractFileError(bool $hasNewFiles = false): ?string
+    {
+        return $hasNewFiles || $this->hasContractFile() ? null : self::CONTRACT_FILE_ERROR;
+    }
+
+    /** The contract was sent or signed, or acts: what needs the file of the contract. */
+    public function hasContractMarks(): bool
+    {
+        return $this->status !== self::STATUS_DRAFT || $this->sent_at || $this->signed_our_at || $this->signed_party_at;
+    }
+
+    /**
+     * A contract marked as sent or signed without a file of the contract —
+     * written before the rule of step Д1-15. Nothing is repaired: the card
+     * warns, the list has a filter (CmsContractQuery::withoutContractFile()).
+     */
+    public function lacksContractFile(): bool
+    {
+        return !$this->isNewRecord && $this->hasContractMarks() && !$this->sendableFiles()->exists();
+    }
+
+    /**
+     * Whether the files of the form being saved take the last file of the
+     * contract away from a contract that was sent or signed. A contract that
+     * had none (marked before the rule) and a draft never sent are edited freely.
+     */
+    public function losesContractFile(): bool
+    {
+        if ($this->isNewRecord || !$this->hasContractMarks() || !self::fileRemovals($this->fileRoles) || $this->hasContractFile()) {
+            return false;
+        }
+
+        return $this->sendableFiles()->exists();
+    }
+
     public function validateSignProof($attribute)
     {
         if ($error = $this->signProofError()) {
@@ -1006,6 +1079,11 @@ class CmsContract extends ActiveRecord
             $this->addError('newFiles', $error);
         } elseif ($this->losesSignProof()) {
             $this->addError('newFiles', self::SIGN_PROOF_KEEP_ERROR);
+        } elseif ($this->isNewRecord && $this->status === self::STATUS_ACTIVE && !$this->_transition && ($error = $this->contractFileError())) {
+            // Entered as active at once: the signed copy of the form is the contract; a file «Другое» is not.
+            $this->addError('newFiles', $error);
+        } elseif ($this->losesContractFile()) {
+            $this->addError('newFiles', self::CONTRACT_FILE_KEEP_ERROR);
         }
     }
 
@@ -1769,15 +1847,20 @@ class CmsContract extends ActiveRecord
     public function sentFileError(bool $hasNewFiles, ?int $storageFileId, ?string $method = null, $edoOperator = null, $edoExternalId = null): ?string
     {
         // Through ЭДО the operator is required on every path — with a file of the window, with the only file of
-        // the contract and without files (В5): the operator is what the sending is known by. A file is optional.
+        // the contract and without files (В5): the operator is what the sending is known by.
         if ($method === CmsContractSend::METHOD_EDO) {
-            return self::isEdoDocument($edoOperator, $edoExternalId) ? null : self::SENT_EDO_ERROR;
+            if (!self::isEdoDocument($edoOperator, $edoExternalId)) {
+                return self::SENT_EDO_ERROR;
+            }
+
+            // The contract itself must be in the CRM (Д1-15); which of its files went to the operator is not asked.
+            return $this->contractFileError($hasNewFiles || $storageFileId);
         }
         if ($hasNewFiles || $storageFileId || $this->defaultSentFileId()) {
             return null;
         }
 
-        return $this->sendableFiles()->exists() ? self::SENT_FILE_CHOOSE_ERROR : self::SENT_FILE_ERROR;
+        return $this->sendableFiles()->exists() ? self::SENT_FILE_CHOOSE_ERROR : self::CONTRACT_FILE_ERROR;
     }
 
     /**
@@ -1927,6 +2010,7 @@ class CmsContract extends ActiveRecord
         // so its id cannot be commanded by that request.
         $removed = $removals ? CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$this->id, 'storage_file_id' => array_keys($removals)])->all() : [];
         $confirmed = $removed && $this->status !== self::STATUS_DRAFT && $this->hasSignProof();
+        $hadFile = $removed && $this->sendableFiles()->exists();
         // New files first: when the storage fails, nothing has been removed yet (a replaced scan stays).
         if ($newFiles) {
             $this->attachFiles($newFiles, $this->newFilesResolvedRole($event && $event->name === self::EVENT_AFTER_INSERT));
@@ -1944,6 +2028,10 @@ class CmsContract extends ActiveRecord
         // After every change of the files and before any of them is deleted: a signed contract keeps its confirmation.
         if ($confirmed && !$this->hasSignProof()) {
             throw new \yii\base\UserException(self::SIGN_PROOF_KEEP_ERROR);
+        }
+        // …and a contract that was sent or signed keeps a file of the contract (Д1-15).
+        if ($hadFile && $this->hasContractMarks() && !$this->sendableFiles()->exists()) {
+            throw new \yii\base\UserException(self::CONTRACT_FILE_KEEP_ERROR);
         }
         foreach ($removed as $file) {
             \skeeks\cms\contract\ContractFileRemoval::schedule((int)$file->storage_file_id);

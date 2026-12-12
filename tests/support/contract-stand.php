@@ -118,8 +118,18 @@ return new class {
         return $type;
     }
 
+    /** @var int|null the storage file every fixture contract gets as its text (one per run) */
+    private $textFileId;
+
+    /**
+     * A contract of a test. A sending and a signature need the file of the contract itself (step Д1-15), and most
+     * tests are not about it: the fixture gives every contract its text — one stored file shared by the contracts
+     * of the run (the links are rolled back with the test). `'text_file' => false` — a contract without files.
+     */
     public function contract(array $attributes): \skeeks\cms\models\CmsContract
     {
+        $withText = !array_key_exists('text_file', $attributes) || $attributes['text_file'];
+        unset($attributes['text_file']);
         $contract = new \skeeks\cms\models\CmsContract();
         // «Действует» of the form needs a signed copy (contract-states, section 4b): the tests of
         // states and access are not about it, so an active contract is validated as a draft and
@@ -155,8 +165,19 @@ return new class {
             $contract->status = \skeeks\cms\models\CmsContract::STATUS_ACTIVE;
         }
         $contract->setAttributes($marks, false);
+        // An active contract of the fixture is saved as the service does; its file is linked right after.
         if (!$contract->allowTransition(\skeeks\cms\contract\ContractService::instance())->save(false)) {
             throw new RuntimeException('contract is not saved');
+        }
+        if ($withText) {
+            if ($this->textFileId === null) {
+                $this->textFileId = (int)\skeeks\cms\services\TemporaryUploads::store($this->token('fixture-text.docx'))->id;
+            }
+            $file = new \skeeks\cms\models\CmsContractFile(['cms_contract_id' => (int)$contract->id, 'storage_file_id' => $this->textFileId,
+                'role' => \skeeks\cms\models\CmsContractFile::ROLE_DRAFT, 'priority' => 100]);
+            if (!$file->save()) {
+                throw new RuntimeException('contract file: '.json_encode($file->errors, JSON_UNESCAPED_UNICODE));
+            }
         }
 
         return \skeeks\cms\models\CmsContract::findOne((int)$contract->id);

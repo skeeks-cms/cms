@@ -56,6 +56,23 @@ class CmsContractQuery extends CmsActiveQuery
     }
 
     /**
+     * Contracts marked as sent or signed (or not drafts) without a file of the contract itself —
+     * CmsContract::lacksContractFile() in SQL (step Д1-15): written before the rule, shown as a control list.
+     *
+     * @return $this
+     */
+    public function withoutContractFile()
+    {
+        $table = $this->getPrimaryTableName();
+        $files = \skeeks\cms\models\CmsContractFile::find()->select(new \yii\db\Expression('1'))
+            ->andWhere('cms_contract_id = '.$table.'.id')->andWhere(['<>', 'role', \skeeks\cms\models\CmsContractFile::ROLE_OTHER])
+            ->andWhere(\skeeks\cms\models\CmsContractFile::actualCondition());
+
+        return $this->andWhere(['or', ['<>', $table.'.status', \skeeks\cms\models\CmsContract::STATUS_DRAFT], ['not', [$table.'.sent_at' => null]],
+            ['not', [$table.'.signed_our_at' => null]], ['not', [$table.'.signed_party_at' => null]]])->andWhere(['not exists', $files]);
+    }
+
+    /**
      * The number, the name and the INN of the other side (the snapshot, the
      * live contractor of a contract not fixed yet, the company, the name of a
      * person client): every word must match somewhere.
@@ -187,6 +204,8 @@ class CmsContractQuery extends CmsActiveQuery
     const CONTROL_NO_PARTY_SIGN = 'no_party_sign';
     const CONTROL_NO_OUR_COPY = 'no_our_copy';
     const CONTROL_REFUSAL_SOON = 'refusal_soon';
+    /** Marked as sent or signed without a file of the contract itself (written before the rule of step Д1-15). */
+    const CONTROL_NO_FILE = 'no_file';
 
     /** A reminder of the refusal deadline starts this many days before it when the contract does not say. */
     const DEFAULT_REMIND_DAYS = 14;
@@ -199,6 +218,7 @@ class CmsContractQuery extends CmsActiveQuery
             self::CONTROL_NO_OUR_COPY => 'Нет нашего экземпляра',
             self::CONTROL_NO_PARTY_SIGN => 'Нет подписи контрагента',
             self::CONTROL_REFUSAL_SOON => 'Срок отказа близко',
+            self::CONTROL_NO_FILE => 'Нет файла договора',
         ];
     }
 
@@ -212,6 +232,8 @@ class CmsContractQuery extends CmsActiveQuery
      *   (`end_at − notice_days`) is within `remind_days` days and has not passed: with the term through
      *   31.12, notice 10 and remind 7 the last day is 21.12 and the contract is here from 14.12 through
      *   21.12. Zero `remind_days` — only on the last day; zero `notice_days` — the last day of the term.
+     * - no_file       — marked as sent or signed (or not a draft) without a file of the contract itself
+     *   (withoutContractFile(), step Д1-15).
      * Terminated contracts are never in them. An unknown selection gives nothing.
      *
      * @return $this
@@ -237,6 +259,8 @@ class CmsContractQuery extends CmsActiveQuery
                     ['or', ['and', ['not', [$table.'.signed_our_at' => null]], ['not', [$table.'.signed_party_at' => null]]],
                         [$table.'.status' => [CmsContract::STATUS_ACTIVE, CmsContract::STATUS_REFUSAL]]],
                     ['not in', $table.'.id', $copies]]);
+            case self::CONTROL_NO_FILE:
+                return $this->andWhere($alive)->withoutContractFile();
             case self::CONTROL_REFUSAL_SOON:
                 $day = CmsContract::DAY;
                 // The moment the last day to refuse is over: `notice_days` before the term is.

@@ -210,10 +210,10 @@ class ContractService
             }
             $send->storage_file_id = (int)$data['storage_file_id'];
         } elseif ($error = $contract->sentFileError(false, null, (string)$send->method, $send->edo_operator, $send->edo_external_id)) {
-            // The mark names what was sent: a file, or the document at the ЭДО operator (the API too).
+            // The mark names what was sent: a file; through ЭДО — the operator, and the contract has its file (Д1-15).
             throw new ContractException($error);
         } else {
-            // The only file of the contract; a sending through ЭДО with the number may have none.
+            // The only file of the contract; through ЭДО with several files none is named.
             $send->storage_file_id = $contract->defaultSentFileId();
         }
         if (!$send->save()) {
@@ -340,6 +340,10 @@ class ContractService
             $role = $contract->signed_our_at ? CmsContractFile::ROLE_SIGNED_BOTH : CmsContractFile::ROLE_SCAN;
         }
         $contract->attachFiles($files, $role);
+        // The contract itself is in the CRM before any signature (Д1-15): its text, or the signed copy of this mark.
+        if ($error = $contract->contractFileError()) {
+            throw new ContractException($error);
+        }
         // The second signature only with a confirmation; the files of this mark count.
         if ($error = $contract->signProofError()) {
             throw new ContractException($error);

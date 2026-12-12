@@ -1089,16 +1089,18 @@ JS
                     'act.method' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractSend::methods()],
                     'act.edo_operator' => ['class' => SelectField::class, 'items' => \skeeks\cms\edo\EdoOperators::options()],
                     'act.edo_operator_name' => ['elementOptions' => ['placeholder' => 'Как называется оператор']],
-                    'act.edo_external_id' => ['hint' => CmsContract::EDO_DOCUMENT_HINT.' С оператором файл прикладывать не обязательно.'],
+                    'act.edo_external_id' => ['hint' => CmsContract::EDO_DOCUMENT_HINT],
                     // Through ЭДО the signature is put when the document is sent: one action, no signed file.
                     'act.sign_our' => $form->canSignWithSend() ? ['class' => BoolField::class, 'formElement' => BoolField::ELEMENT_CHECKBOX, 'allowNull' => false,
                         'hint' => 'В ЭДО подпись ставится при отправке: печать и скан не нужны. Отметка отправки и наша подпись сохранятся вместе.'] : null,
                     'act.recipient' => ['elementOptions' => ['placeholder' => 'Почта, ФИО или должность получателя']],
                     'act.storage_file_id' => $existing ? ['class' => SelectField::class, 'items' => $existing, 'hint' => 'Или прикрепите отправленный файл ниже.'] : null,
-                    // By mail and on paper a file is needed, through ЭДО the operator and the number are enough.
-                    'files' => $filesField('Отправленный файл', '', trim(($existing ? ''
-                            : Html::tag('span', 'Обязательно: отметка фиксирует, что именно отправлено. ', ['data-sx-send-need' => 'file'])
-                            .Html::tag('span', 'Необязательно: документ лежит у оператора ЭДО. ', ['data-sx-send-need' => 'edo', 'hidden' => true]))
+                    // The contract itself is needed by any way of sending (Д1-15): without a file of the contract the
+                    // field is required — through ЭДО too; the signed copy is what ЭДО does not need.
+                    'files' => $filesField($existing ? 'Отправленный файл' : 'Файл '.($contract->parent_id ? 'документа' : 'договора'), '', trim(($existing ? ''
+                            : Html::tag('span', 'Обязательно: без файла '.($contract->parent_id ? 'документа' : 'договора').' отправка не отмечается. ', ['data-sx-send-need' => 'file'])
+                            .Html::tag('span', 'Обязательно: приложите текст '.($contract->parent_id ? 'документа' : 'договора')
+                                .' — подписанный экземпляр не нужен, он лежит у оператора ЭДО. ', ['data-sx-send-need' => 'edo', 'hidden' => true]))
                         .($contract->snapshot_at ? '' : Html::encode('При первой отправке реквизиты сторон фиксируются в договоре.')))),
                     'act.comment' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 2]],
                 ], static fn($field) => $field !== null);
@@ -1113,6 +1115,15 @@ JS
                         : 'Действующим '.($contract->parent_id ? 'документ' : 'договор').' станет, когда будут отмечены обе подписи.'),
                     'act.date' => $dateField(),
                 ];
+                // Without a file of the contract the window asks for it first (Д1-15): the signed copy attached here is
+                // the contract; nothing else of the window helps, so the choice of a confirmation is not offered yet.
+                if ($form->needsContractFile()) {
+                    return $head + [
+                        'files' => $filesField('Файл '.($contract->parent_id ? 'документа' : 'договора'),
+                            'Обязательно: у '.($contract->parent_id ? 'документа' : 'договора').' нет файла. Приложите подписанный экземпляр или скан'
+                            .' — либо закройте окно и прикрепите текст кнопкой «Прикрепить файл» в карточке.'),
+                    ];
+                }
                 if (!$form->needsProof()) {
                     return $head + [
                         'files' => $filesField('Подписанный экземпляр', $contract->hasEdoSend()
