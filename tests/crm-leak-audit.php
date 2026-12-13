@@ -1230,6 +1230,17 @@ try {
                     }
                 }
             }
+            if (in_array('cms_storage_file_list', $names, true) && $auditVersion) {
+                // The common list of the API: neither the files of the editions nor the generated file (they are the newest files).
+                [$status, $out] = $tool('cms_storage_file_list', ['limit' => 100]);
+                if ($status !== 'ok') {
+                    $broken('MCP cms_storage_file_list (файлы редакций шаблонов, сформированный файл чужого договора)', 'executeTool limit=100', mb_substr((string)$out, 0, 160));
+                } else {
+                    $ids = array_map('intval', array_column($out['items'] ?? [], 'id'));
+                    $hit = array_intersect($ids, [(int)$auditVersion->storage_file_id, (int)$auditOffVersion->storage_file_id, $contractAGenerated]);
+                    $report('MCP cms_storage_file_list (файлы редакций шаблонов, сформированный файл чужого договора)', 'executeTool limit=100', (bool)$hit, $hit ? 'в списке: '.implode(', ', $hit) : '');
+                }
+            }
             if ($contractA && in_array('cms_contract_get', $names, true) && $auditVersion) {
                 // …and the employee's own contract through the API does not carry the values of the marks or the error of a foreign one.
                 [$status, $out] = $tool('cms_contract_get', ['id' => $contractOwn->id]);
