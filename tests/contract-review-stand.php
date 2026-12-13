@@ -25,6 +25,20 @@ use skeeks\cms\models\CmsDeal;
 use skeeks\cms\models\CmsStorageFile;
 use skeeks\cms\services\TemporaryUploads;
 
+/**
+ * The first step of a draft card: «Прикрепите текст договора», or «Сформируйте файл договора» when the kind of the
+ * contract has a template on this stand (step Д2-2). The checks of Д1 are about the steps, not about the templates
+ * somebody keeps on the stand, so they ask the same rule as the card.
+ */
+function contractReviewFirstStep(CmsContract $contract): string
+{
+    $contract = CmsContract::findOne((int)$contract->id);
+    $offered = \skeeks\cms\models\CmsContractTemplate::ready() && \skeeks\cms\contract\template\ContractGenerator::instance()->isOffered($contract)
+        && \skeeks\cms\models\CmsContractTemplate::forContract($contract);
+
+    return $offered ? 'Сформируйте файл договора' : 'Прикрепите текст договора';
+}
+
 $fails = [];
 $checks = 0;
 $expect = static function (bool $condition, string $message) use (&$fails, &$checks): void {
@@ -511,8 +525,9 @@ try {
         $own = $stand->contract(['cms_company_id' => $deal->id, 'number' => 'ШАГИ-'.$uniq, 'text_file' => false]);
         $pk = ['pk' => (int)$own->id];
         [$code, $card] = $request('cms/admin-cms-contract/view', $pk);
-        $expect($code === '200' && mb_strpos($card, '<ol class="sx-contract-steps"') !== false && mb_strpos($card, 'Прикрепите текст договора') !== false
-            && mb_strpos($card, 'sx-contract-step sx-contract-step--done') === false, 'карточка черновика показывает три шага, первый — «Прикрепите текст договора», ни один не выполнен');
+        $expect($code === '200' && mb_strpos($card, '<ol class="sx-contract-steps"') !== false && mb_strpos($card, contractReviewFirstStep($own)) !== false
+            && mb_strpos($card, 'sx-contract-step sx-contract-step--done') === false,
+            'карточка черновика показывает три шага, первый — «'.contractReviewFirstStep($own).'», ни один не выполнен');
         $expect(mb_strpos($card, 'admin-cms-contract/attach') !== false && mb_strpos($card, 'в форме договора') === false,
             'блок «Файлы»: кнопка «Прикрепить файл», пустое состояние не отсылает в форму');
         $expect(mb_strpos($card, 'fa-clipboard-check') !== false && mb_strpos($card, 'fa-paper-plane') === false, 'кнопка «Отметить отправку» без значка «самолётик»');
@@ -591,9 +606,9 @@ try {
         // Д1-15: through ЭДО too the contract itself must be in the CRM — the mark is refused, the steps are not done.
         $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id], ['ContractAction' => $byEdo + ['edo_operator' => 'СБИС', 'edo_external_id' => 'S-5']]);
         [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
-        $expect(!$row($edoDraft)->sent_at && mb_strpos($card, 'Прикрепите текст договора') !== false && mb_strpos($card, 'Документ в ЭДО:') === false
+        $expect(!$row($edoDraft)->sent_at && mb_strpos($card, contractReviewFirstStep($edoDraft)) !== false && mb_strpos($card, 'Документ в ЭДО:') === false
             && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 0,
-            'Д1-15: POST отметки ЭДО с номером без файла договора — отказ; в карточке первый шаг «Прикрепите текст договора», выполненных шагов нет');
+            'Д1-15: POST отметки ЭДО с номером без файла договора — отказ; в карточке первый шаг «'.contractReviewFirstStep($edoDraft).'», выполненных шагов нет');
         $request('cms/admin-cms-contract/sent', ['pk' => (int)$edoDraft->id], ['ContractAction' => ['files' => [$stand->token('edo-sent.docx')], 'edo_operator' => 'СБИС', 'edo_external_id' => 'S-5'] + $byEdo]);
         [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$edoDraft->id]);
         $expect($row($edoDraft)->sent_at && mb_substr_count($card, 'sx-contract-step sx-contract-step--done') === 2 && !$row($edoDraft)->roleFileIds(CmsContractFile::ROLE_SIGNED_BOTH),
