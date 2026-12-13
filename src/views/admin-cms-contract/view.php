@@ -100,7 +100,8 @@ foreach ([
 // The file from a template (Д2-2): offered while the contract is a draft without marks and its kind has a template.
 $generator = ContractGenerator::instance();
 $templatesReady = \skeeks\cms\models\CmsContractTemplate::ready();
-$canGenerate = $templatesReady && $generator->can($model);
+// Without the library (it is optional) neither the button nor the step is shown.
+$canGenerate = $templatesReady && $generator->isOffered($model);
 $hasTemplates = $canGenerate && (bool)\skeeks\cms\models\CmsContractTemplate::forContract($model);
 $generation = $templatesReady ? $generator->state($model) : ['status' => ContractGenerator::STATUS_NONE, 'at' => null, 'error' => null, 'version' => null, 'stale' => false];
 $generatedFiles = $templatesReady ? $generator->generatedFiles($model) : [];
@@ -521,7 +522,10 @@ CSS
                     <tbody>
                     <?php foreach ($sends as $send) : ?>
                         <tr>
-                            <td><?= Html::encode($date($send->sent_at)); ?><?= $send->isStale ? '<div>'.$staleMark.'</div>' : ''; ?></td>
+                            <td><?= Html::encode($date($send->sent_at)); ?><?= $send->isStale ? '<div>'.$staleMark.'</div>' : ''; ?><?= $send->isRecalled
+                                    ? '<div>'.Html::tag('span', 'отозвана', ['class' => 'sx-status sx-status--warning', 'data-sx-contract-send-recalled' => (int)$send->id, 'data-toggle' => 'tooltip',
+                                        'title' => 'Договор возвращён в работу до подписей '.Yii::$app->formatter->asDate((int)$send->recalled_at, 'php:d.m.Y').': эта отправка не считается']).'</div>'
+                                    : ''; ?></td>
                             <td>
                                 <?= Html::encode($send->methodName); ?>
                                 <?php if ($send->method === CmsContractSend::METHOD_EDO && ($send->edo_operator || $send->edo_external_id)) : ?>

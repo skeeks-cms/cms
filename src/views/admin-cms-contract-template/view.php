@@ -71,9 +71,9 @@ CSS
                     : Html::tag('span', 'Выключен', ['class' => 'sx-status']); ?></dd></div>
         </dl>
         <?php if (!DocxTemplate::available()) : ?>
-            <div class="sx-contract-warning" role="status">
+            <div class="sx-contract-warning" role="status" data-sx-contract-no-library>
                 <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
-                <?= Html::encode('Редакции можно загружать и проверять, но сформировать по ним файл договора пока нельзя. '.DocxTemplate::NO_LIBRARY_ERROR); ?>
+                <?= Html::encode(DocxTemplate::NO_LIBRARY_NOTICE); ?>
             </div>
         <?php endif; ?>
     </section>

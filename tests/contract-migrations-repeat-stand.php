@@ -543,6 +543,105 @@ try {
     $error = $harness->run($db, $templateClass, 'safeUp');
     $expect($error === null && $harness->snapshot($db, $templateTables) === $templateSchema && $templateReady() === true,
         'Д2-2: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
+
+    // ============ Д2-2а: the gender of the signer (a contractor and both sides of the snapshot) and the mark of a
+    // recalled sending (m261213_160000) — every interruption point, the readiness on each intermediate schema, a
+    // rollback with data.
+    $stepClass = 'm261213_160000__alter_tables__cms_contract_signer_gender_send_recall';
+    require_once dirname(__DIR__).'/src/migrations/'.$stepClass.'.php';
+    $stepTables = ['cms_contractor', 'cms_contract', 'cms_contract_send'];
+    // The copy of `cms_contractor` is made LIKE the stand table, which may have the column already.
+    if ($db->getTableSchema('cms_contractor', true)->getColumn('signer_gender')) {
+        $db->createCommand()->dropColumn('cms_contractor', 'signer_gender')->execute();
+    }
+    $sendClass = \skeeks\cms\models\CmsContractSend::class;
+    $stepCaches = [[new ReflectionProperty($contractorClass, '_signerGenderColumn'), null], [new ReflectionProperty($contractClass, '_snapshotSignerGender'), null],
+        [new ReflectionProperty($contractClass, '_columns'), []]];
+    foreach ($stepCaches as [$cache]) {
+        $cache->setAccessible(true);
+    }
+    // [the field of a contractor, the snapshot keeps it, it is a field of the snapshot, a sending may be recalled]
+    $stepReady = static function () use ($db, $stepCaches, $signerCaches, $contractorClass, $contractClass, $sendClass): array {
+        $db->getSchema()->refresh();
+        foreach ($signerCaches as $cache) {
+            $cache->setValue(null, null);
+        }
+        foreach ($stepCaches as [$cache, $empty]) {
+            $cache->setValue(null, $empty);
+        }
+
+        return [$contractorClass::hasSignerGenderColumn(), $contractClass::contractorSnapshotHasSignerGender(),
+            in_array('signer_gender', $contractClass::contractorSnapshotFields(), true), $sendClass::hasRecallColumn()];
+    };
+    $stepHas = static function () use ($db): array {
+        $contract = $db->getTableSchema('cms_contract', true);
+
+        return [(int)(bool)$db->getTableSchema('cms_contractor', true)->getColumn('signer_gender'),
+            (int)(bool)$contract->getColumn('our_contractor_signer_gender') + (int)(bool)$contract->getColumn('contractor_signer_gender'),
+            (int)(bool)$db->getTableSchema('cms_contract_send', true)->getColumn('recalled_at')];
+    };
+    $expect($stepReady() === [false, false, false, false] && $signerReady() === [true, true, true],
+        'Д2-2а: до миграции рода подписанта и отметки отзыва нет — поля не готовы; подписант Д2-1 при этом готов');
+    $harness->check($db, $stepClass, $stepTables, $expect);
+    $service = new \skeeks\cms\contract\ContractService();
+    $seen = ['contractor only' => false, 'half snapshot' => false, 'no recall' => false];
+    $consistent = true;
+    $partialChecked = false;
+    for ($limit = 2; $limit < 40; $limit++) {
+        $harness->run($db, $stepClass, 'safeDown');
+        if ($harness->run($db, $stepClass, 'safeUp', $limit) === null) {
+            break;
+        }
+        [$contractorColumn, $snapshotColumns, $recallColumn] = $stepHas();
+        $state = $stepReady();
+        $consistent = $consistent && $state === [$contractorColumn === 1, $snapshotColumns === 2, $snapshotColumns === 2, $recallColumn === 1];
+        $seen['contractor only'] = $seen['contractor only'] || ($contractorColumn === 1 && $snapshotColumns === 0);
+        $seen['half snapshot'] = $seen['half snapshot'] || $snapshotColumns === 1;
+        $seen['no recall'] = $seen['no recall'] || ($snapshotColumns === 2 && $recallColumn === 0);
+        if (!$partialChecked && $snapshotColumns === 1) {
+            // The code on that schema: the contractor has the field, the snapshot is the one of Д2-1, and a sent
+            // draft is not returned to work — the sendings are read as before.
+            $partialChecked = true;
+            $partial = new $contractorClass(['signer_gender' => 'female']);
+            $ruleAttributes = array_merge(...array_map(static fn($rule) => (array)$rule[0], $partial->rules()));
+            $statusBefore = (new yii\db\Query())->select('status')->from('cms_contract')->where(['id' => $snapshotId])->scalar($db);
+            $db->createCommand()->update('cms_contract', ['status' => 'draft', 'sent_at' => 1765324800], ['id' => $snapshotId])->execute();
+            $partialContract = $contractClass::findOne($snapshotId);
+            $expect(in_array('signer_gender', $ruleAttributes, true) && !array_key_exists('signer_gender', $contractClass::contractorSnapshotValues($partial))
+                && $contractClass::contractorSnapshotSignerFields() === $signerFields && $partialContract !== null && !$service->recallsSend($partialContract)
+                && $service->denyReason('reopen', $partialContract) === 'Договор уже в работе.' && !array_key_exists('recalled_at', $sendClass::actualCondition())
+                && \skeeks\cms\contract\template\ContractTags::sideValues('party', $partialContract->getPartyRequisites())['party.acting'] === 'действующего',
+                'Д2-2а: на промежуточной схеме (род есть у контрагента, в снимке — одна колонка из двух, отметки отзыва нет) снимок — прежний, '
+                .'отправленный черновик в работу не возвращается, слово во фразе — «действующего»');
+            $db->createCommand()->update('cms_contract', ['status' => $statusBefore, 'sent_at' => null], ['id' => $snapshotId])->execute();
+        }
+    }
+    $expect($consistent && !in_array(false, $seen, true) && $partialChecked,
+        'Д2-2а: на каждой промежуточной схеме готовность равна тому, что есть в базе: род в снимке — только с обеими колонками, отзыв — только со своей ('
+        .json_encode($seen).')');
+    $error = $harness->run($db, $stepClass, 'safeUp');
+    $expect($error === null && $stepReady() === [true, true, true, true], 'Д2-2а: после полного up род подписанта и отзыв отправки готовы'.($error ? ' — '.$error : ''));
+    $stepSchema = $harness->snapshot($db, $stepTables);
+    $stepRefused = static function (string $what, string $label) use ($harness, $db, $stepClass, $stepTables, $stepSchema, $expect) {
+        $error = $harness->run($db, $stepClass, 'safeDown');
+        $expect($error !== null && mb_strpos($error, 'Откат невозможен') !== false && mb_strpos($error, $label) !== false
+            && $harness->snapshot($db, $stepTables) === $stepSchema, 'Д2-2а: '.$what.' — откат отклонён, схема не тронута'.($error ? '' : ' (отказа не было)'));
+    };
+    $db->createCommand()->update('cms_contractor', ['signer_gender' => 'female'], ['id' => $signerContractorId])->execute();
+    $stepRefused('род подписанта у контрагента', 'cms_contractor.signer_gender');
+    $db->createCommand()->update('cms_contractor', ['signer_gender' => null], ['id' => $signerContractorId])->execute();
+    $db->createCommand()->update('cms_contract', ['our_contractor_signer_gender' => 'male'], ['id' => $snapshotId])->execute();
+    $stepRefused('род подписанта в снимке договора', 'cms_contract.our_contractor_signer_gender');
+    $db->createCommand()->update('cms_contract', ['our_contractor_signer_gender' => null], ['id' => $snapshotId])->execute();
+    $db->createCommand()->insert('cms_contract_send', ['cms_contract_id' => $snapshotId, 'sent_at' => 1765324800, 'method' => 'email', 'recalled_at' => 1765411200])->execute();
+    $stepRefused('отозванная отправка', 'cms_contract_send.recalled_at');
+    $db->createCommand()->delete('cms_contract_send', ['cms_contract_id' => $snapshotId])->execute();
+    $error = $harness->run($db, $stepClass, 'safeDown');
+    $expect($error === null && $stepReady() === [false, false, false, false] && $signerReady() === [true, true, true],
+        'Д2-2а: откат без данных убирает колонки; подписант Д2-1 остаётся'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $stepClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, $stepTables) === $stepSchema && $stepReady() === [true, true, true, true],
+        'Д2-2а: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();

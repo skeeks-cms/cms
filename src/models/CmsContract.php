@@ -128,7 +128,7 @@ class CmsContract extends ActiveRecord
             $schema = static::getDb()->getTableSchema(static::tableName());
             $needed = [];
             foreach ([self::SNAPSHOT_OUR, self::SNAPSHOT_PARTY] as $prefix) {
-                foreach (static::contractorSnapshotSignerFields() as $field) {
+                foreach (static::contractorSnapshotSignerBaseFields() as $field) {
                     $needed[] = $prefix.'_'.$field;
                 }
             }
@@ -136,6 +136,23 @@ class CmsContract extends ActiveRecord
         }
 
         return self::$_snapshotSigner;
+    }
+
+    /** @var bool|null */
+    private static $_snapshotSignerGender;
+
+    /**
+     * The snapshot keeps the gender of the signer when the column of both
+     * sides is there (m261213_160000) — and the signer itself is kept.
+     */
+    public static function contractorSnapshotHasSignerGender(): bool
+    {
+        if (self::$_snapshotSignerGender === null) {
+            self::$_snapshotSignerGender = static::contractorSnapshotHasSigner()
+                && self::hasColumn(self::SNAPSHOT_OUR.'_signer_gender') && self::hasColumn(self::SNAPSHOT_PARTY.'_signer_gender');
+        }
+
+        return self::$_snapshotSignerGender;
     }
 
     /** A day of a term: `end_at` is its last day, the term is over when the next day begins. */

@@ -546,6 +546,18 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д2-2а (13.12.2026, the owner's answers to the questions of Д2-2; m261213_160000). The gender of the signer:
+`cms_contractor.signer_gender` and the same of both sides in the snapshot (`CmsContractor::hasSignerGenderColumn()`,
+`CmsContract::contractorSnapshotHasSignerGender()`), `signerActingWord()` — «действующей» for `female`, «действующего»
+otherwise; the mark `<side>.acting` and the phrase `<side>.intro`; never guessed (not by DaData, not by the patronymic); not
+told — a warning of «чего не хватает». A sent draft without any signature is returned to work
+(`ContractService::recallsSend()`, still an administrator): its sendings get `cms_contract_send.recalled_at`
+(`CmsContractSend::actualCondition()` leaves them out, `isRecalled`), the summary and the snapshot are cleared, the feed entry
+is `ContractFeed::TYPE_SEND_RECALLED`; with a signature the rule of Д1 stays. `phpoffice/phpword` is `suggest`, not `require`:
+without it `ContractGenerator::isOffered()` hides the button and the step of the card, the templates section shows
+`DocxTemplate::NO_LIBRARY_NOTICE`, a direct request is refused as before; `DocxTemplate::zipAvailable()` guards `ZipArchive`.
+An empty date of a contract stays a warning (owner's decision).
+
 Step Д2-2 (13.12.2026). Templates of contracts and the file generated from a template (m261213_120000; the contract —
 skill `references/crm-contract-templates.md`): `CmsContractTemplate` / `CmsContractTemplateVersion` (an edition is never changed),
 the section `AdminCmsContractTemplateController` under the permission `CmsContractTemplate::PERMISSION` (`rbac/init` after the

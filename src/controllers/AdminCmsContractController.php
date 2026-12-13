@@ -1358,6 +1358,16 @@ JS
                 // The replaced contract is told about without its number: the employee may not see it.
                 $replacedOld = !$contract->parent_id && $contract->replaces_contract_id && CmsContract::hasColumn('replaced_end_at')
                     && CmsContract::find()->andWhere(['id' => (int)$contract->replaces_contract_id])->andWhere(['not', ['replaced_end_at' => null]])->exists();
+                // A sent draft nobody signed (Д2-2а): the return is a recall of its sending.
+                if (ContractService::instance()->recallsSend($contract)) {
+                    return [
+                        $note('Отправка будет отмечена отозванной: запись о ней и её файл останутся в истории отправок, а '.($contract->parent_id ? 'документ' : 'договор')
+                            .' снова будет считаться неотправленным. Зафиксированные реквизиты сторон будут сняты.'),
+                        $note('После этого файл можно изменить или сформировать заново и отправить ещё раз — новая отправка запишется отдельной строкой. '
+                            .'CRM контрагенту ничего не сообщает: если письмо или документ в ЭДО уже ушли, предупредите его сами.'),
+                        ['class' => HtmlBlock::class, 'content' => Html::activeHiddenInput($form, 'comment')],
+                    ];
+                }
 
                 return array_filter([
                     $note('Договор снова станет черновиком: отметки подписей, отказа и расторжения будут сняты, стороны можно будет исправить. История отправок и файлы останутся.'),

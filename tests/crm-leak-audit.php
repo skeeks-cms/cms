@@ -359,7 +359,7 @@ try {
     // appendix of the administrator. The related contracts must not be named to him anywhere.
     $contractAddendum = $contractAppendix = null;
     $contractAFile = $contractOwnFile = 0;
-    $contractALog = $contractOwnLog = null;
+    $contractALog = $contractOwnLog = $contractARecallLog = null;
     if ($contractA) {
         // Д1-12: the marks of the contracts in the journal — of the administrator's one (the document of ЭДО, the
         // recipient) and of the employee's own one with the id of the contract it replaced in its data.
@@ -369,6 +369,14 @@ try {
             'Заменил прежний договор', ['other_contract_id' => (int)$contractA->id]);
         $db->createCommand()->insert(\skeeks\cms\models\CmsContractSend::tableName(), ['cms_contract_id' => (int)$contractA->id, 'sent_at' => time() - 86400 * 20,
             'method' => \skeeks\cms\models\CmsContractSend::METHOD_EDO, 'edo_operator' => 'Диадок', 'edo_external_id' => 'audit-'.$uniq, 'created_at' => time()])->execute();
+        // Д2-2а: an earlier sending of the administrator's contract was recalled (the contract was returned to work before
+        // the signatures) — the row of the history with the mark and the entry «Отправка договора отозвана» in the journal.
+        if (\skeeks\cms\models\CmsContractSend::hasRecallColumn()) {
+            $db->createCommand()->insert(\skeeks\cms\models\CmsContractSend::tableName(), ['cms_contract_id' => (int)$contractA->id, 'sent_at' => time() - 86400 * 40,
+                'method' => \skeeks\cms\models\CmsContractSend::METHOD_EMAIL, 'recipient' => 'audit-'.$uniq, 'recalled_at' => time() - 86400 * 39, 'created_at' => time()])->execute();
+            $contractARecallLog = \skeeks\cms\contract\ContractFeed::write($contractA, \skeeks\cms\contract\ContractFeed::TYPE_SEND_RECALLED,
+                'Отправка отозвана (был отправлен '.CmsContract::formatDay(time() - 86400 * 40).'): возвращён в работу до подписей', ['recalled_sends' => 1, 'sent_at' => time() - 86400 * 40]);
+        }
         $child = static function (CmsContract $parent, string $kind, string $what, string $tag, int $workerId) use ($name, $uniq, $admin) {
             $model = new CmsContract(['cms_site_id' => (int)$parent->cms_site_id, 'cms_company_id' => $parent->cms_company_id, 'cms_user_id' => $parent->cms_user_id,
                 'cms_contract_type_id' => (int)$parent->cms_contract_type_id, 'parent_id' => (int)$parent->id, 'child_kind' => $kind,
@@ -1278,6 +1286,11 @@ try {
                 'cms_log_list (поиск по номеру договора)' => ['cms_log_list', ['q' => (string)$contractA->number]],
                 'cms_log_list (поиск по документу ЭДО)' => ['cms_log_list', ['q' => 'audit-'.$uniq]],
                 'cms_log_get (запись чужого договора)' => ['cms_log_get', ['id' => (int)$contractALog->id]],
+            ] + ($contractARecallLog ? [
+                // Д2-2а: the entry about a recalled sending of a hidden contract — by its type and by its id.
+                'cms_log_list (тип «Отправка договора отозвана»)' => ['cms_log_list', ['log_type' => $feedTypes::TYPE_SEND_RECALLED, 'cms_company_id' => (int)$A->id]],
+                'cms_log_get (запись об отзыве отправки чужого договора)' => ['cms_log_get', ['id' => (int)$contractARecallLog->id]],
+            ] : []) + [
                 // Д1-14: the history of the client reads the same feed.
                 'cms_crm_history_get (отметки чужого договора)' => ['cms_crm_history_get', ['record_type' => 'company', 'record_id' => (int)$A->id, 'limit' => 100]],
             ];

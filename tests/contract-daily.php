@@ -273,8 +273,17 @@ try {
     $stillTold = $sentDraft(ContractDaily::UNSIGNED_WINDOW_DAYS - 7);
     $parentOfChild = $contract([]);
     $sentChild = $sentDraft(10, ['parent_id' => $parentOfChild->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'number' => 'ДС-7']);
+    // Д2-2а: a sent contract nobody signed was returned to work — its sending is recalled, nothing reminds of it.
+    $recalledSent = $sentDraft(ContractDaily::UNSIGNED_WINDOW_DAYS - 7);
+    $stand->actAs($admin);
+    $recalledInList = CmsContract::find()->control(\skeeks\cms\models\queries\CmsContractQuery::CONTROL_SENT_UNSIGNED, $run)->andWhere(['id' => (int)$recalledSent->id])->exists();
+    $service->reopen(CmsContract::findOne((int)$recalledSent->id));
     $stand->actAs(null);
     $daily->run($run);
+    $stand->check($recalledInList && count($notes($recalledSent, 'contract.unsigned')) === 0 && !CmsContract::findOne((int)$recalledSent->id)->sent_at
+        && !CmsContract::find()->control(\skeeks\cms\models\queries\CmsContractQuery::CONTROL_SENT_UNSIGNED, $run)->andWhere(['id' => (int)$recalledSent->id])->exists()
+        && count($feed($recalledSent, ContractFeed::TYPE_SEND_RECALLED)) === 1,
+        'Д2-2а: отправка отозвана (договор возвращён в работу до подписей): «отправлен и не подписан» не напоминает, из списка контроля договор ушёл');
     $stand->check(count($notes($forgotten, 'contract.unsigned')) === 0, 'давно отправленный и не подписанный договор больше не напоминает (остаётся в списке контроля)');
     $stand->check(CmsContract::find()->control(\skeeks\cms\models\queries\CmsContractQuery::CONTROL_SENT_UNSIGNED, $run)->andWhere(['id' => (int)$forgotten->id])->exists(),
         'в списке «Отправлены, не подписаны» он остаётся');
@@ -282,7 +291,14 @@ try {
     $childNotes = $notes($sentChild, 'contract.unsigned');
     $stand->check(count($childNotes) === 1 && mb_strpos((string)$childNotes[0]->name, 'Дополнительное соглашение') !== false && mb_strpos((string)$childNotes[0]->name, 'ДС-7') !== false,
         'отправленное доп. соглашение напоминает о себе своим названием, а не словом «Договор»');
-} finally {
+} catch (\Throwable $e) {
+    // A failed check is told as it is, not as «Headers already sent» of the error handler.
+    echo get_class($e).': '.$e->getMessage().' ('.$e->getFile().':'.$e->getLine().")\n";
     $transaction->rollBack();
+    exit(1);
+} finally {
+    if ($transaction->isActive) {
+        $transaction->rollBack();
+    }
 }
 echo 'OK contract-daily ('.$stand->checks." checks)\n";

@@ -12,6 +12,7 @@ use skeeks\cms\backend\actions\BackendModelViewAction;
 use skeeks\cms\backend\controllers\BackendModelStandartController;
 use skeeks\cms\backend\grid\BackendEntityLinkColumn;
 use skeeks\cms\contract\template\ContractTemplateVersionForm;
+use skeeks\cms\contract\template\DocxTemplate;
 use skeeks\cms\models\CmsContract;
 use skeeks\cms\models\CmsContractor;
 use skeeks\cms\models\CmsContractTemplate;
@@ -62,6 +63,14 @@ class AdminCmsContractTemplateController extends BackendModelStandartController
     {
         $actions = ArrayHelper::merge(parent::actions(), [
             'index' => [
+                // The library is optional: who manages templates sees that the generation is off and what to install.
+                'on beforeRender' => static function (Event $event) {
+                    if (!DocxTemplate::available()) {
+                        $event->content = Html::tag('div',
+                            '<i class="fas fa-exclamation-triangle" aria-hidden="true"></i> '.Html::encode(DocxTemplate::NO_LIBRARY_NOTICE),
+                            ['class' => 'alert alert-warning', 'role' => 'status', 'data-sx-contract-no-library' => 1]);
+                    }
+                },
                 'emptyState' => [
                     'title' => 'Шаблонов договоров пока нет',
                     'description' => 'Шаблон — документ Word с метками вида ${party.name}: по нему CRM формирует файл договора. Добавьте шаблон и загрузите его редакцию.',

@@ -89,6 +89,24 @@ try {
         && $v['party.emails'] === 'docs@romashka.test, buh@romashka.test' && $v['party.kpp'] === '770001001',
         'организация: подписант и должность в двух падежах, основание, почты — отдельными метками');
 
+    // Д2-2а: «действующего» / «действующей» by the gender of the signer; nothing is guessed from the name.
+    $woman = ['signer_name' => 'Орлова Анна Викторовна', 'signer_name_genitive' => 'Орловой Анны Викторовны'];
+    $female = ContractTags::sideValues('party', array_merge($org, $woman, ['signer_gender' => CmsContractor::SIGNER_GENDER_FEMALE]));
+    $stand->check($female['party.intro'] === 'Общество с ограниченной ответственностью «Ромашка», ОГРН 1027700000001, ИНН 7700000001, '
+        .'в лице генерального директора Орловой Анны Викторовны, действующей на основании Устава' && $female['party.acting'] === 'действующей',
+        'Д2-2а: род подписанта «женский» — во фразе преамбулы «действующей», метка слова — «действующей»');
+    $male = ContractTags::sideValues('party', array_merge($org, ['signer_gender' => CmsContractor::SIGNER_GENDER_MALE]));
+    $stand->check($male['party.acting'] === 'действующего' && mb_strpos($male['party.intro'], ', действующего на основании Устава') !== false,
+        'Д2-2а: род «мужской» — «действующего»');
+    $untold = ContractTags::sideValues('party', array_merge($org, $woman));
+    $stand->check($v['party.acting'] === 'действующего' && $untold['party.acting'] === 'действующего' && mb_strpos($untold['party.intro'], 'Викторовны, действующего на основании') !== false
+        && ContractTags::sideValues('party', array_merge($org, ['signer_gender' => 'иное']))['party.acting'] === 'действующего',
+        'Д2-2а: род не указан — «действующего», по отчеству род не угадывается; неизвестное значение — тоже «действующего»');
+    $stand->check(in_array('party.acting', ContractTags::names(), true) && in_array('our.acting', ContractTags::names(), true)
+        && mb_strpos(ContractTags::catalog()['Контрагент']['party.acting'], '«действующей»') !== false
+        && mb_strpos(ContractTags::catalog()['Контрагент']['party.intro'], 'действующей') !== false,
+        'Д2-2а: метка слова есть у обеих сторон и описана в памятке; описание фразы преамбулы говорит о роде');
+
     $noSigner = ContractTags::sideValues('party', array_merge($org, ['signer_name' => '', 'signer_name_genitive' => '', 'signer_position' => '',
         'signer_position_genitive' => '', 'signer_basis' => '']));
     $stand->check($noSigner['party.intro'] === 'Общество с ограниченной ответственностью «Ромашка», ОГРН 1027700000001, ИНН 7700000001'
@@ -113,6 +131,11 @@ try {
         'signer_position_genitive' => 'представителя', 'signer_basis' => 'доверенности № 5 от 01.02.2026']));
     $stand->check(mb_strpos($agent['party.intro'], 'в лице представителя Сидорова Сидора Сидоровича, действующего на основании доверенности № 5 от 01.02.2026') !== false,
         'ИП с представителем по доверенности: «в лице …» есть');
+    $agentWoman = ContractTags::sideValues('party', array_merge($ip, ['signer_name' => 'Орлова Анна Викторовна', 'signer_name_genitive' => 'Орловой Анны Викторовны',
+        'signer_position_genitive' => 'представителя', 'signer_basis' => 'доверенности № 5 от 01.02.2026', 'signer_gender' => CmsContractor::SIGNER_GENDER_FEMALE]));
+    $stand->check(mb_strpos($agentWoman['party.intro'], 'в лице представителя Орловой Анны Викторовны, действующей на основании доверенности № 5 от 01.02.2026') !== false
+        && mb_strpos(ContractTags::sideValues('party', array_merge($ip, ['signer_gender' => CmsContractor::SIGNER_GENDER_FEMALE]))['party.intro'], 'действующ') === false,
+        'Д2-2а: представитель ИП — женщина: «действующей»; ИП без представителя слова «действующ…» в преамбуле не имеет');
 
     $stand->check(ContractTags::dateText('2026-12-10') === '10 декабря 2026 г.' && ContractTags::date('2026-12-10') === '10.12.2026'
         && ContractTags::dateText(null) === '' && ContractTags::date('') === '', 'дата: «10.12.2026» и «10 декабря 2026 г.», пустая — пустая строка');
@@ -150,6 +173,13 @@ try {
     $contract = CmsContract::findOne((int)$contract->id);
     $stand->check(empty($contract->getPartyRequisites()['is_snapshot']) && ContractTags::values($contract)['party.signer_genitive'] === 'Орлова О. О.',
         'без снимка: исправленный подписант контрагента сразу в значениях');
+    // Д2-2а: the gender is read with the rest of the signer — from the live contractor before the first sending.
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => CmsContractor::SIGNER_GENDER_FEMALE], ['id' => (int)$party->id])->execute();
+    $contract = CmsContract::findOne((int)$contract->id);
+    $values = ContractTags::values($contract);
+    $stand->check($values['party.acting'] === 'действующей' && mb_strpos($values['party.intro'], ', действующей на основании Устава') !== false
+        && $values['our.acting'] === 'действующего' && mb_strpos($values['our.intro'], ', действующего на основании Устава') !== false,
+        'Д2-2а: значения договора — род подписанта контрагента из текущих реквизитов, у нашей стороны род не указан');
     // The sending fixes the snapshot: a later change of the contractor does not reach the values.
     ContractService::instance()->markSent($contract, ['sent_at' => CmsContract::today(), 'method' => CmsContractSend::METHOD_PAPER]);
     $db->createCommand()->update('{{%cms_contractor}}', ['name' => 'ООО «Переименована»', 'signer_name_genitive' => 'Другого Человека', 'doc_emails' => 'new@metka.test'],
@@ -159,6 +189,11 @@ try {
     $stand->check(!empty($contract->getPartyRequisites()['is_snapshot']) && $values['party.name'] === 'ООО «Метка»' && $values['party.signer_genitive'] === 'Орлова О. О.'
         && $values['party.emails'] === 'docs@metka.test' && mb_strpos($values['party.intro'], 'Орлова О. О.') !== false,
         'после отправки значения сторон — из снимка: переименование и новый подписант контрагента в них не попадают');
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => CmsContractor::SIGNER_GENDER_MALE], ['id' => (int)$party->id])->execute();
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => CmsContractor::SIGNER_GENDER_FEMALE], ['id' => (int)$our->id])->execute();
+    $values = ContractTags::values(CmsContract::findOne((int)$contract->id));
+    $stand->check($values['party.acting'] === 'действующей' && $values['our.acting'] === 'действующего',
+        'Д2-2а: после отправки род подписанта — из снимка: смена рода у контрагентов в значения не попадает');
 
     // A child document: the number of the main contract only for who sees the main contract.
     $child = $stand->contract(['parent_id' => $contract->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => '1', 'contract_date' => '2026-12-11',
@@ -291,6 +326,32 @@ try {
     } finally {
         DocxTemplate::$libraryClass = $library;
     }
+
+    // Д2-2а: the library is optional (`suggest`), and the check of a file does not break without the `zip` extension.
+    $composer = json_decode((string)file_get_contents(dirname(__DIR__).'/composer.json'), true);
+    $suggest = (string)($composer['suggest']['phpoffice/phpword'] ?? '');
+    $stand->check(is_array($composer) && !isset($composer['require']['phpoffice/phpword']) && mb_strpos($suggest, 'шаблонам DOCX') !== false
+        && mb_strpos($suggest, 'zip') !== false && mb_strpos($suggest, 'gd') !== false,
+        'Д2-2а: phpoffice/phpword — в suggest пакета с пояснением (договоры по шаблонам DOCX; zip и gd), не в require');
+    $stand->check(mb_strpos(DocxTemplate::NO_LIBRARY_NOTICE, 'phpoffice/phpword') !== false && mb_strpos(DocxTemplate::NO_LIBRARY_NOTICE, 'выключено') !== false
+        && mb_strpos(DocxTemplate::NO_LIBRARY_NOTICE, 'zip') !== false, 'Д2-2а: предупреждение раздела шаблонов называет пакет, расширения и то, что формирование выключено');
+    $zipClass = DocxTemplate::$zipClass;
+    DocxTemplate::$zipClass = 'Missing\\ZipArchive';
+    try {
+        $noZip = DocxTemplate::inspect($good, $known);
+        $refused = null;
+        try {
+            DocxTemplate::render($good, ['contract.number' => 'М-15'], [], $target);
+        } catch (\yii\base\UserException $e) {
+            $refused = $e->getMessage();
+        }
+        $stand->check(!DocxTemplate::zipAvailable() && !DocxTemplate::available() && $noZip['error'] === DocxTemplate::NO_ZIP_ERROR && $noZip['tags'] === []
+            && $noZip['broken'] === [] && $refused === DocxTemplate::NO_LIBRARY_ERROR,
+            'Д2-2а: без расширения zip проверка файла отвечает понятным отказом (не фатальной ошибкой), формирование — отказом «нет библиотеки»');
+    } finally {
+        DocxTemplate::$zipClass = $zipClass;
+    }
+    $stand->check(DocxTemplate::zipAvailable() && DocxTemplate::inspect($good, $known)['error'] === null, 'Д2-2а: с расширением zip проверка файла работает как прежде');
 } catch (\Throwable $e) {
     $failed = $e;
 } finally {

@@ -10,6 +10,7 @@ namespace skeeks\cms\contractor;
 use skeeks\cms\models\CmsContractor;
 use skeeks\yii2\form\fields\FieldSet;
 use skeeks\yii2\form\fields\HtmlBlock;
+use skeeks\yii2\form\fields\SelectField;
 use skeeks\yii2\form\fields\TextareaField;
 use yii\helpers\Html;
 
@@ -54,6 +55,10 @@ class SignerFields
                     'signer_position' => ['elementOptions' => ['placeholder' => 'Генеральный директор']],
                     'signer_position_genitive' => $genitive('signer_position', 'генерального директора'),
                     'signer_basis' => ['elementOptions' => ['placeholder' => 'Устава']],
+                ] + (CmsContractor::hasSignerGenderColumn() ? [
+                    // «действующего» / «действующей» of the preamble: nothing is guessed from the name.
+                    'signer_gender' => ['class' => SelectField::class, 'items' => CmsContractor::signerGenders(), 'elementOptions' => ['prompt' => 'Не указан']],
+                ] : []) + [
                     'doc_emails' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 2, 'placeholder' => 'docs@example.ru, buh@example.ru']],
                 ],
             ],
@@ -127,15 +132,20 @@ JS;
             return [];
         }
         $rows = [];
+        $gender = CmsContractor::hasSignerGenderColumn() ? (string)$model->signer_gender : '';
+        $acting = CmsContractor::signerActingWord($gender);
         $signer = trim(implode(', ', array_filter([trim((string)$model->signer_position), trim((string)$model->signer_name)])));
         if ($signer !== '') {
             $rows['Подписант'] = $signer;
         }
         $inFace = trim(implode(' ', array_filter([trim((string)$model->signer_position_genitive), trim((string)$model->signer_name_genitive)])));
         if ($inFace !== '') {
-            $rows['В договоре'] = 'в лице '.$inFace.(trim((string)$model->signer_basis) !== '' ? ', действующего на основании '.trim((string)$model->signer_basis) : '');
+            $rows['В договоре'] = 'в лице '.$inFace.(trim((string)$model->signer_basis) !== '' ? ', '.$acting.' на основании '.trim((string)$model->signer_basis) : '');
         } elseif (trim((string)$model->signer_basis) !== '') {
             $rows['Действует на основании'] = trim((string)$model->signer_basis);
+        }
+        if ($gender !== '' && isset(CmsContractor::signerGenders()[$gender]) && ($signer !== '' || $inFace !== '')) {
+            $rows['Род подписанта'] = CmsContractor::signerGenders()[$gender];
         }
         if ($emails = $model->getDocEmailList()) {
             $rows['Почты для документов'] = implode(', ', $emails);

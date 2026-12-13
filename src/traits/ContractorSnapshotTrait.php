@@ -39,7 +39,23 @@ trait ContractorSnapshotTrait
      */
     public static function contractorSnapshotSignerFields(): array
     {
+        return array_merge(static::contractorSnapshotSignerBaseFields(), static::contractorSnapshotHasSignerGender() ? ['signer_gender'] : []);
+    }
+
+    /** @return string[] the fields of step Д2-1: they are there or not all together */
+    public static function contractorSnapshotSignerBaseFields(): array
+    {
         return ['signer_name', 'signer_name_genitive', 'signer_position', 'signer_position_genitive', 'signer_basis', 'doc_emails'];
+    }
+
+    /**
+     * The gender of the signer (step Д2-2а) came later than the signer: an
+     * owner whose table may lack its column overrides. A snapshot written
+     * before has it empty — «не указан».
+     */
+    public static function contractorSnapshotHasSignerGender(): bool
+    {
+        return true;
     }
 
     /** The owner has the columns of the signer for every prefix it keeps; an owner whose table may lack them overrides. */

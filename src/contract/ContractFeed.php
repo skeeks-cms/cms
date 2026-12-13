@@ -44,6 +44,8 @@ class ContractFeed
     const TYPE_UNREPLACED = 'contract_unreplaced';
     /** The sides were changed: the earlier signed copies and sendings confirm nothing (ContractService::resetProofs()). */
     const TYPE_PROOF_RESET = 'contract_proof_reset';
+    /** A sent contract nobody signed was returned to work: its sendings are recalled (ContractService::reopen()). */
+    const TYPE_SEND_RECALLED = 'contract_send_recalled';
 
     /** @return array log type => label */
     public static function labels(): array
@@ -62,6 +64,7 @@ class ContractFeed
             self::TYPE_REPLACES => 'Договор заменил прежний',
             self::TYPE_UNREPLACED => 'Замена договора',
             self::TYPE_PROOF_RESET => 'Стороны договора изменены',
+            self::TYPE_SEND_RECALLED => 'Отправка договора отозвана',
         ];
     }
 

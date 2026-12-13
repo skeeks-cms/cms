@@ -110,6 +110,17 @@ class ContractGenerator
         return $this->denyReason($contract, $user) === null;
     }
 
+    /**
+     * The card offers «Сформировать по шаблону» and the step «Сформируйте
+     * файл договора»: the generation is allowed and the library is installed.
+     * Without the library nothing is offered (owner's decision 13.12.2026) —
+     * a direct request still gets the refusal of missing().
+     */
+    public function isOffered(CmsContract $contract, $user = null): bool
+    {
+        return DocxTemplate::available() && $this->can($contract, $user);
+    }
+
     /** The generated files of the contract (the mark `template_version_id`). */
     public function generatedFiles(CmsContract $contract): array
     {
@@ -193,6 +204,11 @@ class ContractGenerator
                     $add($whose.' не указаны данные подписанта, которые шаблон подставляет в текст: '.implode(', ', $needed).'.', true, $target, $id);
                 } elseif ($absent && $empty('signer_name')) {
                     $add($whose.' не указан подписант.', false, $target, $id);
+                }
+                // The gender (Д2-2а): a warning — without it the text says «действующего».
+                if (CmsContract::contractorSnapshotHasSignerGender() && $empty('signer_gender')
+                    && $uses([$side.'.intro', $side.'.acting'])) {
+                    $add($whose.' не указан род подписанта: в тексте будет «действующего на основании…».', false, $target, $id);
                 }
             }
             if ($empty('doc_emails') && ($side === ContractTags::SIDE_PARTY || $uses([$side.'.emails']))) {

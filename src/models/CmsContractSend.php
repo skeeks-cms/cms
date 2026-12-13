@@ -29,6 +29,8 @@ use yii\helpers\ArrayHelper;
  * @property string|null         $recipient
  * @property int|null            $storage_file_id
  * @property string|null         $comment
+ * @property int|null            $recalled_at  the sending was recalled: the contract was returned to work unsigned
+ * @property bool                $isRecalled
  *
  * @property CmsContract         $contract
  * @property CmsStorageFile|null $storageFile
@@ -57,13 +59,31 @@ class CmsContractSend extends ActiveRecord
 
     /**
      * A where condition: the sendings of the contract as it is — not the
-     * ones made before its sides were changed (`stale_at`).
+     * ones made before its sides were changed (`stale_at`) and not the
+     * recalled ones (`recalled_at`: the contract was returned to work before
+     * anybody signed it). Such a row stays in the history and is neither the
+     * summary of the contract nor a confirmation of a signature.
      *
      * @param string|null $table the table or alias of the sendings
      */
     public static function actualCondition(?string $table = null): array
     {
-        return CmsContract::hasColumn('stale_at', static::tableName()) ? [($table ? $table.'.' : '').'stale_at' => null] : [];
+        $prefix = $table ? $table.'.' : '';
+
+        return (CmsContract::hasColumn('stale_at', static::tableName()) ? [$prefix.'stale_at' => null] : [])
+            + (static::hasRecallColumn() ? [$prefix.'recalled_at' => null] : []);
+    }
+
+    /** `recalled_at` is there (m261213_160000, step Д2-2а): without it a sent draft is not returned to work. */
+    public static function hasRecallColumn(): bool
+    {
+        return CmsContract::hasColumn('recalled_at', static::tableName());
+    }
+
+    /** The sending was recalled: the contract was returned to work before any signature. */
+    public function getIsRecalled(): bool
+    {
+        return $this->hasAttribute('recalled_at') && (bool)$this->recalled_at;
     }
 
     /**

@@ -1288,6 +1288,138 @@ try {
     $form = $window($resent, ContractService::ACTION_SENT, ['method' => CmsContractSend::METHOD_EMAIL, 'files' => [$token('resent-new.pdf')]]);
     $stand->check($form->apply() === true, 'В6: с новым файлом договор новой стороне отправляется');
 
+    // Д2-2а. A sent contract nobody has signed is returned to work: its sendings are recalled (owner's decision
+    // 13.12.2026). With a signature of either side the rule of Д1 stays.
+    $recallCompany = $stand->company('отзыв отправки');
+    $recallParty = $stand->contractor(['name' => 'ООО «Отзыв отправки»', 'inn' => '7793000001'], $recallCompany);
+    $recallBase = ['cms_company_id' => $recallCompany->id, 'our_contractor_id' => $our->id, 'contractor_id' => $recallParty->id];
+    $reopenReason = static fn(CmsContract $model): ?string => $service->denyReason(ContractService::ACTION_REOPEN, CmsContract::findOne((int)$model->id));
+    $recall = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ']);
+    $stand->check(CmsContractSend::hasRecallColumn() && !$service->recallsSend($recall) && $reopenReason($recall) === 'Договор уже в работе.',
+        'Д2-2а: черновик без отправки возвращать некуда — «Договор уже в работе»');
+    $firstSend = $service->markSent($recall, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL, 'recipient' => 'client@example.test']);
+    $sentFileId = (int)$firstSend->storage_file_id;
+    $recall = CmsContract::findOne((int)$recall->id);
+    $stand->check($recall->status === CmsContract::STATUS_DRAFT && $recall->sent_at && $recall->snapshot_at && $sentFileId > 0 && $service->recallsSend($recall)
+        && $in($q::CONTROL_SENT_UNSIGNED, $recall), 'Д2-2а: заготовка — договор отправлен, подписей нет, реквизиты зафиксированы');
+    $stand->actAs($stand->worker);
+    $stand->check(!$service->can(ContractService::ACTION_REOPEN, $recall) && mb_strpos((string)$service->denyReason(ContractService::ACTION_REOPEN, $recall), 'только администратор') !== false
+        && $is($caught(fn() => $service->reopen(CmsContract::findOne((int)$recall->id))), ContractException::class, 'только администратор'),
+        'Д2-2а: вернуть в работу отправленный договор может, как и прежде, только администратор');
+    $stand->actAs($stand->admin);
+    $basisClass = '\skeeks\cms\shop\contract\BillContracts';
+    $isBasis = static fn(CmsContract $model): bool => class_exists($basisClass) && $basisClass::isBasis(CmsContract::findOne((int)$model->id));
+    $basisBefore = $isBasis($recall);
+    $stand->check($service->can(ContractService::ACTION_REOPEN, $recall), 'Д2-2а: отправленный договор без единой подписи администратор может вернуть в работу');
+    $service->reopen($recall);
+    $recall = CmsContract::findOne((int)$recall->id);
+    $row = CmsContractSend::findOne((int)$firstSend->id);
+    $stand->check($recall->status === CmsContract::STATUS_DRAFT && !$recall->sent_at && !$recall->send_method && !$recall->snapshot_at
+        && !$recall->hasContractorSnapshot(CmsContract::SNAPSHOT_PARTY) && !$recall->hasContractMarks(),
+        'Д2-2а: после возврата договор снова не отправлен: сводки отправки нет, снимок реквизитов снят');
+    $stand->check($row !== null && $row->isRecalled && (int)$row->recalled_at > 0 && (int)$row->storage_file_id === $sentFileId && (int)$row->sent_at === $today
+        && $row->method === CmsContractSend::METHOD_EMAIL && $row->recipient === 'client@example.test' && (int)$recall->getSends()->count() === 1 && !$row->isStale,
+        'Д2-2а: запись прежней отправки осталась в истории — с её датой, способом, получателем и файлом, с отметкой «отозвана»');
+    $recallLogs = CmsLog::find()->andWhere(['log_type' => $types::TYPE_SEND_RECALLED, 'sub_model_id' => (int)$recall->id])->all();
+    $recallText = $recallLogs ? (string)$recallLogs[0]->comment : '';
+    $stand->check(count($recallLogs) === 1 && $feedCount($types::TYPE_REOPENED, $recall) === 0 && mb_strpos($recallText, 'Отправка отозвана') !== false
+        && mb_strpos($recallText, CmsContract::formatDay($today)) !== false && (int)($recallLogs[0]->data['recalled_sends'] ?? 0) === 1
+        && isset($types::labels()[$types::TYPE_SEND_RECALLED]) && isset(Yii::$app->skeeks->logTypes[$types::TYPE_SEND_RECALLED]),
+        'Д2-2а: в ленте одна запись «Отправка договора отозвана» с датой прежней отправки; тип записи зарегистрирован');
+    $stand->check(mb_strpos($recallText, 'К-ОТЗЫВ') === false && mb_strpos($recallText, 'Отзыв отправки') === false && mb_strpos($recallText, '7793000001') === false
+        && mb_strpos($recallText, 'client@example.test') === false,
+        'Д2-2а: текст записи не называет ни номер договора, ни сторону, ни получателя (лента клиента читается по правилам Д1-14)');
+    $stand->check(!$in($q::CONTROL_SENT_UNSIGNED, $recall) && !$service->recallsSend($recall) && $reopenReason($recall) === 'Договор уже в работе.'
+        && $recall->isSendableFile($sentFileId) && $recall->hasContractFile(),
+        'Д2-2а: отозванный договор не числится «отправлен, не подписан», повторно отзывать нечего, файл договора на месте');
+    $stand->check($basisBefore === false && $isBasis($recall) === false && $recall->getState() === CmsContract::STATE_DRAFT,
+        'Д2-2а: основанием счёта черновик не был и после отзыва не стал (BillContracts::isBasis)');
+    // The sides may be corrected again, and a new sending is a row of its own.
+    $recallOther = $stand->contractor(['name' => 'ООО «Отзыв: другая сторона»', 'inn' => '7793000002'], $recallCompany);
+    $edited = CmsContract::findOne((int)$recall->id);
+    $edited->load(['CmsContract' => ['contractor_id' => (string)$recallOther->id, 'subject' => 'Предмет после отзыва']]);
+    $stand->check($edited->save() && (int)CmsContract::findOne((int)$recall->id)->contractor_id === (int)$recallOther->id, 'Д2-2а: после возврата договор правится, сторона меняется');
+    $secondSend = $service->markSent(CmsContract::findOne((int)$recall->id), ['sent_at' => $today + $day, 'method' => CmsContractSend::METHOD_PAPER, 'files' => [$token('recall-new.pdf')]]);
+    $recall = CmsContract::findOne((int)$recall->id);
+    $stand->check((int)$recall->getSends()->count() === 2 && (int)$secondSend->id !== (int)$firstSend->id && !CmsContractSend::findOne((int)$secondSend->id)->isRecalled
+        && CmsContractSend::findOne((int)$firstSend->id)->isRecalled && (int)$recall->sent_at === $today + $day && $recall->send_method === CmsContractSend::METHOD_PAPER
+        && $recall->snapshot_at && $recall->contractor_name === 'ООО «Отзыв: другая сторона»',
+        'Д2-2а: новая отправка после возврата — отдельная запись; сводка договора — по ней, снимок — новой стороны');
+
+    // A recalled sending through ЭДО confirms no signature and is not «the document at the operator».
+    $edoRecall = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ-ЭДО']);
+    $service->markSent($edoRecall, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'edo_external_id' => 'doc-recall']);
+    $edoRecall = CmsContract::findOne((int)$edoRecall->id);
+    $stand->check($edoRecall->hasSignProof() && $edoRecall->hasEdoSend() && $edoRecall->edoDocument() !== null && !$edoRecall->signed_our_at && $service->recallsSend($edoRecall),
+        'Д2-2а: заготовка — отправка через ЭДО без нашей подписи подтверждает подписи, пока не отозвана');
+    $service->reopen($edoRecall);
+    $edoRecall = CmsContract::findOne((int)$edoRecall->id);
+    $stand->check(!$edoRecall->hasSignProof() && !$edoRecall->hasEdoSend() && $edoRecall->edoDocument() === null && (int)$edoRecall->getSends()->count() === 1,
+        'Д2-2а: отозванная отправка через ЭДО подписи не подтверждает и документом у оператора не считается; запись в истории есть');
+    $service->signOur(CmsContract::findOne((int)$edoRecall->id), $today);
+    $stand->check($is($caught(fn() => $service->signParty(CmsContract::findOne((int)$edoRecall->id), $today)), ContractException::class)
+        && CmsContract::findOne((int)$edoRecall->id)->status === CmsContract::STATUS_DRAFT,
+        'Д2-2а: вторая подпись без нового подтверждения отклонена — отозванный документ ЭДО не засчитан');
+
+    // With a signature of either side: the rule of Д1 — a draft is not returned, nothing is recalled.
+    $ourSigned = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ-НАША']);
+    $service->markSent($ourSigned, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc', 'sign_our' => true]);
+    $ourSigned = CmsContract::findOne((int)$ourSigned->id);
+    $stand->check($ourSigned->status === CmsContract::STATUS_DRAFT && $ourSigned->signed_our_at && $ourSigned->sent_at && !$service->recallsSend($ourSigned)
+        && $reopenReason($ourSigned) === 'Договор уже в работе.' && $is($caught(fn() => $service->reopen(CmsContract::findOne((int)$ourSigned->id))), ContractException::class, 'уже в работе')
+        && !$ourSigned->getSends()->one()->isRecalled && CmsContract::findOne((int)$ourSigned->id)->sent_at,
+        'Д2-2а: ЭДО с «Подписан нами при отправке» — наша подпись есть: это не отзыв, действует правило Д1, отправка не тронута');
+    $partySigned = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ-КОНТР']);
+    $service->markSent($partySigned, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]);
+    $service->signParty(CmsContract::findOne((int)$partySigned->id), $today, [$token('recall-party-scan.pdf')]);
+    $partySigned = CmsContract::findOne((int)$partySigned->id);
+    $stand->check($partySigned->status === CmsContract::STATUS_DRAFT && $partySigned->signed_party_at && !$service->recallsSend($partySigned)
+        && $reopenReason($partySigned) === 'Договор уже в работе.' && !$partySigned->getSends()->one()->isRecalled,
+        'Д2-2а: подписан только контрагентом — подпись есть: отправка не отзывается, правило Д1');
+    // A contract signed by both and returned by the rule of Д1: the signatures go, the sendings stay as they were.
+    $bothSigned = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ-ОБЕ']);
+    $service->markSent($bothSigned, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]);
+    $service->signOur(CmsContract::findOne((int)$bothSigned->id), $today, [$token('recall-both-our.pdf')]);
+    $service->signParty(CmsContract::findOne((int)$bothSigned->id), $today, [$token('recall-both.pdf')]);
+    $service->reopen(CmsContract::findOne((int)$bothSigned->id));
+    $bothSigned = CmsContract::findOne((int)$bothSigned->id);
+    $stand->check($bothSigned->status === CmsContract::STATUS_DRAFT && $bothSigned->sent_at && !$bothSigned->getSends()->one()->isRecalled
+        && $feedCount($types::TYPE_REOPENED, $bothSigned) === 1 && $feedCount($types::TYPE_SEND_RECALLED, $bothSigned) === 0,
+        'Д2-2а: возврат подписанного договора — прежнее правило Д1: история отправок и сводка остаются, отзыва нет');
+    // A replacement and a child document.
+    $recallOld = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ-СТАРЫЙ', 'status' => CmsContract::STATUS_ACTIVE, 'start_at' => $real - 30 * $day]);
+    $recallNew = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ-НОВЫЙ', 'replaces_contract_id' => $recallOld->id]);
+    $service->markSent($recallNew, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]);
+    $service->reopen(CmsContract::findOne((int)$recallNew->id));
+    $recallOldNow = CmsContract::findOne((int)$recallOld->id);
+    $stand->check(!CmsContract::findOne((int)$recallNew->id)->sent_at && (int)CmsContract::findOne((int)$recallNew->id)->replaces_contract_id === (int)$recallOld->id
+        && $recallOldNow->getReplacedLastDay() === null && $recallOldNow->getState() === CmsContract::STATE_ACTIVE
+        && $feedCount($types::TYPE_UNREPLACED, $recallOldNow) === 0 && $feedCount($types::TYPE_REPLACED, $recallOldNow) === 0,
+        'Д2-2а: отзыв отправки договора-замены: ссылка «Заменяет договор» на месте, заменяемый договор действует как действовал, записей о замене нет');
+    $recallChild = $stand->contract($recallBase + ['parent_id' => $recallOld->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'number' => 'ДС-ОТЗЫВ']);
+    $service->markSent($recallChild, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]);
+    $service->reopen(CmsContract::findOne((int)$recallChild->id));
+    $recallChild = CmsContract::findOne((int)$recallChild->id);
+    $stand->check(!$recallChild->sent_at && !$recallChild->snapshot_at && $recallChild->getSends()->one()->isRecalled && (int)$recallChild->parent_id === (int)$recallOld->id
+        && CmsContract::findOne((int)$recallOld->id)->status === CmsContract::STATUS_ACTIVE,
+        'Д2-2а: отправленное и не подписанное доп. соглашение возвращается так же; основной договор не затронут');
+    // Without the column of the recall (the code is installed before m261213_160000) the rule is off.
+    $recallColumns = new ReflectionProperty(CmsContract::class, '_columns');
+    $recallColumns->setAccessible(true);
+    $recallKnown = $recallColumns->getValue();
+    $noColumn = $stand->contract($recallBase + ['number' => 'К-ОТЗЫВ-БЕЗ-КОЛОНКИ']);
+    $service->markSent($noColumn, ['sent_at' => $today, 'method' => CmsContractSend::METHOD_EMAIL]);
+    try {
+        $recallColumns->setValue(null, [CmsContractSend::tableName().'.recalled_at' => false] + $recallKnown);
+        $stand->check(!CmsContractSend::hasRecallColumn() && !array_key_exists('recalled_at', CmsContractSend::actualCondition())
+            && !$service->recallsSend(CmsContract::findOne((int)$noColumn->id)) && $reopenReason($noColumn) === 'Договор уже в работе.'
+            && CmsContract::findOne((int)$noColumn->id)->hasContractMarks(),
+            'Д2-2а: без колонки отзыва (миграция не применена) отправленный черновик не возвращается — прежнее правило, отправки читаются как раньше');
+    } finally {
+        $recallColumns->setValue(null, $recallKnown);
+    }
+    $stand->check($service->recallsSend(CmsContract::findOne((int)$noColumn->id)) && array_key_exists('recalled_at', CmsContractSend::actualCondition()), 'Д2-2а: с колонкой правило снова действует');
+
     // В12. A database without the columns of Д1-10: what depends on them is refused, not done halfway.
     $columns = new ReflectionProperty(CmsContract::class, '_columns');
     $columns->setAccessible(true);

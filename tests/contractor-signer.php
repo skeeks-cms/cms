@@ -158,6 +158,38 @@ try {
         'карточка: подписант, как он будет назван в договоре, и почты для документов');
     $stand->check(SignerFields::cardRows($stand->contractor(['name' => 'ООО «Пусто»', 'inn' => '7792000009'])) === [], 'карточка контрагента без подписанта блок не показывает');
 
+    // 4a. Д2-2а: the gender of the signer — a field of the contractor; the phrase follows it; DaData never fills it.
+    $stand->check(CmsContractor::hasSignerGenderColumn() && CmsContractor::signerGenders() === ['male' => 'Мужской', 'female' => 'Женский']
+        && !in_array('signer_gender', CmsContractor::signerAttributes(), true), 'Д2-2а: колонка рода подписанта есть (m261213_160000): мужской, женский или не указан');
+    $woman = $stand->contractor(['name' => 'ООО «Род подписанта»', 'inn' => '7792000021', 'signer_name' => 'Орлова Анна Викторовна', 'signer_name_genitive' => 'Орловой Анны Викторовны',
+        'signer_position' => 'Директор', 'signer_position_genitive' => 'директора', 'signer_basis' => 'Устава']);
+    $stand->check($fresh($woman)->signer_gender === null && SignerFields::cardRows($fresh($woman))['В договоре'] === 'в лице директора Орловой Анны Викторовны, действующего на основании Устава'
+        && !isset(SignerFields::cardRows($fresh($woman))['Род подписанта']), 'Д2-2а: род не указан — в карточке «действующего», по отчеству род не угадывается');
+    $woman->load(['CmsContractor' => ['signer_gender' => 'female']]);
+    $stand->check($woman->save() && $fresh($woman)->signer_gender === CmsContractor::SIGNER_GENDER_FEMALE, 'Д2-2а: род подписанта сохраняется формой ('.$json($woman->errors).')');
+    $rows = SignerFields::cardRows($fresh($woman));
+    $stand->check($rows['В договоре'] === 'в лице директора Орловой Анны Викторовны, действующей на основании Устава' && ($rows['Род подписанта'] ?? null) === 'Женский',
+        'Д2-2а: карточка — «действующей на основании…» и строка «Род подписанта»');
+    $wrongGender = $fresh($woman);
+    $wrongGender->load(['CmsContractor' => ['signer_gender' => 'другой']]);
+    $stand->check(!$wrongGender->save() && $wrongGender->hasErrors('signer_gender') && $fresh($woman)->signer_gender === 'female', 'Д2-2а: значение не из списка не принимается');
+    $stand->check(CmsContractor::signerActingWord(null) === 'действующего' && CmsContractor::signerActingWord('') === 'действующего'
+        && CmsContractor::signerActingWord('male') === 'действующего' && CmsContractor::signerActingWord('female') === 'действующей', 'Д2-2а: слово по роду; не указан — «действующего»');
+    $stand->check($woman->getAttributeLabel('signer_gender') === 'Род подписанта' && mb_strpos((string)($woman->attributeHints()['signer_gender'] ?? ''), 'действующей') !== false,
+        'Д2-2а: у поля «Род подписанта» есть подпись и подсказка');
+    // DaData: no reliable sign of the gender in its answer — nothing is filled and nothing is guessed from the patronymic.
+    $headWoman = ['management' => ['name' => 'ОРЛОВА АННА ВИКТОРОВНА', 'post' => 'ДИРЕКТОР'], 'fio' => ['gender' => 'FEMALE']];
+    $stand->check(!array_key_exists('signer_gender', CmsContractor::signerFromDadata($party('LEGAL', $headWoman))), 'Д2-2а: DaData род подписанта не даёт');
+    $createdWoman = new CmsContractor();
+    $createdWoman->setAttributesFromDadata($party('LEGAL', $headWoman));
+    $stand->check($createdWoman->signer_name === 'Орлова Анна Викторовна' && $createdWoman->signer_gender === null, 'Д2-2а: создание из DaData — подписант заполнен, род остаётся «не указан»');
+    $kept = $fresh($woman);
+    $kept->setAttributesFromDadata($party('LEGAL', $headWoman), true);
+    $stand->check($kept->signer_gender === 'female', 'Д2-2а: «актуализировать» указанный менеджером род не стирает');
+    $cleared = $fresh($woman);
+    $cleared->load(['CmsContractor' => ['signer_gender' => '']]);
+    $stand->check($cleared->save() && $fresh($woman)->signer_gender === null, 'Д2-2а: род снимается — снова «не указан»');
+
     // 5. The form and the card through the real controller: an organisation, a sole proprietor, our requisites.
     $person = $stand->contractor(['contractor_type' => CmsContractor::TYPE_INDIVIDUAL, 'name' => null, 'full_name' => null, 'last_name' => 'Сергеев', 'first_name' => 'Сергей',
         'patronymic' => 'Сергеевич', 'inn' => '779200001011', 'kpp' => '', 'doc_emails' => 'ip@card.test']);
@@ -187,6 +219,12 @@ try {
             && (bool)preg_match('~data-sx-signer-note="legal"(?![^>]*hidden)[^>]*>~u', $form) === !$himself && mb_strpos($form, 'ИП подписывает договор сам') !== false
             && mb_strpos($form, 'CRM не склоняет') !== false,
             'форма ('.$what.'): подсказка — '.($himself ? 'ИП подписывает сам, подписант не обязателен' : 'родительный падеж вписывает менеджер'));
+        // Д2-2а: the gender is a select of the same block, next to the signer.
+        $block = mb_substr($form, (int)mb_strpos($form, 'Подписант и обмен документами'));
+        $stand->check(mb_strpos($block, 'name="CmsContractor[signer_gender]"') !== false && mb_strpos($block, 'Не указан') !== false
+            && mb_strpos($block, '>Мужской<') !== false && mb_strpos($block, '>Женский<') !== false
+            && mb_strpos($block, 'name="CmsContractor[signer_gender]"') < mb_strpos($block, 'name="CmsContractor[doc_emails]"'),
+            'форма ('.$what.'): род подписанта — список «Не указан / Мужской / Женский» в блоке подписанта');
     }
     // A POST of the form saves the block; for a sole proprietor the signer may stay empty.
     [$code] = $request('cms/admin-cms-contractor/update', ['pk' => (int)$person->id], ['CmsContractor' => ['contractor_type' => CmsContractor::TYPE_INDIVIDUAL, 'inn' => $person->inn,
@@ -200,6 +238,16 @@ try {
     $stand->check($code === '200' && $saved->signer_name === 'Новиков Николай Николаевич' && $saved->signer_name_genitive === 'Новикова Николая Николаевича'
         && $saved->signer_position_genitive === 'директора' && $saved->signer_basis === 'доверенности № 9 от 01.04.2026' && $saved->doc_emails === 'docs@card.test',
         'POST формы организации: подписант в двух падежах, основание и почты сохранены как введены ('.$code.')');
+    $stand->check($saved->signer_gender === null, 'POST формы без рода: род остаётся «не указан»');
+    [$code] = $request('cms/admin-cms-contractor/update', ['pk' => (int)$full->id], ['CmsContractor' => ['contractor_type' => CmsContractor::TYPE_LEGAL, 'name' => 'ООО «Карточка»',
+        'signer_gender' => 'female']]);
+    $stand->check($code === '200' && $fresh($full)->signer_gender === 'female' && $fresh($full)->signer_name === 'Новиков Николай Николаевич',
+        'Д2-2а: POST формы с родом подписанта — сохранён, остальные поля не тронуты ('.$code.')');
+    [, $genderCard] = $request('cms/admin-cms-contractor/view', ['pk' => (int)$full->id]);
+    $stand->check(mb_strpos($genderCard, 'действующей на основании доверенности № 9 от 01.04.2026') !== false && mb_strpos($genderCard, 'Род подписанта') !== false,
+        'Д2-2а: карточка контрагента показывает «действующей на основании…» и род');
+    [, $genderForm] = $request('cms/admin-cms-contractor/update', ['pk' => (int)$full->id]);
+    $stand->check((bool)preg_match('~<option value="female" selected[^>]*>Женский</option>~u', $genderForm), 'Д2-2а: форма показывает сохранённый род выбранным');
     foreach (['организация' => $full, 'ИП' => $person, 'наши реквизиты' => $ours] as $what => $contractor) {
         [$code, $card] = $request('cms/admin-cms-contractor/view', ['pk' => (int)$contractor->id]);
         if ($code !== '200') {
@@ -234,6 +282,15 @@ try {
             $refusedBad = true;
         }
         $stand->check($refusedBad && $fresh($full)->doc_emails === "api@card.test\ndocs@card.test", 'cms_contractor_update с неверным адресом отклонён');
+        $stand->check(($api->contractorGet(['id' => (int)$full->id])['signer_gender'] ?? null) === 'female', 'Д2-2а: cms_contractor_get отдаёт род подписанта');
+        $api->contractorUpdate(['id' => (int)$full->id, 'signer_gender' => 'male']);
+        $refusedGender = false;
+        try {
+            $api->contractorUpdate(['id' => (int)$full->id, 'signer_gender' => 'unknown']);
+        } catch (\yii\base\Exception $e) {
+            $refusedGender = true;
+        }
+        $stand->check($refusedGender && $fresh($full)->signer_gender === 'male', 'Д2-2а: cms_contractor_update принимает род по правилу модели, значение не из списка отклоняет');
     } else {
         echo "skip  skeeks/cms-mcp не установлен: инструменты контрагента не проверялись\n";
     }

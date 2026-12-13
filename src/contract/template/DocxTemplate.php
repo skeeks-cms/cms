@@ -18,15 +18,33 @@ namespace skeeks\cms\contract\template;
 class DocxTemplate
 {
     const NOT_DOCX_ERROR = 'Файл не читается как документ Word (DOCX). Сохраните шаблон в Word в формате «Документ Word (*.docx)» и загрузите его снова.';
+    const NO_ZIP_ERROR = 'На сервере нет расширения PHP zip: файл шаблона прочитать нельзя. Обратитесь к администратору.';
+    /** For who manages templates: what is switched off and what to install. */
+    const NO_LIBRARY_NOTICE = 'Формирование договоров по шаблонам выключено: на сайте не установлена библиотека phpoffice/phpword. '
+        .'Шаблоны и редакции можно добавлять и проверять уже сейчас. Чтобы включить формирование, установите пакет phpoffice/phpword версии 1.4 или новее '
+        .'(composer require phpoffice/phpword; нужны расширения PHP zip и gd).';
     const NO_LIBRARY_ERROR = 'На сайте не установлена библиотека для документов Word (phpoffice/phpword): сформировать файл по шаблону нельзя. Обратитесь к администратору. Файл договора можно прикрепить вручную.';
 
     /** @var string the class of the library whose presence available() asks (a test names a missing one) */
     public static $libraryClass = 'PhpOffice\PhpWord\TemplateProcessor';
 
-    /** The library that writes a document is installed. */
+    /** @var string the class of the `zip` extension (a test names a missing one) */
+    public static $zipClass = 'ZipArchive';
+
+    /** The `zip` extension is there: a DOCX can be opened at all. */
+    public static function zipAvailable(): bool
+    {
+        return class_exists(self::$zipClass, false);
+    }
+
+    /**
+     * The library that writes a document is installed. It is optional
+     * (`suggest` of the package, owner's decision 13.12.2026): without it the
+     * generation is not offered, everything else of the contracts works.
+     */
     public static function available(): bool
     {
-        return extension_loaded('zip') && class_exists(self::$libraryClass);
+        return self::zipAvailable() && class_exists(self::$libraryClass);
     }
 
     /**
@@ -44,8 +62,9 @@ class DocxTemplate
     public static function inspect(string $path, array $known = []): array
     {
         $result = ['tags' => [], 'unknown' => [], 'broken' => [], 'outside' => [], 'error' => null];
-        if (!extension_loaded('zip')) {
-            $result['error'] = 'На сервере нет расширения PHP zip: шаблон прочитать нельзя.';
+        // Asked before the class is named: without the extension the upload is refused, not broken.
+        if (!self::zipAvailable()) {
+            $result['error'] = self::NO_ZIP_ERROR;
 
             return $result;
         }

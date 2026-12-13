@@ -263,6 +263,11 @@ class CmsContractor extends ActiveRecord
             $rules[] = [static::signerAttributes(), 'default', 'value' => null];
             $rules[] = [['doc_emails'], 'validateDocEmails', 'skipOnEmpty' => false];
         }
+        // The gender of the signer (Д2-2а) came with a migration of its own.
+        if (static::hasSignerGenderColumn()) {
+            $rules[] = [['signer_gender'], 'default', 'value' => null];
+            $rules[] = [['signer_gender'], 'in', 'range' => array_keys(static::signerGenders())];
+        }
 
         return $rules;
     }
@@ -289,6 +294,45 @@ class CmsContractor extends ActiveRecord
         }
 
         return self::$_signerColumns;
+    }
+
+    const SIGNER_GENDER_MALE = 'male';
+    const SIGNER_GENDER_FEMALE = 'female';
+
+    /** @return array the gender of a signer => label; an empty value is «не указан» */
+    public static function signerGenders(): array
+    {
+        return [self::SIGNER_GENDER_MALE => 'Мужской', self::SIGNER_GENDER_FEMALE => 'Женский'];
+    }
+
+    /** @var bool|null */
+    private static $_signerGenderColumn;
+
+    /**
+     * The gender of the signer is stored (m261213_160000, step Д2-2а): the
+     * column came after the signer itself, and without it the field is simply
+     * not there.
+     */
+    public static function hasSignerGenderColumn(): bool
+    {
+        if (self::$_signerGenderColumn === null) {
+            $schema = static::getDb()->getTableSchema(static::tableName());
+            self::$_signerGenderColumn = static::hasSignerColumns() && $schema !== null && $schema->getColumn('signer_gender') !== null;
+        }
+
+        return self::$_signerGenderColumn;
+    }
+
+    /**
+     * «действующего» / «действующей» of the phrase «…, действующего на
+     * основании …» by the gender of the signer; a gender that is not told
+     * gives «действующего» (owner's decision 13.12.2026).
+     *
+     * @param string|null $gender SIGNER_GENDER_*
+     */
+    public static function signerActingWord($gender): string
+    {
+        return (string)$gender === self::SIGNER_GENDER_FEMALE ? 'действующей' : 'действующего';
     }
 
     /** What the signer of an organisation acts on unless the contractor says otherwise — in the genitive, as it is printed. */
@@ -432,6 +476,7 @@ class CmsContractor extends ActiveRecord
             'signer_position'         => 'Должность подписанта',
             'signer_position_genitive' => 'Должность в родительном падеже',
             'signer_basis'            => 'Действует на основании',
+            'signer_gender'           => 'Род подписанта',
             'doc_emails'              => 'Почты для документов',
             'cms_image_id'            => 'Фото или логотип',
             'stamp_id'                => 'Печать',
@@ -461,6 +506,7 @@ class CmsContractor extends ActiveRecord
             'signer_position'         => '«Генеральный директор».',
             'signer_position_genitive' => 'Как в договоре после слов «в лице»: «генерального директора».',
             'signer_basis'            => 'В родительном падеже, как в договоре после слов «действующего на основании»: «Устава», «доверенности № 5 от 01.02.2026».',
+            'signer_gender'           => 'От него зависит слово в договоре: «действующего» или «действующей на основании…». Не указан — «действующего».',
             'doc_emails'              => 'На эти адреса отправляются договоры и документы. Несколько — через запятую или по одному в строке.',
         ]);
     }

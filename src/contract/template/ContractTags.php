@@ -20,7 +20,8 @@ use skeeks\cms\models\CmsContractor;
  * sending there is no snapshot). The snapshot does not keep the bank, the
  * mailing address and our ЭДО operator: these are read from the contractor.
  * An empty value is an empty string. Nothing is declined: the genitive of a
- * signer is what the manager typed.
+ * signer is what the manager typed, and «действующего» / «действующей» follows
+ * the gender he chose (never guessed from the name).
  */
 class ContractTags
 {
@@ -48,12 +49,13 @@ class ContractTags
                 $prefix.'.position' => 'Должность подписанта в именительном падеже',
                 $prefix.'.position_genitive' => 'Должность подписанта в родительном падеже',
                 $prefix.'.basis' => 'Основание полномочий в родительном падеже («Устава»)',
+                $prefix.'.acting' => 'Слово «действующего» или «действующей» — по роду подписанта (не указан — «действующего»), для фразы «в лице …, действующего на основании …», собранной в шаблоне вручную',
                 $prefix.'.emails' => 'Почты для обмена документами, через запятую',
                 $prefix.'.bank_name' => 'Банк',
                 $prefix.'.bik' => 'БИК',
                 $prefix.'.account' => 'Расчётный счёт',
                 $prefix.'.corr_account' => 'Корреспондентский счёт',
-                $prefix.'.intro' => 'Готовая фраза преамбулы: название, ОГРН, ИНН, «в лице … действующего на основании …» (у ИП — без «в лице»)',
+                $prefix.'.intro' => 'Готовая фраза преамбулы: название, ОГРН, ИНН, «в лице … действующего (действующей — по роду подписанта) на основании …» (у ИП — без «в лице»)',
                 $prefix.'.requisites' => 'Блок реквизитов для раздела «Реквизиты сторон», несколько строк',
             ];
         };
@@ -157,6 +159,8 @@ class ContractTags
             'position' => $get('signer_position'),
             'position_genitive' => $get('signer_position_genitive'),
             'basis' => $get('signer_basis'),
+            // The gender is not told (and in a snapshot written before the field) — «действующего».
+            'acting' => CmsContractor::signerActingWord($get('signer_gender')),
             'emails' => implode(', ', $emails),
             'bank_name' => $bank ? trim((string)$bank->bank_name) : '',
             'bik' => $bank ? trim((string)$bank->bic) : '',
@@ -176,7 +180,8 @@ class ContractTags
 
     /**
      * The phrase of the preamble. An organisation: «<полное название>, ОГРН …,
-     * ИНН …, в лице <должность> <ФИО>, действующего на основании <основание>»;
+     * ИНН …, в лице <должность> <ФИО>, действующего на основании <основание>»
+     * («действующей» for a signer whose gender is «женский» — `acting`);
      * a sole proprietor signs himself — no «в лице» unless a signer is named
      * (a representative). Empty parts are left out. The genitive is the
      * manager's text; with an empty one the phrase has no «в лице».
@@ -198,7 +203,7 @@ class ContractTags
         $person = trim($v['position_genitive'].' '.$v['signer_genitive']);
         // A sole proprietor named as his own signer is still «сам»: only another person is «в лице».
         if ($person !== '' && ($isLegal || $v['position_genitive'] !== '' || $v['basis'] !== '')) {
-            $parts[] = 'в лице '.$person.($v['basis'] !== '' ? ', действующего на основании '.$v['basis'] : '');
+            $parts[] = 'в лице '.$person.($v['basis'] !== '' ? ', '.($v['acting'] ?? CmsContractor::signerActingWord(null)).' на основании '.$v['basis'] : '');
         }
 
         return implode(', ', array_filter($parts, static fn($part) => trim((string)$part) !== ''));

@@ -110,7 +110,9 @@ class ContractService
                     return 'Вернуть договор в работу может только администратор.';
                 }
 
-                return $status === CmsContract::STATUS_DRAFT ? 'Договор уже в работе.' : null;
+                // A draft that was sent and that nobody has signed is returned too: its sending is recalled
+                // (owner's decision 13.12.2026). With a signature the rule of Д1 stays.
+                return $status === CmsContract::STATUS_DRAFT && !$this->recallsSend($contract) ? 'Договор уже в работе.' : null;
             case self::ACTION_UNREPLACE:
                 if ($contract->getReplacedLastDay() === null) {
                     return 'Договор не отмечен заменённым.';
@@ -610,15 +612,42 @@ class ContractService
     }
 
     /**
+     * «Вернуть в работу» of this contract is a recall of its sending: a
+     * draft marked as sent that has no signature at all — neither ours nor
+     * of the other side (owner's decision 13.12.2026). Through ЭДО with
+     * «Подписан нами при отправке» our signature is there, so that is not
+     * this case. Without the column of the recall (m261213_160000) the rule
+     * is off and a draft stays «уже в работе».
+     */
+    public function recallsSend(CmsContract $contract): bool
+    {
+        if ($contract->status !== CmsContract::STATUS_DRAFT || $contract->signed_our_at || $contract->signed_party_at || !CmsContractSend::hasRecallColumn()) {
+            return false;
+        }
+
+        return $contract->sent_at || $contract->getSends()->andWhere(CmsContractSend::actualCondition())->exists();
+    }
+
+    /**
      * «Вернуть в работу» (an administrator): back to a draft — the
      * signatures, the refusal, the termination and the snapshot are cleared,
      * so the sides may be corrected; the history of sendings stays.
+     *
+     * A sent draft without signatures (recallsSend()): its sendings are
+     * marked as recalled — the rows and their files stay in the history, the
+     * contract is «не отправлен» again, the snapshot is cleared, so the file
+     * may be generated anew and sent again (a new sending is a new row).
      */
     public function reopen(CmsContract $contract): void
     {
         $this->guard(self::ACTION_REOPEN, $contract);
         $this->transaction(function () use ($contract) {
             $this->lockedGuard(self::ACTION_REOPEN, $contract);
+            if ($this->recallsSend($contract)) {
+                $this->recallSends($contract);
+
+                return;
+            }
             $was = CmsContract::statuses()[$contract->status] ?? $contract->status;
             $contract->status = CmsContract::STATUS_DRAFT;
             foreach (['signed_our_at', 'signed_party_at', 'refusal_at', 'refusal_side', 'ends_at_planned', 'terminated_at', 'termination_reason'] as $attribute) {
@@ -636,6 +665,24 @@ class ContractService
                 $this->replacementLeft((int)$contract->replaces_contract_id, 'Договор, который заменил этот, возвращён в работу');
             }
         });
+    }
+
+    /** The body of reopen() for a sent draft nobody signed; inside its transaction, the row is locked. */
+    private function recallSends(CmsContract $contract): void
+    {
+        $was = $contract->sent_at ? (int)$contract->sent_at : null;
+        $recalled = CmsContractSend::updateAll(['recalled_at' => time()],
+            ['and', ['cms_contract_id' => (int)$contract->id], CmsContractSend::actualCondition() ?: '1=1']);
+        $contract->sent_at = null;
+        $contract->send_method = null;
+        $contract->dropSnapshot();
+        $this->save($contract);
+        unset($contract->sends);
+        // The text names neither the number nor the sides: the feed of the client is read by Д1-14.
+        ContractFeed::write($contract, ContractFeed::TYPE_SEND_RECALLED,
+            'Отправка отозвана'.($was ? ' (был отправлен '.$this->date($was).')' : '').': возвращён в работу до подписей. '
+            .'Запись об отправке осталась в истории с пометкой «отозвана», зафиксированные реквизиты сняты — файл можно изменить и отправить заново',
+            ['recalled_sends' => (int)$recalled, 'sent_at' => $was]);
     }
 
     /**

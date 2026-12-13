@@ -304,6 +304,29 @@ try {
     $ipContract = $stand->contract(['cms_company_id' => $ipCompany->id, 'contractor_id' => $ip->id, 'our_contractor_id' => $our->id, 'cms_contract_type_id' => $type->id,
         'number' => 'ИП-7', 'contract_date' => '2026-12-10', 'text_file' => false]);
     $stand->check($texts($generator->missing($ipContract, $v1, $admin), true) === [], 'ИП без подписанта: не требуется, ничего не блокирует');
+    // Д2-2а: the gender of a signer is not told and the template uses the phrase of the preamble — a warning, never a block.
+    $genderLines = static fn(array $items): array => array_values(array_filter($items, static fn($item) => mb_strpos($item['text'], 'род подписанта') !== false));
+    $lines = $genderLines($generator->missing($fresh($contract), $v1, $admin));
+    $stand->check(count($lines) === 2 && !$lines[0]['blocking'] && !$lines[1]['blocking'] && mb_strpos($lines[0]['text'], 'ООО «Генерация»') !== false
+        && $lines[0]['target'] === ContractGenerator::TARGET_CONTRACTOR && (int)$lines[0]['id'] === (int)$party->id
+        && $lines[1]['target'] === ContractGenerator::TARGET_OUR_CONTRACTOR && (int)$lines[1]['id'] === (int)$our->id && mb_strpos($lines[0]['text'], 'действующего') !== false
+        && $generator->blockingError($fresh($contract), $v1, $admin) === null,
+        'Д2-2а: род подписанта не указан, шаблон использует ${party.intro} и ${our.intro}: предупреждение по каждой стороне со ссылкой на реквизиты, не блокирует');
+    $stand->check($genderLines($generator->missing($fresh($contract), $v2, $admin)) === [], 'Д2-2а: шаблон без фразы преамбулы и метки слова — о роде не спрашивает');
+    $actingDocx = $docx->make([['${party.name} в лице ${party.position_genitive} ${party.signer_genitive}, ${party.acting} на основании ${party.basis}']]);
+    $actingTemplate = new CmsContractTemplate(['name' => 'С меткой слова '.$suffix, 'cms_contract_type_id' => $otherType->id]);
+    $actingTemplate->save();
+    [$actingVersion, $inspection] = CmsContractTemplateVersion::upload($actingTemplate, $token($actingDocx));
+    $lines = $genderLines($generator->missing($fresh($contract), $actingVersion, $admin));
+    $stand->check($actingVersion && $inspection['unknown'] === [] && count($lines) === 1 && $lines[0]['target'] === ContractGenerator::TARGET_CONTRACTOR,
+        'Д2-2а: метка слова ${party.acting} известна проверке файла; без рода — предупреждение только по той стороне, чью метку шаблон использует');
+    $stand->check(count($genderLines($generator->missing($ipContract, $v1, $admin))) === 1 && $genderLines($generator->missing($ipContract, $v1, $admin))[0]['target'] === ContractGenerator::TARGET_OUR_CONTRACTOR,
+        'Д2-2а: у ИП род не спрашивается (подписывает сам) — предупреждение только о нашей организации');
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => 'female'], ['id' => (int)$party->id])->execute();
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => 'male'], ['id' => (int)$our->id])->execute();
+    $stand->check($genderLines($generator->missing($fresh($contract), $v1, $admin)) === [] && $genderLines($generator->missing($fresh($contract), $actingVersion, $admin)) === [],
+        'Д2-2а: род указан у обеих сторон — предупреждения нет');
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => null], ['id' => [(int)$party->id, (int)$our->id]])->execute();
     $noNumber = $newContract(['number' => null]);
     $stand->check(count(array_filter($texts($generator->missing($noNumber, $v1, $admin), true), static fn($text) => mb_strpos($text, 'Укажите номер договора') !== false)) === 1,
         'номера нет, шаблон подставляет ${contract.number}: блокирует');
@@ -407,6 +430,51 @@ try {
     $edited->subject = 'Поставка товара';
     $edited->save();
     $stand->check($generator->isOutdated($fresh($contract)), 'после правки предмета договора: «данные изменились, сформируйте заново»');
+
+    // Д2-2а: the gender of the signer in the generated text, and a change of it is «данные изменились».
+    $womanParty = $stand->contractor(['name' => 'ООО «Директор»', 'full_name' => 'Общество с ограниченной ответственностью «Директор»', 'inn' => '7700100006',
+        'signer_name' => 'Орлова Анна Викторовна', 'signer_name_genitive' => 'Орловой Анны Викторовны', 'signer_position' => 'Директор',
+        'signer_position_genitive' => 'директора', 'signer_basis' => 'Устава', 'signer_gender' => 'female', 'doc_emails' => 'docs@director.test'], $company);
+    $womanContract = $newContract(['contractor_id' => $womanParty->id]);
+    $generator->request($womanContract, $v1, $admin);
+    $womanText = $docx->text($pathOf((int)$generated($womanContract)[0]->storage_file_id));
+    $womanData = json_decode((string)$fresh($womanContract)->template_data, true);
+    $stand->check(mb_strpos($womanText, 'в лице директора Орловой Анны Викторовны, действующей на основании Устава') !== false
+        && mb_strpos($womanText, 'в лице директора Нашего Николая Николаевича, действующего на основании Устава') !== false
+        && ($womanData['values']['party.acting'] ?? null) === 'действующей' && ($womanData['values']['our.acting'] ?? null) === 'действующего',
+        'Д2-2а: в сформированном тексте — «действующей» у подписанта-женщины и «действующего» у стороны, где род не указан; значения сохранены в договоре');
+    $stand->check(!$generator->isOutdated($fresh($womanContract)), 'Д2-2а: файл сформирован по текущему роду подписанта');
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => 'male'], ['id' => (int)$womanParty->id])->execute();
+    $stand->check($generator->isOutdated($fresh($womanContract)), 'Д2-2а: род подписанта изменён после формирования — «данные изменились, сформируйте заново»');
+
+    // Д2-2а: sent, nobody has signed — «Вернуть в работу» recalls the sending, and the file is generated and sent anew.
+    $recallContract = $newContract();
+    $generator->request($recallContract, $v1, $admin);
+    $recallFirst = (int)$generated($recallContract)[0]->storage_file_id;
+    $recallFirstPath = $pathOf($recallFirst);
+    $recallSend = ContractService::instance()->markSent($fresh($recallContract), ['sent_at' => CmsContract::today(), 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => $recallFirst]);
+    $stand->check($generator->denyReason($fresh($recallContract), $admin) === ContractGenerator::SENT_ERROR && !$generator->isOffered($fresh($recallContract), $admin)
+        && ContractService::instance()->recallsSend($fresh($recallContract)), 'Д2-2а: заготовка — договор отправлен без подписей: формирование закрыто, возврат в работу возможен');
+    ContractService::instance()->reopen($fresh($recallContract));
+    $back = $fresh($recallContract);
+    $stand->check($back->status === CmsContract::STATUS_DRAFT && !$back->sent_at && !$back->snapshot_at && $generator->denyReason($back, $admin) === null && $generator->isOffered($back, $admin)
+        && (int)$generated($back)[0]->storage_file_id === $recallFirst, 'Д2-2а: после возврата отправленного договора формирование снова открыто, прежний файл на месте');
+    $back->subject = 'Предмет после отзыва отправки';
+    $back->save();
+    $generator->request($fresh($recallContract), $v1, $admin);
+    $recallSecond = (int)$generated($fresh($recallContract))[0]->storage_file_id;
+    $recallKept = CmsContractFile::find()->andWhere(['cms_contract_id' => $recallContract->id, 'storage_file_id' => $recallFirst])->one();
+    $recallRow = CmsContractSend::findOne((int)$recallSend->id);
+    $stand->check(count($generated($fresh($recallContract))) === 1 && $recallSecond !== $recallFirst
+        && mb_strpos($docx->text($pathOf($recallSecond)), 'Предмет: Предмет после отзыва отправки.') !== false,
+        'Д2-2а: файл сформирован заново с новыми данными');
+    $stand->check($recallRow && $recallRow->isRecalled && (int)$recallRow->storage_file_id === $recallFirst && is_file($recallFirstPath) && $recallKept
+        && $recallKept->role === CmsContractFile::ROLE_SENT && !$recallKept->isGenerated,
+        'Д2-2а: запись прежней отправки осталась с её файлом и отметкой «отозвана»; тот файл остался отправленным, уже не «сформированным»');
+    $newSend = ContractService::instance()->markSent($fresh($recallContract), ['sent_at' => CmsContract::today(), 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => $recallSecond]);
+    $stand->check((int)$fresh($recallContract)->getSends()->count() === 2 && !CmsContractSend::findOne((int)$newSend->id)->isRecalled && (int)$newSend->storage_file_id === $recallSecond
+        && $fresh($recallContract)->sent_at && $generator->denyReason($fresh($recallContract), $admin) === ContractGenerator::SENT_ERROR,
+        'Д2-2а: новая отправка — отдельная запись с новым файлом; формирование снова закрыто');
 
     // A failure of the library: the state `error`, the previous file stays.
     $brokenTemplate = new CmsContractTemplate(['name' => 'Сломанный файл '.$suffix, 'cms_contract_type_id' => $otherType->id]);
@@ -667,6 +735,94 @@ try {
     $stand->check(mb_strpos($card, 'data-sx-contract-generation="error"') !== false && mb_strpos($card, 'Проверочная ошибка') !== false, 'карточка: ошибка генерации показана текстом');
     $db->createCommand()->update(CmsContract::tableName(), ['generation_status' => 'done', 'generation_error' => null], ['id' => (int)$cardContract->id])->execute();
 
+    // Д2-2а: the library is optional. Without it the card offers neither the button nor the step, a direct request
+    // gets the refusal as before, and the section of the templates says what is switched off and what to install.
+    $bareContract = $newContract(['worker_id' => $worker->id]);
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$bareContract->id]);
+    $stand->check($code === '200' && mb_strpos($card, 'Сформировать по шаблону') !== false && mb_strpos($card, 'Сформируйте файл договора') !== false,
+        'Д2-2а: с библиотекой карточка черновика предлагает «Сформировать по шаблону» и шаг «Сформируйте файл договора»');
+    [$code, $page] = $request('cms/admin-cms-contract-template/view', ['pk' => (int)$template->id]);
+    $stand->check($code === '200' && mb_strpos($page, 'data-sx-contract-no-library') === false, 'Д2-2а: с библиотекой в карточке шаблона предупреждения нет');
+    DocxTemplate::$libraryClass = 'Missing\\Docx\\Library';
+    try {
+        [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$bareContract->id]);
+        $stand->check($code === '200' && mb_strpos($card, 'Сформировать по шаблону') === false && mb_strpos($card, 'Сформируйте файл') === false
+            && mb_strpos($card, 'admin-cms-contract/generate') === false && mb_strpos($card, 'Прикрепите текст договора') !== false && mb_strpos($card, 'Прикрепить файл') !== false,
+            'Д2-2а: без библиотеки в карточке черновика нет ни кнопки «Сформировать по шаблону», ни шага «Сформируйте файл договора»: первый шаг — «Прикрепите текст договора»');
+        [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$cardContract->id]);
+        $stand->check($code === '200' && mb_strpos($card, 'Сформировать заново') === false && mb_strpos($card, 'admin-cms-contract/generate') === false
+            && mb_strpos($card, 'по шаблону, редакция 1') !== false, 'Д2-2а: без библиотеки «Сформировать заново» скрыта; уже сформированный файл и его отметка остаются');
+        [$code, $answer] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$bareContract->id], ['ContractGenerateForm' => ['template_id' => (int)$template->id]]);
+        // The answer is JSON: the slash of the package name is escaped there.
+        $stand->check($generated($bareContract) === [] && mb_strpos($answer, 'phpword') !== false && mb_strpos($answer, 'не установлена библиотека') !== false
+            && ContractGenerator::statusOf($fresh($bareContract)) === 'none',
+            'Д2-2а: прямой запрос формирования без библиотеки — прежний понятный отказ, договор не тронут');
+        [$code, $page] = $request('cms/admin-cms-contract-template/view', ['pk' => (int)$template->id]);
+        $stand->check($code === '200' && mb_strpos($page, 'data-sx-contract-no-library') !== false && mb_strpos($page, 'Формирование договоров по шаблонам выключено') !== false
+            && mb_strpos($page, 'composer require phpoffice/phpword') !== false && mb_strpos($page, 'zip и gd') !== false && mb_strpos($page, 'Загрузить редакцию') !== false,
+            'Д2-2а: карточка шаблона без библиотеки — предупреждение: формирование выключено и что установить; раздел доступен');
+        // The list of the section: what it puts above the grid (the grid itself needs a real request — see the HTTP check).
+        $listNotice = static function (): string {
+            $controller = Yii::$app->createController('cms/admin-cms-contract-template')[0];
+            $event = new \skeeks\cms\backend\events\ViewRenderEvent();
+            call_user_func($controller->actions()['index']['on beforeRender'], $event);
+
+            return (string)$event->content;
+        };
+        $notice = $listNotice();
+        DocxTemplate::$libraryClass = 'PhpOffice\PhpWord\TemplateProcessor';
+        $withLibrary = $listNotice();
+        DocxTemplate::$libraryClass = 'Missing\Docx\Library';
+        $stand->check(mb_strpos($notice, 'data-sx-contract-no-library') !== false && mb_strpos($notice, 'Формирование договоров по шаблонам выключено') !== false
+            && mb_strpos($notice, 'composer require phpoffice/phpword') !== false && $withLibrary === '',
+            'Д2-2а: список шаблонов без библиотеки — то же предупреждение над списком; с библиотекой его нет');
+        $before = $versionsOf($template);
+        [$code, $answer] = $request('cms/admin-cms-contract-template/version', ['pk' => (int)$template->id],
+            ['ContractTemplateVersionForm' => ['files' => ['', $token($secondDocx)], 'comment' => 'Без библиотеки', 'is_current' => 0]]);
+        $stand->check($versionsOf($template) === $before + 1 && mb_strpos($answer, 'Меток найдено: 4') !== false, 'Д2-2а: без библиотеки редакция загружается и проверяется как прежде');
+    } finally {
+        DocxTemplate::$libraryClass = 'PhpOffice\\PhpWord\\TemplateProcessor';
+    }
+    // Without the `zip` extension the upload is refused with a text, not broken.
+    DocxTemplate::$zipClass = 'Missing\\ZipArchive';
+    try {
+        $before = $versionsOf($template);
+        [$code, $answer] = $request('cms/admin-cms-contract-template/version', ['pk' => (int)$template->id],
+            ['ContractTemplateVersionForm' => ['files' => ['', $token($secondDocx)], 'comment' => 'Без zip', 'is_current' => 0]]);
+        $stand->check($code === '200' && $versionsOf($template) === $before && mb_strpos($answer, 'расширения PHP zip') !== false,
+            'Д2-2а: без расширения zip загрузка редакции отклонена понятным текстом, редакция не создана');
+    } finally {
+        DocxTemplate::$zipClass = 'ZipArchive';
+    }
+
+    // Д2-2а: «Вернуть в работу» of a sent contract nobody signed, through the real controller.
+    $sentCard = $newContract(['worker_id' => $worker->id]);
+    $generator->request($sentCard, $v1, $admin);
+    $sentCardFile = (int)$generated($sentCard)[0]->storage_file_id;
+    $sentCardSend = ContractService::instance()->markSent($fresh($sentCard), ['sent_at' => CmsContract::today(), 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => $sentCardFile]);
+    $stand->actAs($worker);
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$sentCard->id]);
+    $stand->check($code === '200' && mb_strpos($card, 'admin-cms-contract/reopen') === false && mb_strpos($card, 'Сформировать заново') === false,
+        'Д2-2а: ответственный сотрудник (не администратор) в карточке отправленного договора «Вернуть в работу» не видит; формирование закрыто');
+    [$code] = $request('cms/admin-cms-contract/reopen', ['pk' => (int)$sentCard->id], ['ContractAction' => ['comment' => '']]);
+    $stand->check($code === '403' && $fresh($sentCard)->sent_at && !CmsContractSend::findOne((int)$sentCardSend->id)->isRecalled, 'Д2-2а: его прямой запрос возврата в работу — 403, отправка не отозвана');
+    $stand->actAs($admin);
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$sentCard->id]);
+    $stand->check($code === '200' && mb_strpos($card, 'admin-cms-contract/reopen') !== false && mb_strpos($card, 'Вернуть в работу') !== false
+        && mb_strpos($card, 'data-sx-contract-send-recalled') === false, 'Д2-2а: администратору карточка отправленного договора без подписей предлагает «Вернуть в работу»');
+    [$code, $window] = $request('cms/admin-cms-contract/reopen', ['pk' => (int)$sentCard->id]);
+    $stand->check($code === '200' && mb_strpos($window, 'Отправка будет отмечена отозванной') !== false && mb_strpos($window, 'предупредите его сами') !== false,
+        'Д2-2а: окно возврата говорит, что отправка будет отозвана, а контрагента CRM не извещает');
+    [$code] = $request('cms/admin-cms-contract/reopen', ['pk' => (int)$sentCard->id], ['ContractAction' => ['comment' => '']]);
+    $stand->check($code === '200' && !$fresh($sentCard)->sent_at && !$fresh($sentCard)->snapshot_at && CmsContractSend::findOne((int)$sentCardSend->id)->isRecalled,
+        'Д2-2а: контроллер — отправленный договор возвращён в работу, отправка отмечена отозванной');
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$sentCard->id]);
+    $stand->check($code === '200' && mb_strpos($card, 'data-sx-contract-send-recalled="'.(int)$sentCardSend->id.'"') !== false && mb_strpos($card, '>отозвана<') !== false
+        && mb_strpos($card, 'Сформировать заново') !== false && mb_strpos($card, 'Отметить отправку') !== false && mb_strpos($card, 'admin-cms-contract/reopen') === false,
+        'Д2-2а: карточка после возврата — отправка в истории с пометкой «отозвана», «Сформировать заново» и «Отметить отправку» доступны, возвращать больше нечего');
+    [$code] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$sentCard->id], ['ContractGenerateForm' => ['template_id' => (int)$template->id]]);
+    $stand->check(count($generated($sentCard)) === 1 && (int)$generated($sentCard)[0]->storage_file_id !== $sentCardFile, 'Д2-2а: контроллер — после возврата файл сформирован заново');
+
     // An employee without the permission of the templates.
     $stand->actAs($worker);
     foreach (['index' => [], 'view' => ['pk' => (int)$template->id], 'create' => [], 'update' => ['pk' => (int)$template->id], 'version' => ['pk' => (int)$template->id],
@@ -718,6 +874,7 @@ try {
     }
     Yii::$container->set(ContractGenerator::class, ContractGenerator::class);
     DocxTemplate::$libraryClass = 'PhpOffice\\PhpWord\\TemplateProcessor';
+    DocxTemplate::$zipClass = 'ZipArchive';
     $stand->actAs($admin);
     // Own records only: the kinds of this run with their templates and contracts, the companies and their requisites.
     $typeIds = array_filter([$type ? (int)$type->id : 0, $otherType ? (int)$otherType->id : 0]);

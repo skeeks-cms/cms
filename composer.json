@@ -79,9 +79,10 @@
 
         "kartik-v/yii2-mpdf": "1.0.6",
 
-        "phpoffice/phpword": "^1.4",
-
         "bower-asset/jquery": "2.2.*@stable | 2.1.*@stable | 1.11.*@stable | 1.12.*@stable"
+    },
+    "suggest": {
+        "phpoffice/phpword": "^1.4 — формирование договоров по шаблонам DOCX (CRM, «Шаблоны договоров»); нужны расширения PHP zip и gd"
     },
     "conflict": {
         "skeeks/cms-communication": "<1.19.3",
