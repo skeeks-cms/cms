@@ -12,6 +12,7 @@ use skeeks\cms\backend\helpers\BackendUrlHelper;
 use skeeks\cms\backend\widgets\BackendEntityLink;
 use skeeks\cms\backend\widgets\BackendSurfaceWidget;
 use skeeks\cms\contract\ContractService;
+use skeeks\cms\contract\template\ContractGenerator;
 use skeeks\cms\models\CmsContract;
 use skeeks\cms\models\CmsContractFile;
 use skeeks\cms\models\CmsContractSend;
@@ -96,6 +97,16 @@ foreach ([
     }
 }
 
+// The file from a template (Д2-2): offered while the contract is a draft without marks and its kind has a template.
+$generator = ContractGenerator::instance();
+$templatesReady = \skeeks\cms\models\CmsContractTemplate::ready();
+$canGenerate = $templatesReady && $generator->can($model);
+$hasTemplates = $canGenerate && (bool)\skeeks\cms\models\CmsContractTemplate::forContract($model);
+$generation = $templatesReady ? $generator->state($model) : ['status' => ContractGenerator::STATUS_NONE, 'at' => null, 'error' => null, 'version' => null, 'stale' => false];
+$generatedFiles = $templatesReady ? $generator->generatedFiles($model) : [];
+$generateLabel = $generatedFiles ? 'Сформировать заново' : 'Сформировать по шаблону';
+$generateRoute = ['/cms/admin-cms-contract/generate', 'pk' => (int)$model->id];
+
 // The steps of a draft: what is done is seen from the contract itself.
 $steps = [];
 if ($model->status === CmsContract::STATUS_DRAFT) {
@@ -105,7 +116,11 @@ if ($model->status === CmsContract::STATUS_DRAFT) {
     // signed, through ЭДО too — so the next steps are not shown as done while the file is missing.
     $hasFile = $model->hasContractFile();
     $steps = [
-        ['Прикрепите текст '.$noun, $hasFile, 'Без файла '.$noun.' отправка и подписи не отмечаются'],
+        // A kind with a template (Д2-2): the file is made by the CRM; a ready file may still be attached by hand.
+        $hasTemplates
+            ? ['Сформируйте файл '.$noun, $hasFile, 'Кнопка «Сформировать по шаблону»: CRM подставит стороны и реквизиты. Готовый файл можно прикрепить и вручную'
+                .' — без файла '.$noun.' отправка и подписи не отмечаются']
+            : ['Прикрепите текст '.$noun, $hasFile, 'Без файла '.$noun.' отправка и подписи не отмечаются'],
         // The two ways differ: through ЭДО the signature is put when the document is sent (no stamp, no scan).
         ['Подпишите, отправьте клиенту и отметьте отправку', $hasFile && $model->sent_at,
             'Через ЭДО: подпишите и отправьте у оператора, затем отметьте здесь — печать и скан не нужны. '
@@ -221,6 +236,7 @@ $this->registerCss(<<<CSS
 .sx-contract-row > :first-child { margin-right: auto; }
 .sx-contract-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sx-contract-feed { margin-top: 12px; }
+.sx-contract-generation { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--sx-radius-md, 8px); background: var(--sx-color-surface-muted); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 @media (max-width: 1100px) { .sx-contract-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) {
     .sx-contract-tiles, .sx-contract-sides, .sx-contract-steps { grid-template-columns: 1fr; }
@@ -289,6 +305,9 @@ CSS
                 <?php endif; ?>
             </div>
         <?php endif; ?>
+        <?php if ($hasTemplates && !$model->hasContractFile() && $generation['status'] !== ContractGenerator::STATUS_QUEUED) : ?>
+            <?php array_unshift($actions, $button($generateLabel, $generateRoute, 'primary', 'small', 'fas fa-file-word')); ?>
+        <?php endif; ?>
         <?php if ($actions) : ?>
             <div class="sx-contract-actions"><?= implode('', $actions); ?></div>
         <?php endif; ?>
@@ -324,6 +343,9 @@ CSS
     <section class="sx-contract-section">
         <h3 class="sx-contract-section__title">
             <span>Файлы</span>
+            <?php if ($hasTemplates && $generation['status'] !== ContractGenerator::STATUS_QUEUED) : ?>
+                <?= $button($generateLabel, $generateRoute, 'secondary', 'small', 'fas fa-file-word'); ?>
+            <?php endif; ?>
             <?php if ($service->can(ContractService::ACTION_ATTACH_SIGNED, $model)) : ?>
                 <?= $button('Подписанный экземпляр', ['/cms/admin-cms-contract/'.ContractService::ACTION_ATTACH_SIGNED, 'pk' => $pk], 'secondary', 'small', 'fas fa-file-signature'); ?>
             <?php endif; ?>
@@ -331,6 +353,26 @@ CSS
                 <?= $button('Прикрепить файл', ['/cms/admin-cms-contract/'.ContractService::ACTION_ATTACH, 'pk' => $pk], 'secondary', 'small', 'fas fa-paperclip'); ?>
             <?php endif; ?>
         </h3>
+        <?php if ($generation['status'] === ContractGenerator::STATUS_QUEUED) : ?>
+            <div class="sx-contract-generation" role="status" data-sx-contract-generation="queued"
+                 data-url="<?= Html::encode(Url::to(['/cms/admin-cms-contract/generation-state', 'pk' => $pk])); ?>">
+                <i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Файл формируется…
+                <?php if ($generation['stale']) : ?>
+                    <?= $muted('Задание ждёт дольше обычного: похоже, фоновые задачи на сайте не запущены. Нажмите «'.$generateLabel.'» ещё раз — файл сформируется сразу.'); ?>
+                    <?= $canGenerate ? $button($generateLabel, $generateRoute, 'secondary', 'small', 'fas fa-file-word') : ''; ?>
+                <?php endif; ?>
+            </div>
+        <?php elseif ($generation['status'] === ContractGenerator::STATUS_ERROR) : ?>
+            <div class="sx-contract-warning" role="alert" data-sx-contract-generation="error" style="margin: 0 0 12px;">
+                <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
+                Файл по шаблону не сформирован: <?= Html::encode((string)$generation['error']); ?>
+            </div>
+        <?php elseif ($canGenerate && $generatedFiles && $generator->isOutdated($model)) : ?>
+            <div class="sx-contract-warning" role="status" data-sx-contract-generation="outdated" style="margin: 0 0 12px;">
+                <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
+                Данные <?= $isChild ? 'документа' : 'договора'; ?> или сторон изменились после того, как файл был сформирован: в файле прежние значения. Нажмите «Сформировать заново».
+            </div>
+        <?php endif; ?>
         <?php if ($filesByKind = $model->filesByKind) : ?>
             <div class="sx-contract-files">
                 <?php foreach ($filesByKind as $kindCaption => $files) : ?>
@@ -338,13 +380,22 @@ CSS
                         <div class="sx-contract-label"><?= Html::encode($kindCaption); ?></div>
                         <?php foreach ($files as $file) : ?>
                             <?= $file->storageFile ? $fileLink($file->storageFile).($file->isStale ? ' '.$staleMark : '') : ''; ?>
+                            <?php if ($file->storageFile && $file->isGenerated) : ?>
+                                <?php $fileVersion = $file->templateVersion; ?>
+                                <?= Html::tag('span', 'по шаблону'.($fileVersion ? ', редакция '.(int)$fileVersion->number : ''), ['class' => 'sx-status',
+                                    'title' => 'Файл сформирован CRM по шаблону'.($fileVersion && $fileVersion->template ? ' «'.$fileVersion->template->name.'»' : '')
+                                        .($generation['at'] ? ' '.Yii::$app->formatter->asDatetime((int)$generation['at'], 'php:d.m.Y H:i') : ''),
+                                    'data-toggle' => 'tooltip', 'data-sx-contract-generated' => (int)$file->storage_file_id]); ?>
+                            <?php endif; ?>
                         <?php endforeach; ?>
                     </div>
                 <?php endforeach; ?>
             </div>
         <?php else : ?>
             <?= $muted($canAttach
-                ? 'Файлов нет. Прикрепите текст '.($isChild ? 'документа' : 'договора').' кнопкой «Прикрепить файл»; подписанный экземпляр добавляется при отметке подписи.'
+                ? ($hasTemplates
+                    ? 'Файлов нет. Сформируйте файл '.($isChild ? 'документа' : 'договора').' по шаблону или прикрепите готовый кнопкой «Прикрепить файл»; подписанный экземпляр добавляется при отметке подписи.'
+                    : 'Файлов нет. Прикрепите текст '.($isChild ? 'документа' : 'договора').' кнопкой «Прикрепить файл»; подписанный экземпляр добавляется при отметке подписи.')
                 : 'Файлов нет.'); ?>
         <?php endif; ?>
     </section>
@@ -515,6 +566,26 @@ CSS
         </section>
     <?php endif; ?>
 <?php BackendSurfaceWidget::end(); ?>
+
+<?php if ($generation['status'] === ContractGenerator::STATUS_QUEUED) : ?>
+    <?php
+    // The card asks for the state while the file is being made and reloads itself when it is ready (or failed).
+    $this->registerJs(<<<JS
+(function () {
+    var box = $('[data-sx-contract-generation="queued"]'), tries = 0;
+    if (!box.length) { return; }
+    var ask = function () {
+        if (!document.body.contains(box[0]) || ++tries > 150) { return; }
+        $.getJSON(box.data('url')).done(function (data) {
+            if (data && data.status && data.status !== 'queued') { window.location.reload(); return; }
+            setTimeout(ask, tries < 10 ? 2000 : 6000);
+        }).fail(function () { setTimeout(ask, 6000); });
+    };
+    setTimeout(ask, 1500);
+})();
+JS
+    ); ?>
+<?php endif; ?>
 
 <div class="sx-contract-feed">
     <?= CmsLogListWidget::widget([

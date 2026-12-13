@@ -132,6 +132,11 @@ class CmsContractFile extends ActiveRecord
         if ($storageFileId <= 0 || !CmsContract::ready()) {
             return false;
         }
+        // The file of an edition of a contract template: only who manages templates (the callers of this rule —
+        // the generic download of the storage and the API — get both rules by one question).
+        if (CmsContractTemplateVersion::storageFileDenied($storageFileId, $user)) {
+            return true;
+        }
         $contractIds = static::find()->select('cms_contract_id')->andWhere(['storage_file_id' => $storageFileId])->column();
         if (!$contractIds) {
             return false;
@@ -158,9 +163,13 @@ class CmsContractFile extends ActiveRecord
         }
         $seen = CmsContract::find()->forManager($user)->select(CmsContract::tableName().'.id');
 
-        return ['or',
-            ['not in', $idColumn, static::find()->select('storage_file_id')],
-            ['in', $idColumn, static::find()->select('storage_file_id')->andWhere(['cms_contract_id' => $seen])],
+        return ['and',
+            ['or',
+                ['not in', $idColumn, static::find()->select('storage_file_id')],
+                ['in', $idColumn, static::find()->select('storage_file_id')->andWhere(['cms_contract_id' => $seen])],
+            ],
+            // …and the files of the editions of contract templates only for who manages templates.
+            CmsContractTemplateVersion::storageListCondition($idColumn, $user),
         ];
     }
 
@@ -178,6 +187,20 @@ class CmsContractFile extends ActiveRecord
         if ($file && $file->id && CmsContract::ready() && static::find()->andWhere(['storage_file_id' => (int)$file->id])->exists()) {
             throw new \yii\base\UserException('Файл прикреплён к договору: удалить его можно только в форме договора.');
         }
+    }
+
+    /** The file was generated from a template (the mark `template_version_id`), not uploaded by a person. */
+    public function getIsGenerated(): bool
+    {
+        return $this->hasAttribute('template_version_id') && (int)$this->template_version_id > 0;
+    }
+
+    /**
+     * @return \yii\db\ActiveQuery
+     */
+    public function getTemplateVersion()
+    {
+        return $this->hasOne(CmsContractTemplateVersion::class, ['id' => 'template_version_id']);
     }
 
     /**

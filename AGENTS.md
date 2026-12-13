@@ -546,6 +546,18 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д2-2 (13.12.2026). Templates of contracts and the file generated from a template (m261213_120000; the contract —
+skill `references/crm-contract-templates.md`): `CmsContractTemplate` / `CmsContractTemplateVersion` (an edition is never changed),
+the section `AdminCmsContractTemplateController` under the permission `CmsContractTemplate::PERMISSION` (`rbac/init` after the
+update), `contract\template\*` — `ContractTags` (the one class of the marks), `DocxTemplate` / `DocxProcessor` (the check of an
+upload needs only zip and dom; the document needs `phpoffice/phpword`, and without it everything else works),
+`ContractDataProviders` (`Skeeks::$contractDataProviders`, the core registers none), `ContractGenerator` (the generated file is
+the text of the contract with `cms_contract_file.template_version_id`; a regeneration replaces only such files; refused once
+the contract has a snapshot or a signature; in the request, or the job `cms.contract-generate` with the `jobs` component),
+`ContractGenerateForm` (the window `generate` of the card). The state columns of the generation are written by
+`updateAttributes()` and are neither safe attributes, nor grid columns, nor journalled. Tests: `contract-template-tags.php`,
+`contract-generation-stand.php` (real commits, own records), `contract-migrations-repeat-stand.php`, `crm-leak-audit.php`.
+
 Step Д2-1 (13.12.2026, templates of contracts start). The signer of a contractor and the e-mails for documents:
 columns `signer_name`, `signer_name_genitive`, `signer_position`, `signer_position_genitive`, `signer_basis`,
 `doc_emails` of `cms_contractor` and the same of both sides in the snapshot of `cms_contract` (m261213_100000);

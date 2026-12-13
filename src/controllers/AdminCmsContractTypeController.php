@@ -10,11 +10,15 @@ namespace skeeks\cms\controllers;
 use skeeks\cms\backend\controllers\BackendModelStandartController;
 use skeeks\cms\backend\grid\BackendEntityLinkColumn;
 use skeeks\cms\models\CmsContract;
+use skeeks\cms\contract\template\ContractDataProviders;
+use skeeks\cms\models\CmsContractTemplate;
 use skeeks\cms\models\CmsContractType;
 use skeeks\cms\rbac\CmsManager;
 use skeeks\yii2\form\fields\BoolField;
 use skeeks\yii2\form\fields\FieldSet;
+use skeeks\yii2\form\fields\HtmlBlock;
 use skeeks\yii2\form\fields\NumberField;
+use skeeks\yii2\form\fields\SelectField;
 use yii\base\Event;
 use yii\db\Expression;
 use yii\helpers\ArrayHelper;
@@ -119,7 +123,27 @@ class AdminCmsContractTypeController extends BackendModelStandartController
 
     public function updateFields($action)
     {
-        return [
+        /** @var CmsContractType $model */
+        $model = $action->model;
+        $templates = [];
+        // The default template of the kind (Д2-2): chosen by who manages templates, among the templates of the
+        // main contract of this kind.
+        if (CmsContractTemplate::ready() && CmsContractTemplate::canManage() && $model && !$model->isNewRecord) {
+            $options = ArrayHelper::map(CmsContractTemplate::find()
+                ->andWhere(['cms_contract_type_id' => (int)$model->id])->andWhere(['or', ['child_kind' => null], ['child_kind' => '']])
+                ->andWhere($model->default_template_id ? ['or', ['is_active' => 1], ['id' => (int)$model->default_template_id]] : ['is_active' => 1])
+                ->orderBy(['name' => SORT_ASC])->all(), 'id', 'name');
+            $templates['default_template_id'] = $options
+                ? ['class' => SelectField::class, 'items' => $options]
+                : ['class' => HtmlBlock::class, 'content' => Html::tag('div', Html::tag('p',
+                    'Шаблонов этого вида пока нет: добавьте шаблон в разделе «Шаблоны договоров».', ['class' => 'sx-collection-cell__secondary']), ['class' => 'col-12'])];
+        }
+        $providers = CmsContractTemplate::ready() ? ContractDataProviders::options() : [];
+        if ($providers) {
+            $templates['data_provider'] = ['class' => SelectField::class, 'items' => $providers];
+        }
+
+        return array_filter([
             'name',
             'is_active' => ['class' => BoolField::class, 'allowNull' => false],
             'sort' => ['class' => NumberField::class],
@@ -134,6 +158,11 @@ class AdminCmsContractTypeController extends BackendModelStandartController
                     'remind_days' => ['class' => NumberField::class],
                 ],
             ],
-        ];
+            'templates' => $templates ? [
+                'class' => FieldSet::class,
+                'name' => 'Файл договора по шаблону',
+                'fields' => $templates,
+            ] : null,
+        ]);
     }
 }

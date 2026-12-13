@@ -331,7 +331,9 @@ class CmsContract extends ActiveRecord
                     ['snapshot_at', 'status', 'sent_at', 'send_method', 'signed_our_at', 'signed_party_at', 'refusal_at', 'refusal_side',
                         'ends_at_planned', 'terminated_at', 'termination_reason', 'replaced_end_at'],
                     // The feed is read by employees who may not see the related contract: it is never named there.
-                    ['parent_id', 'replaces_contract_id']
+                    ['parent_id', 'replaces_contract_id'],
+                    // The generation from a template is not a change made by a person; its values repeat the contract.
+                    self::generationAttributes()
                 ),
                 'relation_map' => [
                     'cms_company_id' => 'company',
@@ -609,7 +611,19 @@ class CmsContract extends ActiveRecord
      */
     public function gridAutoColumnsExcluded(): array
     {
-        return ['parent_id', 'replaces_contract_id'];
+        return array_merge(['parent_id', 'replaces_contract_id'], self::generationAttributes());
+    }
+
+    /**
+     * The service columns of the generation from a template (step Д2-2):
+     * written only by contract\template\ContractGenerator, never loaded from
+     * a request, never journalled, never an automatic column of a list.
+     *
+     * @return string[]
+     */
+    public static function generationAttributes(): array
+    {
+        return ['template_version_id', 'template_data', 'generated_at', 'generation_status', 'generation_error'];
     }
 
     /**
@@ -665,7 +679,7 @@ class CmsContract extends ActiveRecord
     public function safeAttributes()
     {
         return array_values(array_diff(parent::safeAttributes(),
-            static::serviceAttributes(), ['cms_site_id', 'created_by', 'updated_by', 'created_at', 'updated_at']));
+            static::serviceAttributes(), self::generationAttributes(), ['cms_site_id', 'created_by', 'updated_by', 'created_at', 'updated_at']));
     }
 
     /** The marks a save outside ContractService tries to change. */
@@ -1517,6 +1531,16 @@ class CmsContract extends ActiveRecord
     public function getContractType()
     {
         return $this->hasOne(CmsContractType::class, ['id' => 'cms_contract_type_id']);
+    }
+
+    /**
+     * The edition of the template the file of the contract is generated from.
+     *
+     * @return \yii\db\ActiveQuery
+     */
+    public function getTemplateVersion()
+    {
+        return $this->hasOne(CmsContractTemplateVersion::class, ['id' => 'template_version_id']);
     }
 
     /**

@@ -209,6 +209,9 @@ return [
                     // «Войти как пользователь» (components\Impersonation).
                     \skeeks\cms\components\Impersonation::PERMISSION,
 
+                    // «Шаблоны договоров»: templates, editions, the default template of a kind.
+                    \skeeks\cms\models\CmsContractTemplate::PERMISSION,
+
 
                     "cms/admin-tree",
                     "cms/admin-tree/index",
@@ -268,6 +271,10 @@ return [
         [
             'name'        => \skeeks\cms\components\Impersonation::PERMISSION,
             'description' => ['skeeks/cms', 'Вход под другим пользователем (без смены пароля)'],
+        ],
+        [
+            'name'        => \skeeks\cms\models\CmsContractTemplate::PERMISSION,
+            'description' => ['skeeks/cms', 'Шаблоны договоров'],
         ],
 
         [

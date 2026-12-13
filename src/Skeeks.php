@@ -111,6 +111,9 @@ class Skeeks extends Component implements BootstrapInterface
         // A file of a contract is not removed through the storage (the last confirmation of the signatures stays).
         \yii\base\Event::on(\skeeks\cms\models\StorageFile::class, \skeeks\cms\models\StorageFile::EVENT_BEFORE_STORAGE_DELETE,
             [\skeeks\cms\models\CmsContractFile::class, 'onStorageFileDelete']);
+        // …and the file of an edition of a contract template goes only with the template (Д2-2).
+        \yii\base\Event::on(\skeeks\cms\models\StorageFile::class, \skeeks\cms\models\StorageFile::EVENT_BEFORE_STORAGE_DELETE,
+            [\skeeks\cms\models\CmsContractTemplateVersion::class, 'onStorageFileDelete']);
 
         // П2д: the protection of a client follows its payments (cms-shop, when installed) and services.
         $protection = static function (callable $callback) {
@@ -408,6 +411,11 @@ class Skeeks extends Component implements BootstrapInterface
             'name_one'   => 'Вид договора',
             'controller' => 'cms/admin-cms-contract-type',
         ],
+        \skeeks\cms\models\CmsContractTemplate::class => [
+            'name'       => 'Шаблоны договоров',
+            'name_one'   => 'Шаблон договора',
+            'controller' => 'cms/admin-cms-contract-template',
+        ],
         CmsProject::class        => [
             'name'       => 'Проекты',
             'name_one'   => 'Проект',
@@ -517,6 +525,18 @@ class Skeeks extends Component implements BootstrapInterface
      * @var array
      */
     public $recordSources = [];
+
+    /**
+     * Providers of the data of a kind of contracts — the marks a project or a
+     * package adds to the templates of contracts (a list from its tables, a
+     * tariff): code => class name or Yii object config of a
+     * \skeeks\cms\contract\template\ContractDataProviderInterface. A kind of
+     * contracts chooses one of the registered. The core registers none.
+     * Registrations of several packages merge.
+     *
+     * @var array
+     */
+    public $contractDataProviders = [];
 
     /** @var \skeeks\cms\source\RecordSourceInterface[] */
     private $_recordSourceInstances = [];

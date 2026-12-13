@@ -66,12 +66,54 @@ class CmsContractType extends ActiveRecord
             [['term_months', 'prolong_months', 'notice_days', 'remind_days'], 'default', 'value' => null],
             [['term_months', 'prolong_months'], 'integer', 'min' => 1, 'max' => 1200],
             [['notice_days', 'remind_days'], 'integer', 'min' => 0, 'max' => 3650],
-        ]);
+        ], $this->hasAttribute('default_template_id') && $this->hasAttribute('data_provider') ? [
+            [['default_template_id', 'data_provider'], 'default', 'value' => null],
+            [['default_template_id'], 'integer'],
+            [['default_template_id'], 'validateDefaultTemplate'],
+            [['data_provider'], 'string', 'max' => 64],
+            [['data_provider'], 'validateDataProvider'],
+        ] : []);
+    }
+
+    /** The default template is a template of this kind for the main contract; set by who manages templates. */
+    public function validateDefaultTemplate($attribute)
+    {
+        if (!$this->default_template_id || !$this->isAttributeChanged($attribute, false)) {
+            return;
+        }
+        if (\Yii::$app instanceof \yii\web\Application && !CmsContractTemplate::canManage()) {
+            $this->addError($attribute, 'Шаблон по умолчанию выбирает сотрудник с правом «Шаблоны договоров».');
+
+            return;
+        }
+        $template = CmsContractTemplate::ready() ? CmsContractTemplate::findOne((int)$this->default_template_id) : null;
+        if (!$template || $this->isNewRecord || (int)$template->cms_contract_type_id !== (int)$this->id || $template->child_kind) {
+            $this->addError($attribute, 'Выберите шаблон основного договора этого вида.');
+        }
+    }
+
+    /** The provider of the data is one of the registered; a stored code of a removed package may stay as it is. */
+    public function validateDataProvider($attribute)
+    {
+        if ($this->data_provider !== null && $this->data_provider !== '' && $this->isAttributeChanged($attribute, false)
+            && !isset(\skeeks\cms\contract\template\ContractDataProviders::options()[$this->data_provider])) {
+            $this->addError($attribute, 'Такой поставщик данных не подключён.');
+        }
+    }
+
+    /**
+     * @return \yii\db\ActiveQuery
+     */
+    public function getDefaultTemplate()
+    {
+        return $this->hasOne(CmsContractTemplate::class, ['id' => 'default_template_id']);
     }
 
     public function attributeLabels()
     {
         return ArrayHelper::merge(parent::attributeLabels(), [
+            'default_template_id' => 'Шаблон по умолчанию',
+            'data_provider' => 'Поставщик данных',
             'name' => 'Название',
             'sort' => 'Порядок',
             'is_active' => 'Активен',
@@ -89,6 +131,8 @@ class CmsContractType extends ActiveRecord
             'term_months' => 'Пусто — договор бессрочный. Значения этого вида подставляются в новый договор, их можно изменить в самом договоре.',
             'notice_days' => 'За сколько дней до окончания срока сторона должна заявить, что не продлевает договор.',
             'remind_days' => 'За сколько дней до крайнего срока отказа напомнить ответственному.',
+            'default_template_id' => 'По нему формируется файл нового договора этого вида; при формировании можно выбрать другой шаблон.',
+            'data_provider' => 'Добавляет в шаблоны этого вида свои метки — например, перечни из разделов проекта.',
         ]);
     }
 

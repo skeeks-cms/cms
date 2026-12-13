@@ -209,8 +209,8 @@ try {
         'Д1-14: миграция — накопленная запись ленты услуги хранит факт смены договора без id, остальные поля на месте');
     $stand->check(!isset($contractData['replaces_contract_id']) && !isset($contractData['parent_id']) && $contractData['subject']['value'] === 'новый'
         && mb_strpos(json_encode($contractData), '98765432') === false, 'Д1-14: миграция — из прежних записей журнала договора убраны основной и заменяемый договор (повтор ничего не меняет)');
-    $stand->check(in_array('cms_contract_id', (new CmsDeal())->gridAutoColumnsExcluded(), true) && (new CmsContract())->gridAutoColumnsExcluded() === ['parent_id', 'replaces_contract_id'],
-        'Д1-14: id договора услуги и связанные договоры не становятся автоматическими колонками списка');
+    $stand->check(in_array('cms_contract_id', (new CmsDeal())->gridAutoColumnsExcluded(), true) && (new CmsContract())->gridAutoColumnsExcluded() === array_merge(['parent_id', 'replaces_contract_id'], CmsContract::generationAttributes()),
+        'Д1-14: id договора услуги и связанные договоры не становятся автоматическими колонками списка (Д2-2: и служебные поля генерации по шаблону)');
 } finally {
     $transaction->rollBack();
 }

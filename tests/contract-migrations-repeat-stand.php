@@ -437,6 +437,112 @@ try {
     $expect($error === null && $signerReady() === [false, false, false], 'Д2-1: откат без данных убирает колонки'.($error ? ' — '.$error : ''));
     $error = $harness->run($db, $signerClass, 'safeUp');
     $expect($error === null && $harness->snapshot($db, $signerTables) === $signerSchema, 'Д2-1: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
+
+    // ============ Д2-2: templates of contracts, their editions and the columns of the generation (m261213_120000) —
+    // every interruption point, the readiness on the real schema between two statements, a rollback with data.
+    $templateClass = 'm261213_120000__create_tables__cms_contract_template';
+    require_once dirname(__DIR__).'/src/migrations/'.$templateClass.'.php';
+    $templateTables = ['cms_contract_template', 'cms_contract_template_version', 'cms_contract_type', 'cms_contract', 'cms_contract_file'];
+    $templateModel = \skeeks\cms\models\CmsContractTemplate::class;
+    $templateNeeds = [
+        'cms_contract_template' => ['id', 'cms_contract_type_id', 'child_kind', 'our_contractor_id', 'is_active'],
+        'cms_contract_template_version' => ['id', 'cms_contract_template_id', 'number', 'storage_file_id', 'is_current', 'tags'],
+        'cms_contract_type' => ['default_template_id', 'data_provider'],
+        'cms_contract' => ['template_version_id', 'template_data', 'generated_at', 'generation_status', 'generation_error'],
+        'cms_contract_file' => ['template_version_id'],
+    ];
+    // What the database really has of the step: [present, needed].
+    $templateHas = static function () use ($db, $templateNeeds): array {
+        $present = $needed = 0;
+        foreach ($templateNeeds as $table => $columns) {
+            $schema = $db->getTableSchema($table, true);
+            foreach ($columns as $column) {
+                $needed++;
+                $present += $schema && $schema->getColumn($column) ? 1 : 0;
+            }
+        }
+
+        return [$present, $needed];
+    };
+    $templateReady = static function () use ($db, $templateModel): bool {
+        $db->getSchema()->refresh();
+        $templateModel::resetReady();
+
+        return $templateModel::ready();
+    };
+    $expect($templateReady() === false, 'Д2-2: до миграции шаблоны не готовы');
+    $harness->check($db, $templateClass, $templateTables, $expect);
+    $consistent = true;
+    $seenPartial = $partialChecked = false;
+    $generator = new \skeeks\cms\contract\template\ContractGenerator();
+    for ($limit = 2; $limit < 120; $limit++) {
+        $harness->run($db, $templateClass, 'safeDown');
+        if ($harness->run($db, $templateClass, 'safeUp', $limit) === null) {
+            break;
+        }
+        [$present, $needed] = $templateHas();
+        $ready = $templateReady();
+        $consistent = $consistent && $ready === ($present === $needed);
+        if ($present > 0 && $present < $needed) {
+            $seenPartial = true;
+            if (!$partialChecked && $db->getTableSchema('cms_contract_template', true) && !$db->getTableSchema('cms_contract', true)->getColumn('generation_status')) {
+                // The code on that schema: nothing of the templates is offered or asked, the rest of a contract is as before.
+                $partialChecked = true;
+                $partialContract = \skeeks\cms\models\CmsContract::findOne($snapshotId);
+                $partialType = new \skeeks\cms\models\CmsContractType();
+                $typeRules = array_merge(...array_map(static fn($rule) => (array)$rule[0], $partialType->rules()));
+                $expect($partialContract !== null && $templateModel::forContract($partialContract) === [] && $templateModel::defaultFor($partialContract) === null
+                    && $generator->denyReason($partialContract) === $templateModel::NOT_MIGRATED_ERROR && $generator->generatedFiles($partialContract) === []
+                    && \skeeks\cms\contract\template\ContractGenerator::statusOf($partialContract) === 'none'
+                    && \skeeks\cms\models\CmsContractFile::storageFileDenied(900001) === false
+                    && \skeeks\cms\models\CmsContractTemplateVersion::storageListCondition('id') === '1=1'
+                    && !array_intersect(['default_template_id', 'data_provider'], $typeRules),
+                    'Д2-2: на промежуточной схеме (таблица шаблонов есть, колонок генерации нет) шаблоны не предлагаются, генерация отвечает «база не обновлена», '
+                    .'правила хранилища и формы вида — прежние');
+            }
+        }
+    }
+    $expect($consistent && $seenPartial && $partialChecked, 'Д2-2: на каждой промежуточной схеме готовность шаблонов равна тому, что есть в базе (готово только при всех таблицах и колонках)');
+    $error = $harness->run($db, $templateClass, 'safeUp');
+    $expect($error === null && $templateReady() === true, 'Д2-2: после полного up шаблоны готовы'.($error ? ' — '.$error : ''));
+    $templateSchema = $harness->snapshot($db, $templateTables);
+    $keys = [];
+    foreach ($templateSchema['foreignKeys'] as $row) {
+        $parts = explode('|', $row);
+        $keys[$parts[1]] = $parts[6];
+    }
+    // MariaDB tells RESTRICT of InnoDB as RESTRICT or as NO ACTION: both refuse the removal.
+    $keeps = static fn(string $key) => in_array($keys[$key] ?? null, ['RESTRICT', 'NO ACTION'], true);
+    $expect($keeps('cms_contract_template_version__file') && $keeps('cms_contract__template_version')
+        && $keeps('cms_contract_file__template_version') && ($keys['cms_contract_type__default_template'] ?? null) === 'SET NULL',
+        'Д2-2: файл редакции и редакция выпущенного договора не удаляются каскадом (RESTRICT), шаблон по умолчанию у вида — SET NULL');
+    // A rollback with data is refused before the first DDL, whatever the data are.
+    $templateRefused = static function (string $what, string $label) use ($harness, $db, $templateClass, $templateTables, $templateSchema, $expect) {
+        $error = $harness->run($db, $templateClass, 'safeDown');
+        $expect($error !== null && mb_strpos($error, 'Откат невозможен') !== false && mb_strpos($error, $label) !== false
+            && $harness->snapshot($db, $templateTables) === $templateSchema, 'Д2-2: '.$what.' — откат отклонён, схема не тронута'.($error ? '' : ' (отказа не было)'));
+    };
+    $db->createCommand()->insert('cms_contract_template', ['id' => 930001, 'cms_site_id' => 1, 'cms_contract_type_id' => $typeId, 'name' => 'Проверка'])->execute();
+    $templateRefused('шаблон', 'шаблоны договоров: 1');
+    $db->createCommand()->insert('cms_contract_template_version', ['id' => 930001, 'cms_contract_template_id' => 930001, 'number' => 1, 'storage_file_id' => 900001])->execute();
+    $templateRefused('редакция', 'редакции шаблонов: 1');
+    $db->createCommand()->insert('cms_contract_file', ['cms_contract_id' => $snapshotId, 'storage_file_id' => 900002, 'role' => 'draft', 'template_version_id' => 930001])->execute();
+    $templateRefused('сформированный файл', 'сформированные файлы договоров: 1');
+    $db->createCommand()->delete('cms_contract_file', ['storage_file_id' => 900002])->execute();
+    $db->createCommand()->delete('cms_contract_template_version')->execute();
+    $db->createCommand()->delete('cms_contract_template')->execute();
+    $db->createCommand()->update('cms_contract', ['template_data' => '{"values":{}}'], ['id' => $snapshotId])->execute();
+    $templateRefused('значения меток в договоре', 'значения меток в договорах: 1');
+    $db->createCommand()->update('cms_contract', ['template_data' => null], ['id' => $snapshotId])->execute();
+    $db->createCommand()->update('cms_contract_type', ['data_provider' => 'demo'], ['id' => $typeId])->execute();
+    $templateRefused('поставщик данных у вида', 'поставщик данных у видов договоров: 1');
+    $db->createCommand()->update('cms_contract_type', ['data_provider' => null], ['id' => $typeId])->execute();
+    $error = $harness->run($db, $templateClass, 'safeDown');
+    $expect($error === null && $templateReady() === false && !$db->getTableSchema('cms_contract_template', true),
+        'Д2-2: откат без данных убирает таблицы и колонки'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $templateClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, $templateTables) === $templateSchema && $templateReady() === true,
+        'Д2-2: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();

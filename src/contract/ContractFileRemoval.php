@@ -106,6 +106,11 @@ class ContractFileRemoval
             return;
         }
         $linked = array_map('intval', CmsContractFile::find()->select('storage_file_id')->andWhere(['storage_file_id' => $ids])->column());
+        // A file an edition of a template still names stays too (the removal of an edition comes here as well).
+        if (\skeeks\cms\models\CmsContractTemplate::ready()) {
+            $linked = array_merge($linked, array_map('intval', \skeeks\cms\models\CmsContractTemplateVersion::find()
+                ->select('storage_file_id')->andWhere(['storage_file_id' => $ids])->column()));
+        }
         foreach (CmsStorageFile::findAll(array_diff($ids, $linked)) as $file) {
             try {
                 $file->delete();

@@ -108,6 +108,23 @@ return [
                     'resourceKey' => static function () { return 'cms:contract-daily'; },
                     'dedupKey' => static function () { return 'cms:contract-daily'; },
                 ],
+                // Договоры (Д2-2): the file of a contract from a template (contract\template\ContractGenerator::request()).
+                // One run per contract; a request made during a run keeps one waiting run beside it.
+                'cms.contract-generate' => [
+                    'type' => 'cms.contract-generate',
+                    'title' => 'Договоры: файл по шаблону',
+                    'handler' => \skeeks\cms\jobs\ContractGenerateJobHandler::class,
+                    'queue' => 'default',
+                    'visibility' => 'transient',
+                    'timeout' => 300,
+                    'leaseSeconds' => 60,
+                    'maxAttempts' => 1,
+                    'idempotent' => true,
+                    'overlapPolicy' => 'coalesce',
+                    'permission' => \skeeks\cms\rbac\CmsManager::PERMISSION_ROLE_ADMIN_ACCESS,
+                    'resourceKey' => static function (array $payload) { return 'cms:contract-generate:'.(int) ($payload['contract_id'] ?? 0); },
+                    'dedupKey' => static function (array $payload) { return 'cms:contract-generate:'.(int) ($payload['contract_id'] ?? 0); },
+                ],
                 // Local copy of Google fonts (components\LocalFonts): queued by a page that has no copy yet.
                 'cms.local-fonts' => [
                     'type' => 'cms.local-fonts',

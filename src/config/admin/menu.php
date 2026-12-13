@@ -519,6 +519,13 @@ return array_merge(dashboardsMenu(), [
                             'accessCallback' => static fn() => \skeeks\cms\models\CmsContract::ready(),
                         ],
                         [
+                            "label" => "Шаблоны договоров",
+                            "url"   => ["cms/admin-cms-contract-template"],
+                            'priority' => 900,
+                            "img"   => ['\skeeks\cms\assets\CmsAsset', 'images/icons/admin-menu/bill.svg'],
+                            'accessCallback' => static fn() => \skeeks\cms\models\CmsContractTemplate::ready() && \skeeks\cms\models\CmsContractTemplate::canManage(),
+                        ],
+                        [
                             "label" => "Роли доступа клиентов",
                             "url"   => ["cms/admin-cms-deal-role"],
                             'priority' => 900,

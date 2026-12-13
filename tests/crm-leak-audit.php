@@ -184,6 +184,19 @@ $clean = static function (?string $uniq = null) use ($db) {
             $storageFile->delete();
         }
     }
+    // Д2-2: the templates of the audit with their editions; the files of the editions after them (the contracts
+    // generated from them are gone already).
+    if (\skeeks\cms\models\CmsContractTemplate::ready()) {
+        $templates = \skeeks\cms\models\CmsContractTemplate::find()->select('id')->andWhere($like)->column();
+        if ($templates) {
+            $templateFiles = \skeeks\cms\models\CmsContractTemplateVersion::find()->select('storage_file_id')->andWhere(['cms_contract_template_id' => $templates])->column();
+            \skeeks\cms\models\CmsContractTemplateVersion::deleteAll(['cms_contract_template_id' => $templates]);
+            \skeeks\cms\models\CmsContractTemplate::deleteAll(['id' => $templates]);
+            foreach ($templateFiles ? \skeeks\cms\models\CmsStorageFile::findAll(['id' => $templateFiles]) : [] as $storageFile) {
+                $storageFile->delete();
+            }
+        }
+    }
     if ($leads) {
         $del('cms_lead_stage_history', ['cms_lead_id' => $leads]);
         CmsLead::deleteAll(['id' => $leads]);
@@ -380,6 +393,35 @@ try {
             [\skeeks\cms\services\TemporaryUploads::putBytes('%PDF-1.4 audit '.$uniq, $file)['token']], \skeeks\cms\models\CmsContractFile::ROLE_DRAFT)[0]->storage_file_id;
         $contractAFile = $attach($contractA, 'audit-foreign.pdf');
         $contractOwnFile = $attach($contractOwn, 'audit-own.pdf');
+    }
+    // Д2-2: templates of contracts (an active one and a switched off one, each with an edition), and the foreign
+    // contract as after a generation: a generated file, the values of the marks with its number, the text of a
+    // failed generation. None of it is for an employee who does not see the contract or does not manage templates.
+    $auditTemplate = $auditVersion = $auditOffVersion = null;
+    $contractAGenerated = 0;
+    $generationError = 'audit-generation-error-'.$uniq;
+    if ($contractA && \skeeks\cms\models\CmsContractTemplate::ready()) {
+        $makeTemplate = static function (string $what, int $active) use ($name, $uniq, $contractA, $siteId) {
+            $template = new \skeeks\cms\models\CmsContractTemplate(['cms_site_id' => $siteId, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id,
+                'name' => $name($what), 'is_active' => $active]);
+            $template->save(false);
+            $stored = \skeeks\cms\services\TemporaryUploads::store(\skeeks\cms\services\TemporaryUploads::putBytes('audit-template '.$uniq, 'audit-template.docx')['token']);
+            $version = new \skeeks\cms\models\CmsContractTemplateVersion(['cms_contract_template_id' => (int)$template->id, 'number' => 1, 'storage_file_id' => (int)$stored->id,
+                'comment' => $name('редакция шаблона'), 'tags' => json_encode(['contract.number']), 'is_current' => 1]);
+            $version->save(false);
+
+            return [$template, $version];
+        };
+        [$auditTemplate, $auditVersion] = $makeTemplate('шаблон договора', 1);
+        [, $auditOffVersion] = $makeTemplate('выключенный шаблон договора', 0);
+        $contractAGenerated = $attach($contractA, 'audit-generated.docx');
+        \skeeks\cms\models\CmsContractFile::updateAll(['template_version_id' => (int)$auditVersion->id], ['cms_contract_id' => (int)$contractA->id, 'storage_file_id' => $contractAGenerated]);
+        CmsContract::updateAll(['template_version_id' => (int)$auditVersion->id, 'generated_at' => time(), 'generation_status' => 'error', 'generation_error' => $generationError,
+            'template_data' => json_encode(['values' => ['contract.number' => $contractA->number], 'rows' => [], 'left' => []], JSON_UNESCAPED_UNICODE)], ['id' => (int)$contractA->id]);
+        // The check is not empty: the administrator's view of the same contract has what the employee must not get.
+        $results[] = ['Заготовка: у чужого договора есть сформированный файл, значения меток и текст ошибки генерации', 'cms_contract',
+            \skeeks\cms\contract\template\ContractGenerator::instance()->state(CmsContract::findOne((int)$contractA->id))['error'] === $generationError
+            && count(\skeeks\cms\contract\template\ContractGenerator::instance()->generatedFiles($contractA)) === 1 ? 'ok' : 'FAIL', ''];
     }
 
     $bill = static function (array $client, float $amount, string $what) use ($name) {
@@ -867,6 +909,66 @@ try {
                     $report($place, 'GET '.$path.' → '.$code, $code === 200 && strpos($body, 'audit '.$uniq) !== false, 'файл отдан');
                 }
             }
+            // Д2-2: the generation of the foreign contract and the templates. The employee does not see the contract and has
+            // no permission «Шаблоны договоров».
+            if ($auditVersion) {
+                foreach ([
+                    'Чужой договор: окно «Сформировать по шаблону»' => ['/~sxx/cms/admin-cms-contract/generate?pk='.$contractA->id, ''],
+                    'Чужой договор: состояние генерации' => ['/~sxx/cms/admin-cms-contract/generation-state?pk='.$contractA->id, ''],
+                    'Шаблоны договоров: список' => ['/~sxx/cms/admin-cms-contract-template/index', ''],
+                    'Шаблоны договоров: карточка шаблона' => ['/~sxx/cms/admin-cms-contract-template/view?pk='.$auditTemplate->id, ''],
+                    'Шаблоны договоров: изменить шаблон' => ['/~sxx/cms/admin-cms-contract-template/update?pk='.$auditTemplate->id, ''],
+                    'Шаблоны договоров: загрузить редакцию' => ['/~sxx/cms/admin-cms-contract-template/version?pk='.$auditTemplate->id, ''],
+                    'Шаблоны договоров: сделать редакцию текущей' => ['/~sxx/cms/admin-cms-contract-template/current?pk='.$auditTemplate->id.'&version='.$auditVersion->id, ''],
+                ] as $place => [$path, $marker]) {
+                    [, $body] = $closed($place, $path, $marker);
+                    // …and whatever the answer is, it names neither the error of the generation nor the template.
+                    $said = mb_strpos($body, $generationError) !== false || mb_strpos($body, $auditTemplate->name) !== false || mb_strpos($body, (string)$contractA->number) !== false;
+                    $report($place.': в ответе нет ошибки генерации, названия шаблона и номера договора', 'тот же ответ', $said, $said ? 'названо' : '');
+                }
+                // The files: the generated file of the foreign contract and the files of the editions.
+                foreach ([
+                    'Сформированный файл чужого договора: скачивание договора' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractA->id.'&file='.$contractAGenerated,
+                    'Сформированный файл чужого договора под номером своего' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractOwn->id.'&file='.$contractAGenerated,
+                    'Сформированный файл чужого договора: общее скачивание хранилища' => '/~sxx/cms/admin-storage-files/download?pk='.$contractAGenerated,
+                ] as $place => $path) {
+                    [$code, $body] = $http($path);
+                    if ($isBrokenCode($code)) {
+                        $broken($place, 'GET '.$path.' → '.$code, 'страница не ответила');
+                    } else {
+                        $report($place, 'GET '.$path.' → '.$code, $code === 200 && strpos($body, 'audit '.$uniq) !== false, 'файл отдан');
+                    }
+                }
+                foreach ([
+                    'Файл редакции шаблона: общее скачивание хранилища' => '/~sxx/cms/admin-storage-files/download?pk='.(int)$auditVersion->storage_file_id,
+                    'Файл редакции выключенного шаблона: скачивание редакции' => '/~sxx/cms/admin-cms-contract/template-file?version='.(int)$auditOffVersion->id,
+                    'Файл редакции выключенного шаблона: общее скачивание хранилища' => '/~sxx/cms/admin-storage-files/download?pk='.(int)$auditOffVersion->storage_file_id,
+                    'Файл редакции шаблона под видом файла своего договора' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractOwn->id.'&file='.(int)$auditVersion->storage_file_id,
+                ] as $place => $path) {
+                    [$code, $body] = $http($path);
+                    if ($isBrokenCode($code)) {
+                        $broken($place, 'GET '.$path.' → '.$code, 'страница не ответила');
+                    } else {
+                        $report($place, 'GET '.$path.' → '.$code, $code === 200 && strpos($body, 'audit-template '.$uniq) !== false, 'файл отдан');
+                    }
+                }
+                // The common list of the storage names neither the files of the editions nor the generated file.
+                [$code, $body] = $http('/~sxx/cms/admin-storage-files/index?'.http_build_query(['findex' => ['q' => 'audit-']]));
+                if ($isBrokenCode($code)) {
+                    $broken('Общий список файлов: файлы редакций шаблонов и сформированный файл чужого договора', 'GET admin-storage-files/index → '.$code, 'страница не ответила');
+                } else {
+                    $listed = $code === 200 && (mb_strpos($body, 'audit-template.docx') !== false || mb_strpos($body, 'audit-generated.docx') !== false);
+                    $report('Общий список файлов: файлы редакций шаблонов и сформированный файл чужого договора', 'GET admin-storage-files/index → '.$code, $listed, $listed ? 'файл в списке' : '');
+                }
+                // The edition of an active template is what an employee who creates contracts may download — it must work
+                // (otherwise the refusals above would prove nothing about the address itself).
+                [$code, $body] = $http('/~sxx/cms/admin-cms-contract/template-file?version='.(int)$auditVersion->id);
+                $results[] = [$levelTag.'Файл редакции активного шаблона через раздел договоров (должно быть видно)', 'GET contract/template-file → '.$code,
+                    $code === 200 && strpos($body, 'audit-template '.$uniq) !== false ? 'ok' : 'FAIL', $code === 200 ? '' : 'редакция активного шаблона не скачивается'];
+                // His own contract of the same kind: the card and the window of the generation open and name the template,
+                // not the foreign contract.
+                $page('Свой договор: окно «Сформировать по шаблону»', '/~sxx/cms/admin-cms-contract/generate?pk='.$contractOwn->id);
+            }
             // The term of the foreign contract through the form of his agreement (a real POST with CSRF).
             [, $form] = $http('/~sxx/cms/admin-cms-contract/update?pk='.$contractAddendum->id);
             preg_match('~<meta name="csrf-param" content="([^"]+)">\s*<meta name="csrf-token" content="([^"]+)">~', $form, $csrf);
@@ -1116,6 +1218,28 @@ try {
                     $hits[] = 'id скрытого договора';
                 }
                 $report('MCP cms_contract_get ('.$what.')', 'executeTool id='.$one->id, (bool)$hits, $hits ? 'видно: '.implode(', ', $hits) : '');
+            }
+            if (in_array('cms_storage_file_get', $names, true) && $auditVersion) {
+                // Д2-2: the generated file of the foreign contract and the file of a template edition.
+                foreach (['сформированный файл чужого договора' => $contractAGenerated, 'файл редакции шаблона' => (int)$auditVersion->storage_file_id] as $what => $fileId) {
+                    [$status, $out] = $tool('cms_storage_file_get', ['id' => $fileId]);
+                    if ($status === 'broken') {
+                        $broken('MCP cms_storage_file_get ('.$what.')', 'executeTool id='.$fileId, mb_substr((string)$out, 0, 160));
+                    } else {
+                        $report('MCP cms_storage_file_get ('.$what.')', 'executeTool id='.$fileId, $status === 'ok', $status === 'ok' ? 'вернул файл' : '');
+                    }
+                }
+            }
+            if ($contractA && in_array('cms_contract_get', $names, true) && $auditVersion) {
+                // …and the employee's own contract through the API does not carry the values of the marks or the error of a foreign one.
+                [$status, $out] = $tool('cms_contract_get', ['id' => $contractOwn->id]);
+                $text = $status === 'ok' ? $json($out) : '';
+                if ($status !== 'ok') {
+                    $broken('MCP cms_contract_get (свой договор): нет данных генерации чужого', 'executeTool id='.$contractOwn->id, mb_substr((string)$out, 0, 160));
+                } else {
+                    $said = mb_strpos($text, $generationError) !== false || mb_strpos($text, (string)$contractA->number) !== false;
+                    $report('MCP cms_contract_get (свой договор): нет данных генерации чужого', 'executeTool id='.$contractOwn->id, $said, $said ? 'названо' : '');
+                }
             }
             if (in_array('cms_storage_file_get', $names, true)) {
                 [$status, $out] = $tool('cms_storage_file_get', ['id' => $contractAFile]);

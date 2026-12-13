@@ -15,6 +15,8 @@ use skeeks\cms\backend\widgets\BackendEntityLink;
 use skeeks\cms\backend\widgets\BackendEntityMedia;
 use skeeks\cms\contract\ContractActionForm;
 use skeeks\cms\contract\ContractService;
+use skeeks\cms\contract\template\ContractGenerateForm;
+use skeeks\cms\contract\template\ContractGenerator;
 use skeeks\cms\crm\WorkerVisibilityFilter;
 use skeeks\cms\helpers\RequestResponse;
 use skeeks\cms\models\CmsCompany;
@@ -22,6 +24,8 @@ use skeeks\cms\models\CmsContract;
 use skeeks\cms\models\CmsContractFile;
 use skeeks\cms\models\CmsContractor;
 use skeeks\cms\models\CmsContractSend;
+use skeeks\cms\models\CmsContractTemplate;
+use skeeks\cms\models\CmsContractTemplateVersion;
 use skeeks\cms\models\CmsContractType;
 use skeeks\cms\models\CmsUser;
 use skeeks\cms\models\queries\CmsContractQuery;
@@ -177,6 +181,39 @@ class AdminCmsContractController extends BackendModelStandartController
             ];
         }
 
+        // «Сформировать по шаблону» / «Сформировать заново» (Д2-2): the template and what the contract lacks.
+        $actions['generate'] = [
+            'class' => BackendModelUpdateAction::class,
+            'name' => 'Сформировать по шаблону',
+            'isVisible' => false,
+            'size' => BackendModelUpdateAction::SIZE_SMALL,
+            'buttons' => ['save'],
+            'successMessage' => 'Файл сформирован',
+            'accessCallback' => fn() => $this->model && ContractGenerator::instance()->can($this->model),
+            'fields' => function ($action) {
+                return $this->generateFields($action->formModels['gen']);
+            },
+            'on initFormModels' => function (Event $event) {
+                $event->sender->formModels = ['gen' => new ContractGenerateForm(['contract' => $this->model])];
+            },
+            'on beforeSave' => function (Event $event) {
+                $event->sender->isSaveFormModels = false;
+                /** @var ContractGenerateForm $form */
+                $form = $event->sender->formModels['gen'];
+                if (!$form->apply()) {
+                    throw new \yii\base\UserException(implode(' ', $form->getFirstErrors()) ?: 'Файл не сформирован.');
+                }
+                $event->sender->successMessage = $form->result === ContractGenerator::STATUS_QUEUED ? 'Файл формируется…' : 'Файл сформирован';
+            },
+        ];
+        // GET pk: the state of the generation, asked by the card while the file is being made.
+        $actions['generation-state'] = [
+            'class' => BackendModelAction::class,
+            'name' => 'Состояние файла',
+            'isVisible' => false,
+            'callback' => [$this, 'generationState'],
+        ];
+
         // «Доступны сотруднику»: the contracts the chosen employee sees (administrator only).
         $actions['index'] = WorkerVisibilityFilter::apply($actions['index']);
 
@@ -214,6 +251,130 @@ class AdminCmsContractController extends BackendModelStandartController
         \Yii::$app->response->headers->set('Cache-Control', 'private, no-store');
 
         return \Yii::$app->response->sendFile($path, (string)($stored->downloadName ?: 'file'), ['mimeType' => 'application/octet-stream']);
+    }
+
+    /** The state of the generation of the file of the contract of `pk` (JSON): the card reloads when it changes. */
+    public function generationState()
+    {
+        \Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+        $state = ContractGenerator::instance()->state($this->model);
+
+        return ['status' => $state['status'], 'stale' => $state['stale']];
+    }
+
+    /** The address of the download of the file of a template edition (the action `template-file`). */
+    public static function templateFileUrl(CmsContractTemplateVersion $version, bool $absolute = false): string
+    {
+        return \yii\helpers\Url::to(['/cms/admin-cms-contract/template-file', 'version' => (int)$version->id], $absolute);
+    }
+
+    /**
+     * GET version: the DOCX of an edition of a contract template. The file of
+     * a template is not a file of a contract and is not given by the generic
+     * download of the storage: here it is given to who may create contracts
+     * of its kind — an employee of the section on the site of the template
+     * (an active template of an active kind), and to who manages templates.
+     */
+    public function actionTemplateFile()
+    {
+        $version = CmsContractTemplate::ready() ? CmsContractTemplateVersion::findOne((int)\Yii::$app->request->get('version')) : null;
+        $template = $version ? $version->template : null;
+        $site = \Yii::$app->skeeks->site;
+        $allowed = $template && $site && (int)$template->cms_site_id === (int)$site->id
+            && (CmsContractTemplate::canManage() || ($template->is_active && $template->contractType && $template->contractType->is_active));
+        $path = $allowed ? $version->getFilePath() : '';
+        if ($path === '') {
+            throw new \yii\web\NotFoundHttpException('Файл не найден или у вас нет к нему доступа.');
+        }
+        \Yii::$app->response->headers->set('X-Content-Type-Options', 'nosniff');
+        \Yii::$app->response->headers->set('Cache-Control', 'private, no-store');
+
+        return \Yii::$app->response->sendFile($path, $version->getDownloadName(), ['mimeType' => 'application/octet-stream']);
+    }
+
+    /** The fields of the window «Сформировать по шаблону»: the template and what the contract lacks for each one. */
+    public function generateFields(ContractGenerateForm $form): array
+    {
+        $contract = $form->contract;
+        $templates = $form->templates();
+        $generator = ContractGenerator::instance();
+        $selectId = Html::getInputId($form, 'template_id');
+        $link = function (array $item) use ($contract): string {
+            $routes = [
+                ContractGenerator::TARGET_CONTRACT => ['/cms/admin-cms-contract/update', 'pk' => (int)$contract->id],
+                ContractGenerator::TARGET_CONTRACTOR => ['/cms/admin-cms-contractor/update', 'pk' => (int)($item['id'] ?? 0)],
+                ContractGenerator::TARGET_OUR_CONTRACTOR => ['/cms/admin-cms-contractor-our/update', 'pk' => (int)($item['id'] ?? 0)],
+                ContractGenerator::TARGET_TEMPLATES => ['/cms/admin-cms-contract-template'],
+            ];
+            $url = !empty($item['url']) ? (string)$item['url'] : null;
+            $target = (string)($item['target'] ?? '');
+            if ($url === null && isset($routes[$target])) {
+                // The section of the templates is linked only for who may open it; a record needs its id.
+                if ($target === ContractGenerator::TARGET_TEMPLATES ? CmsContractTemplate::canManage() : ($target === ContractGenerator::TARGET_CONTRACT || !empty($item['id']))) {
+                    $url = \yii\helpers\Url::to($routes[$target]);
+                }
+            }
+
+            return $url ? ' '.Html::a('Исправить', $url, ['target' => '_blank', 'data-pjax' => 0]) : '';
+        };
+        $list = static function (array $items) use ($link): string {
+            if (!$items) {
+                return Html::tag('p', '<i class="fas fa-check" aria-hidden="true"></i> Всё заполнено: файл можно формировать.', ['class' => 'sx-contract-generate__ok']);
+            }
+            $rows = '';
+            foreach ($items as $item) {
+                $rows .= Html::tag('li',
+                    Html::tag('span', $item['blocking'] ? 'нужно' : 'желательно', ['class' => 'sx-status '.($item['blocking'] ? 'sx-status--danger' : 'sx-status--warning')])
+                    .' '.Html::encode($item['text']).$link($item),
+                    ['data-sx-missing' => $item['blocking'] ? 'blocking' : 'warning']);
+            }
+
+            return Html::tag('ul', $rows, ['class' => 'sx-contract-generate__list']);
+        };
+        $this->view->registerCss(<<<CSS
+.sx-backend-form > .error-summary ~ .error-summary { display: none !important; }
+.sx-contract-generate__list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.sx-contract-generate__list a { text-decoration: underline; white-space: nowrap; }
+.sx-contract-generate__ok { margin: 0; color: var(--sx-color-success-on-soft, var(--sx-color-text)); }
+CSS
+        );
+        $this->view->registerJs(<<<JS
+(function () {
+    var toggle = function () {
+        var id = String($('#{$selectId}').val() || '');
+        $('[data-sx-generate-missing]').each(function () { $(this).prop('hidden', String($(this).data('sx-generate-missing')) !== id); });
+    };
+    $('body').off('change.sxContractGenerate').on('change.sxContractGenerate', '#{$selectId}', toggle);
+    toggle();
+})();
+JS
+        );
+        $blocks = '';
+        if (!$templates) {
+            $blocks = Html::tag('div', $list($form->missing(null)), ['data-sx-generate-missing' => '']);
+        }
+        foreach ($templates as $template) {
+            $blocks .= Html::tag('div', $list($form->missing($template)), ['data-sx-generate-missing' => (int)$template->id, 'hidden' => (int)$template->id !== (int)$form->template_id]);
+        }
+        $regenerate = (bool)$generator->generatedFiles($contract);
+        $word = $contract->parent_id ? 'документа' : 'договора';
+
+        return array_filter([
+            [
+                'class' => HtmlBlock::class,
+                'content' => Html::tag('div', Html::tag('p', Html::encode($regenerate
+                    ? 'Файл '.$word.' будет сформирован заново: прежний сформированный файл заменится новым. Файлы, прикреплённые вручную, не затрагиваются.'
+                    : 'CRM подставит в шаблон стороны, реквизиты и данные '.$word.' и прикрепит готовый файл Word к '.($contract->parent_id ? 'документу' : 'договору').'.')),
+                    ['class' => 'col-12']),
+            ],
+            'gen.template_id' => $templates ? ['class' => SelectField::class, 'items' => $form->templateOptions(), 'allowNull' => false] : null,
+            [
+                'class' => HtmlBlock::class,
+                'content' => Html::tag('div',
+                    Html::tag('label', 'Чего не хватает', ['class' => 'control-label']).$blocks,
+                    ['class' => 'col-12 form-group', 'data-sx-generate-check' => 1]),
+            ],
+        ]);
     }
 
     /**
