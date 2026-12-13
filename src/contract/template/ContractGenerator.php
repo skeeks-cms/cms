@@ -136,13 +136,14 @@ class ContractGenerator
      *
      * @param CmsContractTemplateVersion|null $version null — no template is chosen (the kind has none)
      * @param \skeeks\cms\models\User|null    $user    the acting employee
-     * @return array list of `['text' => string, 'blocking' => bool, 'target' => TARGET_*|null, 'id' => int|null]`
+     * @return array list of `['text' => string, 'blocking' => bool, 'target' => TARGET_*|null, 'id' => int|null, 'field' => string|null]`
      */
     public function missing(CmsContract $contract, ?CmsContractTemplateVersion $version, $user = null): array
     {
         $items = [];
-        $add = static function (string $text, bool $blocking, ?string $target = null, ?int $id = null) use (&$items) {
-            $items[] = ['text' => $text, 'blocking' => $blocking, 'target' => $target, 'id' => $id];
+        // $field — the attribute of the target to correct: the window of «Исправить» is opened at its input.
+        $add = static function (string $text, bool $blocking, ?string $target = null, ?int $id = null, ?string $field = null) use (&$items) {
+            $items[] = ['text' => $text, 'blocking' => $blocking, 'target' => $target, 'id' => $id, 'field' => $field];
         };
         $uses = static fn(array $tags) => $version ? $version->hasAnyTag($tags) : false;
 
@@ -155,7 +156,7 @@ class ContractGenerator
                 ? 'Для этого документа нет шаблона: добавьте шаблон вида «'.($type ? $type->name : '').'» для документа «'.$contract->kindName.'» и загрузите его редакцию.'
                 : 'У вида договора «'.($type ? $type->name : '').'» нет шаблона с загруженной редакцией.', true, self::TARGET_TEMPLATES);
         } elseif (!$version->getFilePath()) {
-            $add('Файл редакции шаблона не найден в хранилище: загрузите редакцию заново.', true, self::TARGET_TEMPLATES);
+            $add('Файл редакции шаблона не найден в хранилище: загрузите редакцию заново.', true, self::TARGET_TEMPLATES, (int)$version->cms_contract_template_id);
         }
 
         // The requisites of both sides — the rule of a sending and a signature (Д1-8).
@@ -177,10 +178,10 @@ class ContractGenerator
             $business = in_array($type, [CmsContractor::TYPE_LEGAL, CmsContractor::TYPE_INDIVIDUAL], true);
             $composite = [$side.'.intro', $side.'.requisites'];
             if ($business && $empty('inn')) {
-                $add($whose.' не указан ИНН.', $uses(array_merge([$side.'.inn'], $composite)), $target, $id);
+                $add($whose.' не указан ИНН.', $uses(array_merge([$side.'.inn'], $composite)), $target, $id, 'inn');
             }
             if ($business && $empty('address')) {
-                $add($whose.' не указан адрес.', $uses([$side.'.address', $side.'.requisites']), $target, $id);
+                $add($whose.' не указан адрес.', $uses([$side.'.address', $side.'.requisites']), $target, $id, 'address');
             }
             // The signer: an organisation needs one; a sole proprietor signs himself.
             if ($type === CmsContractor::TYPE_LEGAL) {
@@ -192,35 +193,37 @@ class ContractGenerator
                     'signer_basis' => ['основание полномочий подписанта', [$side.'.basis', $side.'.intro']],
                 ];
                 $needed = $absent = [];
+                $firstNeeded = null;
                 foreach ($fields as $field => [$label, $tags]) {
                     if ($empty($field)) {
                         $absent[] = $label;
                         if ($uses($tags)) {
                             $needed[] = $label;
+                            $firstNeeded = $firstNeeded ?? $field;
                         }
                     }
                 }
                 if ($needed) {
-                    $add($whose.' не указаны данные подписанта, которые шаблон подставляет в текст: '.implode(', ', $needed).'.', true, $target, $id);
+                    $add($whose.' не указаны данные подписанта, которые шаблон подставляет в текст: '.implode(', ', $needed).'.', true, $target, $id, $firstNeeded);
                 } elseif ($absent && $empty('signer_name')) {
-                    $add($whose.' не указан подписант.', false, $target, $id);
+                    $add($whose.' не указан подписант.', false, $target, $id, 'signer_name');
                 }
                 // The gender (Д2-2а): a warning — without it the text says «действующего».
                 if (CmsContract::contractorSnapshotHasSignerGender() && $empty('signer_gender')
                     && $uses([$side.'.intro', $side.'.acting'])) {
-                    $add($whose.' не указан род подписанта: в тексте будет «действующего на основании…».', false, $target, $id);
+                    $add($whose.' не указан род подписанта: в тексте будет «действующего на основании…».', false, $target, $id, 'signer_gender');
                 }
             }
             if ($empty('doc_emails') && ($side === ContractTags::SIDE_PARTY || $uses([$side.'.emails']))) {
-                $add($whose.' не указана почта для обмена документами.', false, $target, $id);
+                $add($whose.' не указана почта для обмена документами.', false, $target, $id, 'doc_emails');
             }
         }
 
         if (trim((string)$contract->number) === '' && $uses(['contract.number'])) {
-            $add('Укажите номер договора: шаблон подставляет его в текст.', true, self::TARGET_CONTRACT, (int)$contract->id);
+            $add('Укажите номер договора: шаблон подставляет его в текст.', true, self::TARGET_CONTRACT, (int)$contract->id, 'number');
         }
         if (!$contract->contract_date && $uses(['contract.date', 'contract.date_text'])) {
-            $add('Не указана дата договора: в тексте на её месте будет пусто.', false, self::TARGET_CONTRACT, (int)$contract->id);
+            $add('Не указана дата договора: в тексте на её месте будет пусто.', false, self::TARGET_CONTRACT, (int)$contract->id, 'contract_date');
         }
         if ($contract->parent_id && $uses(['parent.number', 'parent.date', 'parent.date_text']) && !ContractTags::parentOf($contract, $user)) {
             $add(self::PARENT_HIDDEN_ERROR, true);
@@ -238,7 +241,7 @@ class ContractGenerator
             $unknown = array_values(array_filter($version->getTagList(), static fn($tag) => !isset($known[$tag])));
             if ($unknown) {
                 $add('В шаблоне есть метки, которые нечем заполнить, — они останутся в тексте как есть: '
-                    .implode(', ', array_map(static fn($tag) => '${'.$tag.'}', $unknown)).'.', false, self::TARGET_TEMPLATES);
+                    .implode(', ', array_map(static fn($tag) => '${'.$tag.'}', $unknown)).'.', false, self::TARGET_TEMPLATES, (int)$version->cms_contract_template_id);
             }
         }
 

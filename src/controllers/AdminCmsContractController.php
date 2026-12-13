@@ -292,6 +292,35 @@ class AdminCmsContractController extends BackendModelStandartController
         return \Yii::$app->response->sendFile($path, $version->getDownloadName(), ['mimeType' => 'application/octet-stream']);
     }
 
+    /**
+     * Where «Исправить» of a line of «чего не хватает» leads and whether the acting employee may open it — by
+     * the rules of the target itself (the access of its controller and of its action).
+     *
+     * @return array [route|null, allowed, whom to ask when it is not allowed]
+     */
+    protected function generateFixTarget(string $target, int $id, CmsContract $contract): array
+    {
+        $user = \Yii::$app->user;
+        switch ($target) {
+            case ContractGenerator::TARGET_CONTRACT:
+                // The window itself is open only to who may edit the contract.
+                return [['/cms/admin-cms-contract/update', 'pk' => (int)$contract->id], true, ''];
+            case ContractGenerator::TARGET_CONTRACTOR:
+                return [$id ? ['/cms/admin-cms-contractor/update', 'pk' => $id] : null,
+                    $id && $user->can('cms/admin-company') && \skeeks\cms\crm\CrmAccess::instance()->canEditContractor((int)$user->id, $id),
+                    'исправит ответственный за клиента или администратор'];
+            case ContractGenerator::TARGET_OUR_CONTRACTOR:
+                return [$id ? ['/cms/admin-cms-contractor-our/update', 'pk' => $id] : null,
+                    $id && $user->can(CmsManager::PERMISSION_ROLE_ADMIN_ACCESS), 'наши реквизиты исправит администратор'];
+            case ContractGenerator::TARGET_TEMPLATES:
+                // A known template — its card (the editions are uploaded there); otherwise the list of the section.
+                return [$id ? ['/cms/admin-cms-contract-template/view', 'pk' => $id] : ['/cms/admin-cms-contract-template/index'],
+                    CmsContractTemplate::canManage(), 'шаблоны ведёт сотрудник с правом «Шаблоны договоров»'];
+        }
+
+        return [null, false, ''];
+    }
+
     /** The fields of the window «Сформировать по шаблону»: the template and what the contract lacks for each one. */
     public function generateFields(ContractGenerateForm $form): array
     {
@@ -299,23 +328,30 @@ class AdminCmsContractController extends BackendModelStandartController
         $templates = $form->templates();
         $generator = ContractGenerator::instance();
         $selectId = Html::getInputId($form, 'template_id');
+        // «Исправить» opens the standard action window of the backend (a drawer over this one) right on the form
+        // of the target (owner's remark, step Д2-2б); after a save there the list is asked again (the script below).
+        // The link is given only to who may open the target; otherwise the line says whom to ask.
         $link = function (array $item) use ($contract): string {
-            $routes = [
-                ContractGenerator::TARGET_CONTRACT => ['/cms/admin-cms-contract/update', 'pk' => (int)$contract->id],
-                ContractGenerator::TARGET_CONTRACTOR => ['/cms/admin-cms-contractor/update', 'pk' => (int)($item['id'] ?? 0)],
-                ContractGenerator::TARGET_OUR_CONTRACTOR => ['/cms/admin-cms-contractor-our/update', 'pk' => (int)($item['id'] ?? 0)],
-                ContractGenerator::TARGET_TEMPLATES => ['/cms/admin-cms-contract-template'],
-            ];
-            $url = !empty($item['url']) ? (string)$item['url'] : null;
             $target = (string)($item['target'] ?? '');
-            if ($url === null && isset($routes[$target])) {
-                // The section of the templates is linked only for who may open it; a record needs its id.
-                if ($target === ContractGenerator::TARGET_TEMPLATES ? CmsContractTemplate::canManage() : ($target === ContractGenerator::TARGET_CONTRACT || !empty($item['id']))) {
-                    $url = \yii\helpers\Url::to($routes[$target]);
+            $id = (int)($item['id'] ?? 0);
+            [$route, $allowed, $whom] = $this->generateFixTarget($target, $id, $contract);
+            if (!empty($item['url'])) {
+                // A remark of the provider of the kind with its own address: the provider answers for the access.
+                $url = $windowUrl = (string)$item['url'];
+            } elseif ($route && $allowed) {
+                $url = \yii\helpers\Url::to($route);
+                $helper = \skeeks\cms\backend\helpers\BackendUrlHelper::createByParams($route)->enableEmptyLayout();
+                // A form is shown without the tabs of its record; a section (the templates) keeps its own buttons.
+                $windowUrl = (string)($target === ContractGenerator::TARGET_TEMPLATES ? $helper : $helper->enableNoActions()->enableNoModelActions())->url;
+                // The window opens at the input to correct (helpers\FormFieldAnchor: the form shows the input its address names).
+                if ($target !== ContractGenerator::TARGET_TEMPLATES) {
+                    $windowUrl .= \skeeks\cms\helpers\FormFieldAnchor::anchor($target === ContractGenerator::TARGET_CONTRACT ? $contract : new CmsContractor(), $item['field'] ?? null);
                 }
+            } else {
+                return $route && $whom !== '' ? ' '.Html::tag('span', '— '.$whom, ['class' => 'sx-contract-muted', 'data-sx-generate-fix-none' => $target]) : '';
             }
 
-            return $url ? ' '.Html::a('Исправить', $url, ['target' => '_blank', 'data-pjax' => 0]) : '';
+            return ' '.Html::a('Исправить', $url, ['data-sx-generate-fix' => $windowUrl, 'data-sx-generate-fix-target' => $target ?: 'provider', 'data-pjax' => 0]);
         };
         $list = static function (array $items) use ($link): string {
             if (!$items) {
@@ -335,9 +371,13 @@ class AdminCmsContractController extends BackendModelStandartController
 .sx-backend-form > .error-summary ~ .error-summary { display: none !important; }
 .sx-contract-generate__list { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .sx-contract-generate__list a { text-decoration: underline; white-space: nowrap; }
+.sx-contract-generate__list .sx-contract-muted { color: var(--sx-color-text-muted, #6b7280); }
+[data-sx-generate-check][aria-busy="true"] { opacity: .6; }
 .sx-contract-generate__ok { margin: 0; color: var(--sx-color-success-on-soft, var(--sx-color-text)); }
 CSS
         );
+        // The standard action window (sx.classes.backend.widgets.Action): this window is a custom view of a hidden action.
+        \skeeks\cms\backend\widgets\assets\ControllerActionsWidgetAsset::register($this->view);
         $this->view->registerJs(<<<JS
 (function () {
     var toggle = function () {
@@ -346,6 +386,40 @@ CSS
     };
     $('body').off('change.sxContractGenerate').on('change.sxContractGenerate', '#{$selectId}', toggle);
     toggle();
+    // The templates offered: when a correction changed them, the whole window is read again.
+    var offered = function (root) {
+        return root.find('#{$selectId} option').map(function () { return String($(this).val()); }).get().join(',');
+    };
+    // After a save in the window of «Исправить» the list is asked again by the address of this very window: the same
+    // action, the same rights, no other place of output. The chosen template stays.
+    var refresh = function () {
+        var box = $('[data-sx-generate-check]');
+        box.attr('aria-busy', 'true');
+        $.get(window.location.href).done(function (html) {
+            var page = $('<div>').append($.parseHTML(String(html)));
+            var fresh = page.find('[data-sx-generate-check]');
+            if (!fresh.length || offered(page) !== offered($(document))) {
+                window.location.reload();
+                return;
+            }
+            box.html(fresh.html());
+            toggle();
+        }).always(function () { box.removeAttr('aria-busy'); });
+    };
+    $('body').off('click.sxContractGenerateFix').on('click.sxContractGenerateFix', '[data-sx-generate-fix]', function (e) {
+        // A click with a modifier is the choice of the person: the ordinary address of the link.
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.which === 2 || typeof sx.classes.backend.widgets.Action !== 'function') {
+            return;
+        }
+        e.preventDefault();
+        // `updateSuccessCallback` — the standard answer of the action to «something was saved there», called when
+        // its window closes. A form that stays open after «Сохранить» tells about the save at once (`model-update`):
+        // the list is asked then too, so it is already right when the person looks back.
+        var action = new sx.classes.backend.widgets.Action({isOpenNewWindow: true, url: String($(this).data('sx-generate-fix')), updateSuccessCallback: refresh});
+        action.getWindow().on('model-update', refresh);
+        action.getWindow().on('model-create', refresh);
+        action.go();
+    });
 })();
 JS
         );
@@ -705,6 +779,8 @@ JS
         /** @var CmsContract $model */
         $model = $action->model;
         $request = \Yii::$app->request;
+        // A link «Исправить» opens the form at the input to correct (`#cmscontract-number`).
+        \skeeks\cms\helpers\FormFieldAnchor::register($this->view);
         $isReload = (bool)$request->post(RequestResponse::DYNAMIC_RELOAD_NOT_SUBMIT);
         if ($model->isNewRecord) {
             $model->load($request->get());

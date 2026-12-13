@@ -546,6 +546,15 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д2-2б (14.12.2026, the owner's remark on the window «Сформировать по шаблону»). «Исправить» of a line of «чего не
+хватает» opens the standard action window of the backend over the window of the generation (`sx.classes.backend.widgets.Action`
+with `updateSuccessCallback`, plus `getWindow().on('model-update')` for a form that stays open) at the input to correct;
+after a save the list is asked again by the address of the same window (`$.get(window.location.href)`, no new endpoint). A
+line of `ContractGenerator::missing()` names `target`, `id` and `field`; where it leads and who may open it —
+`AdminCmsContractController::generateFixTarget()` (no right — no link, the line says who corrects it).
+`helpers\FormFieldAnchor`: `anchor()` for the address and `register()` in a form (the contract, both forms of a contractor)
+that shows the input its address names. Details — the skill, `references/backend-ui-assets.md`. Checked in a browser.
+
 Step Д2-2а (13.12.2026, the owner's answers to the questions of Д2-2; m261213_160000). The gender of the signer:
 `cms_contractor.signer_gender` and the same of both sides in the snapshot (`CmsContractor::hasSignerGenderColumn()`,
 `CmsContract::contractorSnapshotHasSignerGender()`), `signerActingWord()` — «действующей» for `female`, «действующего»

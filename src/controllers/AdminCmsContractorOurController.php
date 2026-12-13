@@ -316,6 +316,8 @@ CSS
         // Д2-1: the signer found by DaData goes into empty fields; the block has its own script.
         $signerDadataJs = \skeeks\cms\contractor\SignerFields::dadataJs();
         \Yii::$app->view->registerJs(\skeeks\cms\contractor\SignerFields::js());
+        // A link «Исправить» opens the form at the input to correct (`#cmscontractor-doc_emails`).
+        \skeeks\cms\helpers\FormFieldAnchor::register(\Yii::$app->view);
         \Yii::$app->view->registerJs(<<<JS
 $("#cmscontractor-phone").mask("+7 999 999-99-99");
 function updateFields() {

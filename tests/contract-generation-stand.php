@@ -714,6 +714,84 @@ try {
     [$code, $window] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$cardContract->id]);
     $stand->check(mb_strpos($window, 'data-sx-missing="blocking"') !== false && mb_strpos($window, 'основание полномочий подписанта') !== false
         && mb_strpos($window, 'admin-cms-contractor/update?pk='.(int)$party->id) !== false, 'окно: недостающее основание подписанта — блокирующая строка со ссылкой «Исправить»');
+    // Д2-2б (owner's remark): «Исправить» opens the standard action window of the backend — a drawer over this one —
+    // right at the input to correct; no new tab and no plain transition. The list is asked again by this very window.
+    $fixLinks = static function (string $html): array {
+        preg_match_all('~<a\b[^>]*>Исправить</a>~u', $html, $found);
+        $links = [];
+        foreach ($found[0] as $tag) {
+            preg_match('~data-sx-generate-fix="([^"]*)"~u', $tag, $url);
+            preg_match('~data-sx-generate-fix-target="([^"]*)"~u', $tag, $target);
+            $links[] = ['tag' => $tag, 'url' => html_entity_decode($url[1] ?? '', ENT_QUOTES), 'target' => $target[1] ?? ''];
+        }
+
+        return $links;
+    };
+    $links = $fixLinks($window);
+    $byTarget = static fn(array $links, string $target): array => array_values(array_filter($links, static fn($link) => $link['target'] === $target));
+    $inWindow = static fn(array $link): bool => $link['url'] !== '' && mb_strpos(rawurldecode($link['url']), '_sxb[el]=1') !== false;
+    $stand->check($links && !array_filter($links, static fn($link) => !$inWindow($link) || preg_match('~\starget=~u', $link['tag'])),
+        'Д2-2б: каждая «Исправить» несёт адрес стандартного окна действия (пустая оболочка), без target=_blank ('.count($links).')');
+    $basisLink = $byTarget($links, ContractGenerator::TARGET_CONTRACTOR)[0] ?? null;
+    $stand->check($basisLink && mb_strpos($basisLink['url'], 'admin-cms-contractor/update?pk='.(int)$party->id) !== false
+        && mb_substr($basisLink['url'], -mb_strlen('#cmscontractor-signer_basis')) === '#cmscontractor-signer_basis'
+        && mb_strpos(rawurldecode($basisLink['url']), '_sxb[noma]=1') !== false,
+        'Д2-2б: пункт о подписанте ведёт на форму реквизитов контрагента — сразу к недостающему полю (#cmscontractor-signer_basis)');
+    $stand->check(mb_strpos($window, 'sxContractGenerateFix') !== false && mb_strpos($window, 'updateSuccessCallback: refresh') !== false
+        && mb_strpos($window, 'new sx.classes.backend.widgets.Action({isOpenNewWindow: true') !== false
+        && mb_strpos($window, "getWindow().on('model-update', refresh)") !== false && mb_strpos($window, "getWindow().on('model-create', refresh)") !== false
+        && mb_strpos($window, '$.get(window.location.href)') !== false,
+        'Д2-2б: окно открывает цель стандартным действием backend и перечитывает список по его событию сохранения и при закрытии');
+    $fieldOf = static function (array $items, string $needle): ?string {
+        foreach ($items as $item) {
+            if (mb_strpos($item['text'], $needle) !== false) {
+                return $item['field'] ?? null;
+            }
+        }
+
+        return 'нет пункта';
+    };
+    $db->createCommand()->update('{{%cms_contractor}}', ['doc_emails' => null], ['id' => [(int)$party->id, (int)$our->id]])->execute();
+    $db->createCommand()->update(CmsContract::tableName(), ['number' => null, 'contract_date' => null], ['id' => (int)$cardContract->id])->execute();
+    $items = $generator->missing($fresh($cardContract), $v1, $admin);
+    $stand->check($fieldOf($items, 'основание полномочий') === 'signer_basis' && $fieldOf($items, 'род подписанта') === 'signer_gender'
+        && $fieldOf($items, 'почта для обмена') === 'doc_emails' && $fieldOf($items, 'номер договора') === 'number' && $fieldOf($items, 'дата договора') === 'contract_date',
+        'Д2-2б: каждый пункт «чего не хватает» называет поле, которое надо исправить');
+    $unknownItem = array_values(array_filter($generator->missing($contract, $v2, $admin), static fn($item) => mb_strpos($item['text'], '${discount.percent}') !== false))[0] ?? [];
+    $stand->check(($unknownItem['target'] ?? null) === ContractGenerator::TARGET_TEMPLATES && (int)($unknownItem['id'] ?? 0) === (int)$template->id,
+        'Д2-2б: пункт о метках шаблона называет сам шаблон — «Исправить» откроет его карточку');
+    [$code, $window] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$cardContract->id]);
+    $links = $fixLinks($window);
+    $ends = static fn(?array $link, string $anchor): bool => $link !== null && mb_substr($link['url'], -mb_strlen($anchor)) === $anchor;
+    $numberLink = array_values(array_filter($byTarget($links, ContractGenerator::TARGET_CONTRACT), static fn($link) => $ends($link, '#cmscontract-number')))[0] ?? null;
+    $ourLink = $byTarget($links, ContractGenerator::TARGET_OUR_CONTRACTOR)[0] ?? null;
+    $stand->check($numberLink && mb_strpos($numberLink['url'], 'admin-cms-contract/update?pk='.(int)$cardContract->id) !== false
+        && array_filter($byTarget($links, ContractGenerator::TARGET_CONTRACT), static fn($link) => $ends($link, '#cmscontract-contract_date'))
+        && $ourLink && mb_strpos($ourLink['url'], 'admin-cms-contractor-our/update?pk='.(int)$our->id) !== false && $ends($ourLink, '#cmscontractor-signer_gender')
+        && array_filter($byTarget($links, ContractGenerator::TARGET_CONTRACTOR), static fn($link) => $ends($link, '#cmscontractor-doc_emails')),
+        'Д2-2б: номер и дата ведут на форму договора, почта контрагента — на форму его реквизитов, род нашего подписанта — на форму наших реквизитов; каждая к своему полю');
+    // Every target really opens for the administrator, and its form shows the input the address names.
+    $opens = true;
+    foreach ($links as $link) {
+        $parts = parse_url($link['url']);
+        parse_str($parts['query'] ?? '', $query);
+        [$targetCode, $targetPage] = $request(ltrim(str_replace('/~sxx/', '', $parts['path']), '/'), array_intersect_key($query, ['pk' => 1]));
+        $opens = $opens && $targetCode === '200' && mb_strpos($targetPage, 'id="'.($parts['fragment'] ?? '').'"') !== false && mb_strpos($targetPage, 'scrollIntoView') !== false;
+    }
+    $stand->check($opens && count($links) >= 5, 'Д2-2б: каждая цель открывается, в её форме есть названное поле, и форма сама показывает его (FormFieldAnchor)');
+    $anchor = \skeeks\cms\helpers\FormFieldAnchor::class;
+    $stand->check($anchor::anchor(new CmsContractor(), 'doc_emails') === '#cmscontractor-doc_emails' && $anchor::anchor($cardContract, 'number') === '#cmscontract-number'
+        && $anchor::anchor(new CmsContractor(), null) === '' && $anchor::anchor(new CmsContractor(), 'doc emails"><') === '',
+        'Д2-2б: якорь поля — id ввода формы; без поля и с посторонним текстом — пусто');
+    // The refresh is a GET of the same window: after the correction the line is gone, the rest stays.
+    $db->createCommand()->update(CmsContract::tableName(), ['number' => 'Ш-ОКНО', 'contract_date' => '2026-12-10'], ['id' => (int)$cardContract->id])->execute();
+    $db->createCommand()->update('{{%cms_contractor}}', ['doc_emails' => 'docs@generation.test'], ['id' => (int)$party->id])->execute();
+    [$code, $refreshed] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$cardContract->id]);
+    $stand->check($code === '200' && mb_strpos($refreshed, 'номер договора') === false && !$byTarget($fixLinks($refreshed), ContractGenerator::TARGET_CONTRACT)
+        && count($byTarget($fixLinks($refreshed), ContractGenerator::TARGET_OUR_CONTRACTOR)) === 1 && mb_strpos($refreshed, 'основание полномочий подписанта') !== false
+        && mb_strpos($refreshed, 'data-sx-generate-check') !== false && mb_strpos($refreshed, 'ContractGenerateForm[template_id]') !== false,
+        'Д2-2б: повторный запрос окна после исправления — закрытых пунктов нет, остальные на месте, выбор шаблона тот же');
+    $db->createCommand()->update('{{%cms_contractor}}', ['doc_emails' => 'our@generation.test'], ['id' => (int)$our->id])->execute();
     [$code, $answer] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$cardContract->id], ['ContractGenerateForm' => ['template_id' => (int)$template->id]]);
     $stand->check($generated($cardContract) === [] && mb_strpos($answer, 'основание полномочий подписанта') !== false, 'контроллер: формирование с блокирующей строкой отклонено с её текстом');
     $db->createCommand()->update('{{%cms_contractor}}', ['signer_basis' => 'Устава'], ['id' => (int)$party->id])->execute();
@@ -850,6 +928,25 @@ try {
     $stand->check($code === '200' && mb_strpos($card, 'Сформировать заново') !== false, 'сотрудник — ответственный договора: карточка открыта, формирование доступно');
     [$code, $window] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$cardContract->id]);
     $stand->check($code === '200' && mb_strpos($window, 'admin-cms-contract-template') === false, 'его окно формирования на раздел шаблонов не ссылается');
+    // Д2-2б: a link only to what the employee may open; otherwise the line says who corrects it.
+    $db->createCommand()->update('{{%cms_contractor}}', ['doc_emails' => null], ['id' => [(int)$party->id, (int)$our->id]])->execute();
+    $db->createCommand()->update(CmsContract::tableName(), ['number' => null], ['id' => (int)$cardContract->id])->execute();
+    [$code, $window] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$cardContract->id]);
+    $workerLinks = $fixLinks($window);
+    [$partyCode] = $request('cms/admin-cms-contractor/update', ['pk' => (int)$party->id]);
+    [$ourCode] = $request('cms/admin-cms-contractor-our/update', ['pk' => (int)$our->id]);
+    [$ownCode] = $request('cms/admin-cms-contract/update', ['pk' => (int)$cardContract->id]);
+    $stand->check($partyCode === '403' && $ourCode === '403' && $ownCode === '200', 'заготовка: сотруднику формы реквизитов контрагента и наших реквизитов закрыты, форма его договора открыта');
+    $stand->check(count($workerLinks) === count($byTarget($workerLinks, ContractGenerator::TARGET_CONTRACT)) && count($workerLinks) === 1
+        && mb_strpos($window, 'admin-cms-contractor/update') === false && mb_strpos($window, 'admin-cms-contractor-our/update') === false
+        && mb_strpos($window, 'почта для обмена документами') !== false,
+        'Д2-2б: сотруднику без права на цель ссылки «Исправить» нет — ни на реквизиты контрагента, ни на наши; на свой договор — есть');
+    $stand->check(mb_strpos($window, 'data-sx-generate-fix-none="'.ContractGenerator::TARGET_OUR_CONTRACTOR.'"') !== false && mb_strpos($window, 'наши реквизиты исправит администратор') !== false
+        && mb_strpos($window, 'data-sx-generate-fix-none="'.ContractGenerator::TARGET_CONTRACTOR.'"') !== false && mb_strpos($window, 'исправит ответственный за клиента или администратор') !== false,
+        'Д2-2б: вместо ссылки пункт говорит, кто это исправит');
+    $db->createCommand()->update('{{%cms_contractor}}', ['doc_emails' => 'docs@generation.test'], ['id' => (int)$party->id])->execute();
+    $db->createCommand()->update('{{%cms_contractor}}', ['doc_emails' => 'our@generation.test'], ['id' => (int)$our->id])->execute();
+    $db->createCommand()->update(CmsContract::tableName(), ['number' => 'Ш-ОКНО'], ['id' => (int)$cardContract->id])->execute();
     $was = (int)$generated($cardContract)[0]->storage_file_id;
     [$code] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$cardContract->id], ['ContractGenerateForm' => ['template_id' => (int)$template->id]]);
     $stand->check(count($generated($cardContract)) === 1 && (int)$generated($cardContract)[0]->storage_file_id !== $was, 'и формирует файл своего договора заново');
