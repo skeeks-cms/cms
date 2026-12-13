@@ -209,7 +209,7 @@ class ContractService
                 throw new ContractException(CmsContract::FOREIGN_FILE_ERROR);
             }
             $send->storage_file_id = (int)$data['storage_file_id'];
-        } elseif ($error = $contract->sentFileError(false, null, (string)$send->method, $send->edo_operator, $send->edo_external_id)) {
+        } elseif ($error = $contract->sentFileError(!empty($data['brings_files']), null, (string)$send->method, $send->edo_operator, $send->edo_external_id)) {
             // The mark names what was sent: a file; through ЭДО — the operator, and the contract has its file (Д1-15).
             throw new ContractException($error);
         } else {
@@ -318,7 +318,9 @@ class ContractService
             $this->requisitesGuard($contract);
             if ($edo !== null) {
                 // The document lies at the operator: the sending through ЭДО is the confirmation (hasSignProof()).
-                $this->recordSend($contract, ['sent_at' => $at, 'method' => CmsContractSend::METHOD_EDO]
+                // The files of this very mark are attached right after (applySign()): the sending recorded here
+                // counts them as the file of the contract, and applySign() asks the rule once more with them attached.
+                $this->recordSend($contract, ['sent_at' => $at, 'method' => CmsContractSend::METHOD_EDO, 'brings_files' => (bool)$files]
                     + array_intersect_key($edo, array_flip(['edo_operator', 'edo_external_id', 'recipient', 'comment'])));
             }
             $this->applySign($contract, $action, $at, $files);

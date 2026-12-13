@@ -1330,6 +1330,44 @@ try {
                         $journalTx->rollBack();
                         $asUser($worker);
                     }
+                    // Д1-16. The basis of a stored document corrected to a contract: first «Счёт» (no sources), then
+                    // «Договор № …» of another contract of the client the employee does not see.
+                    $d16Tx = $db->beginTransaction();
+                    try {
+                        $asUser($admin);
+                        $d16Contract = $contractOf(['cms_company_id' => $A->id], 'договор, вписанный правкой', 'ПРАВКА', (int)$admin->id);
+                        $d16Number = (string)$d16Contract->number;
+                        $d16Set = static function (array $upd, string $waybill) use ($mine) {
+                            $d16Doc = ShopDocument::findOne((int)$mine['upd']->id);
+                            $d16Data = (array)$d16Doc->document_data;
+                            $d16Data['upd'] = $upd + (array)($d16Data['upd'] ?? []);
+                            unset($d16Data['upd']['base_documents']);
+                            $d16Data['waybill']['base_document'] = $waybill;
+                            $d16Doc->document_data = $d16Data;
+                            if (!$d16Doc->save()) {
+                                throw new RuntimeException(json_encode($d16Doc->errors, JSON_UNESCAPED_UNICODE));
+                            }
+                        };
+                        $d16Set(['base_document_name' => 'Счет', 'base_document_number' => '1', 'base_document_date' => '2031-01-01'], 'Оплата по счёту');
+                        $d16Set(['base_document_name' => 'Договор', 'base_document_number' => $d16Number, 'base_document_date' => ''], 'Договор №'.$d16Number);
+                        [$adminStatus, $adminOut] = $tool('shop_document_get', ['id' => (int)$mine['upd']->id]);
+                        $asUser($worker);
+                        $d16Calls = ['shop_document_get' => ['id' => (int)$mine['upd']->id], 'shop_document_list' => ['cms_company_id' => (int)$A->id, 'limit' => 100],
+                            'shop_bill_get' => ['id' => (int)$mine['bill']->id], 'cms_deal_get' => ['id' => (int)$mine['service']->id]];
+                        if ($adminStatus !== 'ok' || mb_strpos($json($adminOut), $d16Number) === false) {
+                            foreach ($d16Calls as $name => $args) {
+                                $broken('MCP '.$name.' (свой УПД: основание исправлено на чужой договор)', 'executeTool '.http_build_query($args), 'проверка пустая: администратор вписанный номер договора не получает');
+                            }
+                        } else {
+                            $checkTools($d16Calls, static fn(string $body): array => mb_strpos($body, $d16Number) !== false ? ['номер договора, вписанного правкой'] : [],
+                                'свой УПД: основание исправлено на чужой договор');
+                        }
+                    } catch (\Throwable $e) {
+                        $broken('MCP свой УПД: основание исправлено на чужой договор', 'заготовка', mb_substr(get_class($e).': '.$e->getMessage(), 0, 160));
+                    } finally {
+                        $d16Tx->rollBack();
+                        $asUser($worker);
+                    }
                     // 2. An УПД by a contract without a number: only the date of the contract is stored.
                     $bareTx = $db->beginTransaction();
                     try {

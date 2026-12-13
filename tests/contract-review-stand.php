@@ -1220,6 +1220,101 @@ try {
                 'четвёртая проверка: shop_document_get исторического УПД — сотруднику, который видит один из двух договоров, не отдаётся ни одна строка основания');
             $answer = json_encode($bills->billGet(['id' => (int)$mixBill->id]), JSON_UNESCAPED_UNICODE);
             $expect(!$dated($answer), 'четвёртая проверка: УПД внутри shop_bill_get — без даты недоступного договора');
+
+            // Д1-16: the basis of a stored document is corrected — the source follows the text, as at the creation.
+            // An УПД issued when there was no contract (the basis is the bill) gets «Договор № …» of a contract the
+            // employee does not see, through the API as the administrator.
+            $stand->actAs($admin);
+            $hiddenContract = $stand->contract(['cms_company_id' => $deal->id, 'worker_id' => $admin->id, 'number' => 'Д16-СКРЫТ-'.$uniq, 'contract_date' => '2026-10-11']);
+            $db->createCommand()->insert('cms_deal', [
+                'created_at' => time(), 'start_at' => time(), 'cms_deal_type_id' => (int)$db->createCommand('SELECT id FROM cms_deal_type ORDER BY id LIMIT 1')->queryScalar(),
+                'cms_company_id' => $deal->id, 'name' => 'Услуга без договора '.$uniq, 'description' => '', 'amount' => 1000, 'currency_code' => 'RUB', 'is_periodic' => 0,
+                'is_active' => 1, 'is_auto' => 0, 'created_by' => (int)$worker->id,
+            ])->execute();
+            $freeDeal = (int)$db->getLastInsertID();
+            $freeBill = new \skeeks\cms\shop\models\ShopBill();
+            $freeBill->shop_pay_system_id = $bill->shop_pay_system_id;
+            $freeBill->cms_company_id = $deal->id;
+            $freeBill->currency_code = 'RUB';
+            $freeBill->amount = 1000;
+            $freeBill->description = 'Счёт без договора '.$uniq;
+            $freeBill->receiver_contractor_id = $bill->receiver_contractor_id;
+            $freeBill->sender_contractor_id = $bill->sender_contractor_id;
+            $freeBill->deals = [$freeDeal];
+            $freeBill->billItemsData = [['name' => 'Строка', 'price' => 1000, 'quantity' => 1, 'amount' => 1000]];
+            if (!$freeBill->save()) {
+                throw new RuntimeException('bill: '.json_encode($freeBill->errors, JSON_UNESCAPED_UNICODE));
+            }
+            $freeUpd = $docClass::createFromBill(\skeeks\cms\shop\models\ShopBill::findOne((int)$freeBill->id), $docClass::TYPE_UPD);
+            $freeUpd->status = $docClass::STATUS_ISSUED;
+            if (!$freeUpd->save()) {
+                throw new RuntimeException('upd: '.json_encode($freeUpd->errors, JSON_UNESCAPED_UNICODE));
+            }
+            $db->createCommand()->update('shop_document', ['created_by' => (int)$worker->id], ['id' => $freeUpd->id])->execute();
+            $db->createCommand()->update('shop_bill', ['created_by' => (int)$worker->id], ['id' => $freeBill->id])->execute();
+            $current = static fn(): array => (array)$docClass::findOne((int)$freeUpd->id)->document_data;
+            $expect($current()['upd']['base_document_name'] === 'Счет' && ($current()['basis_source']['state'] ?? '') === 'manual', 'заготовка: УПД без договора — основание «Счёт», источников нет');
+            $withBasis = static function (string $number, string $date) use ($current): array {
+                $data = $current();
+                unset($data['basis_source']);
+                $data['upd'] = ['base_document_name' => 'Договор', 'base_document_number' => $number, 'base_document_date' => $date] + $data['upd'];
+                $data['waybill']['base_document'] = 'Договор №'.$number.' от '.date('d.m.Y', strtotime($date));
+
+                return $data;
+            };
+            $hiddenNumber = 'Д16-СКРЫТ-'.$uniq;
+            $documents->documentUpdate(['id' => (int)$freeUpd->id, 'document_data' => $withBasis($hiddenNumber, '2026-10-11')]);
+            $expect($current()['upd']['base_document_number'] === $hiddenNumber && ($current()['basis_source'] ?? null) === ['state' => 'known', 'ids' => [(int)$hiddenContract->id]],
+                'Д1-16: shop_document_update исправил основание «Счёт» на договор клиента — источник пересчитан');
+            $expect(mb_strpos(json_encode($documents->documentGet(['id' => (int)$freeUpd->id]), JSON_UNESCAPED_UNICODE), $hiddenNumber) !== false,
+                'Д1-16 (проверка не пустая): администратору shop_document_get вписанный номер отдаёт');
+            $stand->actAs($worker);
+            foreach (['форма' => 'cms/admin-cms-document/update', 'карточка' => 'cms/admin-cms-document/view'] as $what => $route) {
+                [$code, $body] = $request($route, ['pk' => (int)$freeUpd->id]);
+                if ($code !== '200') {
+                    echo "skip  сотруднику $what УПД с исправленным основанием недоступна ($code)\n";
+                } else {
+                    $expect(mb_strpos($body, $hiddenNumber) === false && mb_strpos($body, '11.10.2026') === false && mb_strpos($body, '2026-10-11') === false,
+                        'Д1-16: '.$what.' УПД — номер и дата договора, вписанного правкой, сотруднику без доступа не называются');
+                }
+            }
+            foreach (['shop_document_get' => $documents->documentGet(['id' => (int)$freeUpd->id]), 'shop_document_list' => $documents->documentList(['cms_company_id' => (int)$deal->id, 'limit' => 100]),
+                         'shop_bill_get' => $bills->billGet(['id' => (int)$freeBill->id])] as $tool => $answer) {
+                $answer = json_encode($answer, JSON_UNESCAPED_UNICODE);
+                $expect(mb_strpos($answer, $hiddenNumber) === false && mb_strpos($answer, '2026-10-11') === false && mb_strpos($answer, 'basis_source') === false,
+                    'Д1-16: '.$tool.' под сотрудником — без номера и даты договора, вписанного правкой');
+            }
+            // The basis is hidden from him: what he sends for it is not applied — neither the basis nor its source change.
+            $documents->documentUpdate(['id' => (int)$freeUpd->id, 'document_data' => $withBasis('ВИДИМ-ОСН-'.$uniq, '2026-10-09')]);
+            $expect($current()['upd']['base_document_number'] === $hiddenNumber && ($current()['basis_source'] ?? null) === ['state' => 'known', 'ids' => [(int)$hiddenContract->id]],
+                'Д1-16: основание скрыто от сотрудника — его правка основания через API не применяется, основание и источник прежние');
+            // A second УПД of the same bill, its basis is still the bill: he corrects it to his own contract.
+            $stand->actAs($admin);
+            $secondUpd = $docClass::createFromBill(\skeeks\cms\shop\models\ShopBill::findOne((int)$freeBill->id), $docClass::TYPE_UPD);
+            $secondUpd->status = $docClass::STATUS_ISSUED;
+            if (!$secondUpd->save()) {
+                throw new RuntimeException('upd: '.json_encode($secondUpd->errors, JSON_UNESCAPED_UNICODE));
+            }
+            $db->createCommand()->update('shop_document', ['created_by' => (int)$worker->id], ['id' => $secondUpd->id])->execute();
+            $stand->actAs($worker);
+            $second = static fn(): array => (array)$docClass::findOne((int)$secondUpd->id)->document_data;
+            $basisOf = static function (string $number, string $date) use ($second): array {
+                $data = $second();
+                unset($data['basis_source']);
+                $data['upd'] = ['base_document_name' => 'Договор', 'base_document_number' => $number, 'base_document_date' => $date] + $data['upd'];
+                $data['waybill']['base_document'] = 'Договор №'.$number.' от '.date('d.m.Y', strtotime($date));
+
+                return $data;
+            };
+            $documents->documentUpdate(['id' => (int)$secondUpd->id, 'document_data' => $basisOf('ВИДИМ-ОСН-'.$uniq, '2026-10-09')]);
+            $answer = json_encode($documents->documentGet(['id' => (int)$secondUpd->id]), JSON_UNESCAPED_UNICODE);
+            $expect(($second()['basis_source'] ?? null) === ['state' => 'known', 'ids' => [(int)$seenContract->id]] && mb_strpos($answer, 'ВИДИМ-ОСН-'.$uniq) !== false,
+                'Д1-16: сотрудник исправил основание «Счёт» на договор, который видит, — источник этот договор, основание ему видно');
+            // С5: he types the number of a contract he does not see — nothing is confirmed, it stays his text.
+            $documents->documentUpdate(['id' => (int)$secondUpd->id, 'document_data' => $basisOf($hiddenNumber, '2026-10-11')]);
+            $answer = json_encode($documents->documentGet(['id' => (int)$secondUpd->id]), JSON_UNESCAPED_UNICODE);
+            $expect(($second()['basis_source'] ?? null) === ['state' => 'manual', 'ids' => []] && mb_strpos($answer, '"contract_basis_hidden":false') !== false,
+                'Д1-16 (С5): сотрудник вписал номер договора, которого не видит, — совпадение не записано и не подтверждено, это его ручной текст');
         }
         $stand->actAs($worker);
     });

@@ -1523,6 +1523,12 @@ try {
     $withSign = $stand->contract($base + ['number' => 'ФД-С-ПОДПИСЬЮ', 'text_file' => false]);
     $service->signOur($fresh($withSign), $today, [$token('signed-our.pdf')]);
     $stand->check($fresh($withSign)->signed_our_at && $fresh($withSign)->hasContractFile(), 'Д1-15: подписанный экземпляр, приложенный при подписи, — файл договора');
+    // Д1-16: a signature confirmed by ЭДО that brings the file itself — the file of the mark counts (the sending is
+    // recorded before the files are attached, and must not refuse because of that order).
+    $signWithFile = $stand->contract($base + ['number' => 'ФД-ПОДПИСЬ-ЭДО-ФАЙЛ', 'text_file' => false]);
+    $service->signParty($fresh($signWithFile), $today, [$token('party-scan.pdf')], ['edo_operator' => 'diadoc']);
+    $stand->check($fresh($signWithFile)->signed_party_at && $fresh($signWithFile)->hasContractFile() && (int)$fresh($signWithFile)->getSends()->count() === 1,
+        'Д1-16: подпись с подтверждением ЭДО и файлом в той же отметке — файл отметки засчитан, отправка записана');
     // The windows say the same at the files field.
     foreach ([ContractService::ACTION_SENT => ['method' => CmsContractSend::METHOD_EDO, 'edo_operator' => 'diadoc'], ContractService::ACTION_SIGN_OUR => [], ContractService::ACTION_SIGN_PARTY => []] as $windowAction => $input) {
         $window = new \skeeks\cms\contract\ContractActionForm(['contract' => $stand->contract($base + ['number' => 'ФД-ОКНО-'.$windowAction, 'text_file' => false]), 'action' => $windowAction]);
