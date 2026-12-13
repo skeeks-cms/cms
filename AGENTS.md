@@ -546,6 +546,13 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д2-1 (13.12.2026, templates of contracts start). The signer of a contractor and the e-mails for documents:
+columns `signer_name`, `signer_name_genitive`, `signer_position`, `signer_position_genitive`, `signer_basis`,
+`doc_emails` of `cms_contractor` and the same of both sides in the snapshot of `cms_contract` (m261213_100000);
+`CmsContractor::hasSignerColumns()`, `getDocEmailList()`, `signerFromDadata()` / `fillSignerFromDadata()` (only empty
+fields, nothing for a sole proprietor, the CRM does not decline); the form block and the card rows —
+`contractor\SignerFields`; `ContractorSnapshotTrait::contractorSnapshotSignerFields()`. Test:
+`tests/contractor-signer.php`. Details — the skill, `references/crm-contracts.md`.
 Step Д1-16 (13.12.2026, the final review). `ContractService::sign()` with an ЭДО confirmation counts the files of
 the same mark as the file of the contract (the sending is recorded before they are attached). The rest of the
 step is in skeeks/cms-shop (the source of a document basis at an edit).

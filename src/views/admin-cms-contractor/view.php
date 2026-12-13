@@ -293,6 +293,20 @@ CSS
         </div>
     </section>
 
+    <?php if ($signerRows = \skeeks\cms\contractor\SignerFields::cardRows($model)) : ?>
+        <section class="sx-contractor-section" data-sx-contractor-signer>
+            <h3 class="sx-contractor-section-title">Подписант и обмен документами</h3>
+            <div class="sx-contractor-grid is-two-columns">
+                <?php foreach ($signerRows as $signerLabel => $signerValue) : ?>
+                    <div class="sx-surface sx-contractor-info">
+                        <div class="sx-contractor-label"><?= Html::encode($signerLabel); ?></div>
+                        <div class="sx-contractor-value"><?= Html::encode($signerValue); ?></div>
+                    </div>
+                <?php endforeach; ?>
+            </div>
+        </section>
+    <?php endif; ?>
+
     <?php if ($model->banks) : ?>
         <section class="sx-contractor-section">
             <h3 class="sx-contractor-section-title">Банковские реквизиты</h3>

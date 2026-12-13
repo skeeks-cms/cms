@@ -114,6 +114,30 @@ class CmsContract extends ActiveRecord
     const SNAPSHOT_OUR = 'our_contractor';
     const SNAPSHOT_PARTY = 'contractor';
 
+    /** @var bool|null */
+    private static $_snapshotSigner;
+
+    /**
+     * The snapshot keeps the signer and the e-mails for documents when every
+     * column of both sides is there (m261213_100000); a database without them
+     * — or with the migration interrupted halfway — keeps the snapshot of Д1.
+     */
+    public static function contractorSnapshotHasSigner(): bool
+    {
+        if (self::$_snapshotSigner === null) {
+            $schema = static::getDb()->getTableSchema(static::tableName());
+            $needed = [];
+            foreach ([self::SNAPSHOT_OUR, self::SNAPSHOT_PARTY] as $prefix) {
+                foreach (static::contractorSnapshotSignerFields() as $field) {
+                    $needed[] = $prefix.'_'.$field;
+                }
+            }
+            self::$_snapshotSigner = $schema !== null && !array_diff($needed, array_keys($schema->columns));
+        }
+
+        return self::$_snapshotSigner;
+    }
+
     /** A day of a term: `end_at` is its last day, the term is over when the next day begins. */
     const DAY = 86400;
 

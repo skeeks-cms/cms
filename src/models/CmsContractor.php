@@ -255,7 +255,152 @@ class CmsContractor extends ActiveRecord
             $rules[] = [['delivery_address'], 'default', 'value' => null];
         }
 
+        // The signer and the e-mails for documents (Д2-1): the columns come with a later migration — without
+        // them the fields are simply not there, everything else works as before.
+        if (static::hasSignerColumns()) {
+            $rules[] = [static::signerAttributes(), 'trim'];
+            $rules[] = [static::signerAttributes(), 'string', 'max' => 255];
+            $rules[] = [static::signerAttributes(), 'default', 'value' => null];
+            $rules[] = [['doc_emails'], 'validateDocEmails', 'skipOnEmpty' => false];
+        }
+
         return $rules;
+    }
+
+    /** @return string[] the attributes of the signer: the name and the position in two cases, the basis */
+    public static function signerAttributes(): array
+    {
+        return ['signer_name', 'signer_name_genitive', 'signer_position', 'signer_position_genitive', 'signer_basis'];
+    }
+
+    /** @var bool|null */
+    private static $_signerColumns;
+
+    /**
+     * The columns of the signer and of the e-mails for documents are all there
+     * (m261213_100000): a migration interrupted halfway is «not yet». Other
+     * packages ask `hasAttribute()` of the field they read.
+     */
+    public static function hasSignerColumns(): bool
+    {
+        if (self::$_signerColumns === null) {
+            $schema = static::getDb()->getTableSchema(static::tableName());
+            self::$_signerColumns = $schema !== null && !array_diff(array_merge(static::signerAttributes(), ['doc_emails']), array_keys($schema->columns));
+        }
+
+        return self::$_signerColumns;
+    }
+
+    /** What the signer of an organisation acts on unless the contractor says otherwise — in the genitive, as it is printed. */
+    const SIGNER_BASIS_CHARTER = 'Устава';
+
+    /** A sole proprietor signs himself: no signer is needed (and DaData fills none). */
+    public function signsHimself(): bool
+    {
+        return $this->contractor_type !== self::TYPE_LEGAL;
+    }
+
+    /**
+     * The e-mails documents are exchanged through — a list. Stored in one
+     * column, an address per line; the form takes them separated by a new
+     * line, a comma, a semicolon or a space.
+     *
+     * @return string[]
+     */
+    public function getDocEmailList(): array
+    {
+        return $this->hasAttribute('doc_emails') ? static::parseEmails($this->doc_emails) : [];
+    }
+
+    /**
+     * @param string|string[]|null $value
+     * @return string[] lower-cased addresses without repeats, in the order given
+     */
+    public static function parseEmails($value): array
+    {
+        $parts = is_array($value) ? $value : preg_split('/[\s,;]+/u', (string)$value);
+        $emails = [];
+        foreach ((array)$parts as $part) {
+            $email = mb_strtolower(trim((string)$part));
+            if ($email !== '') {
+                $emails[$email] = $email;
+            }
+        }
+
+        return array_values($emails);
+    }
+
+    /** Every address is checked, repeats are dropped, the list is stored an address per line. */
+    public function validateDocEmails($attribute)
+    {
+        $emails = static::parseEmails($this->{$attribute});
+        $validator = new EmailValidator();
+        foreach ($emails as $email) {
+            if (mb_strlen($email) > 255 || !$validator->validate($email)) {
+                $this->addError($attribute, 'Адрес «'.$email.'» не похож на почту. Укажите адреса через запятую или по одному в строке.');
+
+                return;
+            }
+        }
+        $this->{$attribute} = $emails ? implode("\n", $emails) : null;
+    }
+
+    /**
+     * The signer as DaData knows him: the head of an organisation and his
+     * position, acting on the charter. Nothing for a sole proprietor (he signs
+     * himself) and nothing in the genitive — the CRM does not decline.
+     *
+     * @return array signer_name, signer_position, signer_basis — only what DaData gave
+     */
+    public static function signerFromDadata(PartyModel $party): array
+    {
+        if ($party->type !== 'LEGAL') {
+            return [];
+        }
+        // DaData gives the position (and sometimes the name) in capitals.
+        $readable = static function ($value, bool $everyWord): string {
+            $value = trim(preg_replace('/\s+/u', ' ', (string)$value));
+            if ($value === '' || $value !== mb_strtoupper($value)) {
+                return $value;
+            }
+            $lower = mb_strtolower($value);
+
+            return $everyWord ? mb_convert_case($lower, MB_CASE_TITLE, 'UTF-8') : mb_strtoupper(mb_substr($lower, 0, 1)).mb_substr($lower, 1);
+        };
+        $name = $readable($party->getDataValue('management.name'), true);
+        $position = $readable($party->getDataValue('management.post'), false);
+        if ($name === '') {
+            return [];
+        }
+
+        return array_filter(['signer_name' => $name, 'signer_position' => $position, 'signer_basis' => self::SIGNER_BASIS_CHARTER], static fn($value) => $value !== '');
+    }
+
+    /**
+     * Fills the empty fields of the signer from DaData; a filled one is never
+     * replaced — the manager may have named another signer (by a power of
+     * attorney), and the basis goes with the name he gave.
+     */
+    public function fillSignerFromDadata(PartyModel $party): void
+    {
+        if (!static::hasSignerColumns()) {
+            return;
+        }
+        $signer = static::signerFromDadata($party);
+        if (!$signer) {
+            return;
+        }
+        // The position and the basis belong to the signer: when the manager has named another person (by a power
+        // of attorney), the position of the head and «Устава» are not put next to that name.
+        $stored = mb_strtolower(trim(preg_replace('/\s+/u', ' ', (string)$this->signer_name)));
+        if ($stored !== '' && $stored !== mb_strtolower($signer['signer_name'])) {
+            return;
+        }
+        foreach ($signer as $attribute => $value) {
+            if (trim((string)$this->{$attribute}) === '') {
+                $this->{$attribute} = $value;
+            }
+        }
     }
 
     /**
@@ -282,6 +427,12 @@ class CmsContractor extends ActiveRecord
             'mailing_postcode'        => 'Индекс',
             'delivery_address'        => 'Адрес доставки',
             'edo_operator'            => 'Оператор ЭДО',
+            'signer_name'             => 'Подписант (ФИО)',
+            'signer_name_genitive'    => 'Подписант в родительном падеже',
+            'signer_position'         => 'Должность подписанта',
+            'signer_position_genitive' => 'Должность в родительном падеже',
+            'signer_basis'            => 'Действует на основании',
+            'doc_emails'              => 'Почты для документов',
             'cms_image_id'            => 'Фото или логотип',
             'stamp_id'                => 'Печать',
             'director_signature_id'   => 'Подпись директора',
@@ -305,6 +456,12 @@ class CmsContractor extends ActiveRecord
             'signature_accountant_id' => 'Используется при формировании счетов',
             'edo_operator'            => 'Через какого оператора ЭДО мы работаем с этими реквизитами. Подставляется при отметке отправки договора через ЭДО.',
             'delivery_address'        => 'Подставляется адресом грузополучателя в УПД, накладную и счёт-фактуру. Если не заполнен — юридический адрес.',
+            'signer_name'             => 'Кто подписывает договоры: «Иванов Иван Иванович».',
+            'signer_name_genitive'    => 'Как в договоре после слов «в лице»: «Иванова Ивана Ивановича». CRM падежи не склоняет — впишите сами.',
+            'signer_position'         => '«Генеральный директор».',
+            'signer_position_genitive' => 'Как в договоре после слов «в лице»: «генерального директора».',
+            'signer_basis'            => 'В родительном падеже, как в договоре после слов «действующего на основании»: «Устава», «доверенности № 5 от 01.02.2026».',
+            'doc_emails'              => 'На эти адреса отправляются договоры и документы. Несколько — через запятую или по одному в строке.',
         ]);
     }
 
@@ -495,6 +652,9 @@ class CmsContractor extends ActiveRecord
         } else {
             throw new InvalidArgumentException("Тип {$party->type} не предусмотрен");
         }
+
+        // The signer (Д2-1): only empty fields, at the creation and at «актуализировать» alike.
+        $this->fillSignerFromDadata($party);
 
         return $this;
     }

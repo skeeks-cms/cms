@@ -27,8 +27,12 @@ try {
     $contract = $stand->contract(['cms_company_id' => $company->id, 'our_contractor_id' => $our->id, 'contractor_id' => $party->id, 'number' => 'СНИМОК-1']);
 
     // The set of fields is the one of ShopDocument::fillContractorSnapshot().
-    $stand->check(CmsContract::contractorSnapshotFields() === ['type', 'name', 'full_name', 'inn', 'kpp', 'ogrn', 'registration_date', 'address', 'mailing_postcode'],
-        'набор полей снимка — как у документов');
+    $baseFields = ['type', 'name', 'full_name', 'inn', 'kpp', 'ogrn', 'registration_date', 'address', 'mailing_postcode'];
+    $signerFields = ['signer_name', 'signer_name_genitive', 'signer_position', 'signer_position_genitive', 'signer_basis', 'doc_emails'];
+    $stand->check(array_slice(CmsContract::contractorSnapshotFields(), 0, count($baseFields)) === $baseFields, 'набор реквизитов снимка — как у документов');
+    // Д2-1: the signer and the e-mails for documents are fixed with the rest (the columns of m261213_100000).
+    $stand->check(CmsContract::contractorSnapshotHasSigner() && CmsContract::contractorSnapshotFields() === array_merge($baseFields, $signerFields)
+        && CmsContract::contractorSnapshotSignerFields() === $signerFields, 'Д2-1: снимок дополнен подписантом и почтами для документов');
     foreach ([CmsContract::SNAPSHOT_OUR, CmsContract::SNAPSHOT_PARTY] as $prefix) {
         foreach (CmsContract::contractorSnapshotAttributes($prefix) as $attribute) {
             if (!$contract->hasAttribute($attribute)) {
@@ -106,6 +110,67 @@ try {
     $stand->check($probe->contractor_kpp === null && $probe->hasContractorSnapshot(CmsContract::SNAPSHOT_PARTY), 'пустые реквизиты в снимке — null');
     $probe->fillContractorSnapshot(CmsContract::SNAPSHOT_OUR, null);
     $stand->check(!$probe->hasContractorSnapshot(CmsContract::SNAPSHOT_OUR), 'без контрагента снимок не пишется');
+
+    // Д2-1. The signer of both sides and the e-mails for documents in the snapshot.
+    $signerOur = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Мы с подписантом»', 'inn' => '7791000011', 'signer_name' => 'Петров Пётр Петрович',
+        'signer_name_genitive' => 'Петрова Петра Петровича', 'signer_position' => 'Директор', 'signer_position_genitive' => 'директора', 'signer_basis' => 'Устава',
+        'doc_emails' => "docs@our.test\nbuh@our.test"]);
+    $signerParty = $stand->contractor(['name' => 'ООО «Клиент с подписантом»', 'inn' => '7791000012', 'signer_name' => 'Иванов Иван Иванович',
+        'signer_name_genitive' => 'Иванова Ивана Ивановича', 'signer_position' => 'Генеральный директор', 'signer_position_genitive' => 'генерального директора',
+        'signer_basis' => 'доверенности № 5 от 01.02.2026', 'doc_emails' => 'docs@client.test'], $company);
+    $signed = $stand->contract(['cms_company_id' => $company->id, 'our_contractor_id' => $signerOur->id, 'contractor_id' => $signerParty->id, 'number' => 'СНИМОК-ПОДПИСАНТ']);
+    $stand->check($signed->partyRequisites['is_snapshot'] === false && $signed->partyRequisites['signer_name'] === 'Иванов Иван Иванович'
+        && $signed->ourRequisites['doc_emails'] === "docs@our.test\nbuh@our.test", 'Д2-1: до фиксации подписант и почты читаются у живого контрагента');
+    $service->markSent($signed, ['sent_at' => strtotime('today'), 'method' => 'edo', 'edo_operator' => 'diadoc']);
+    $signed = CmsContract::findOne($signed->id);
+    $stand->check($signed->snapshot_at && $signed->contractor_signer_name === 'Иванов Иван Иванович' && $signed->contractor_signer_name_genitive === 'Иванова Ивана Ивановича'
+        && $signed->contractor_signer_position === 'Генеральный директор' && $signed->contractor_signer_position_genitive === 'генерального директора'
+        && $signed->contractor_signer_basis === 'доверенности № 5 от 01.02.2026' && $signed->contractor_doc_emails === 'docs@client.test'
+        && $signed->our_contractor_signer_name === 'Петров Пётр Петрович' && $signed->our_contractor_signer_name_genitive === 'Петрова Петра Петровича'
+        && $signed->our_contractor_signer_position_genitive === 'директора' && $signed->our_contractor_signer_basis === 'Устава'
+        && $signed->our_contractor_doc_emails === "docs@our.test\nbuh@our.test",
+        'Д2-1: отправка фиксирует подписанта обеих сторон и почты для документов вместе с остальными реквизитами');
+    foreach ([[$signerParty, ['signer_name' => 'Сидоров Сидор Сидорович', 'signer_name_genitive' => 'Сидорова Сидора Сидоровича', 'doc_emails' => 'new@client.test']],
+                 [$signerOur, ['signer_position' => 'Управляющий', 'doc_emails' => null]]] as [$contractor, $changes]) {
+        $contractor->setAttributes($changes, false);
+        $contractor->save(false);
+    }
+    $signed = CmsContract::findOne($signed->id);
+    $stand->check($signed->partyRequisites['is_snapshot'] === true && $signed->partyRequisites['signer_name'] === 'Иванов Иван Иванович'
+        && $signed->partyRequisites['signer_name_genitive'] === 'Иванова Ивана Ивановича' && $signed->partyRequisites['doc_emails'] === 'docs@client.test'
+        && $signed->ourRequisites['signer_position'] === 'Директор' && $signed->ourRequisites['doc_emails'] === "docs@our.test\nbuh@our.test"
+        && $signed->contractor->signer_name === 'Сидоров Сидор Сидорович',
+        'Д2-1: после смены подписанта и почт у контрагентов договор показывает зафиксированные');
+    $stand->check(!array_diff(CmsContract::contractorSnapshotAttributes(CmsContract::SNAPSHOT_PARTY), CmsContract::serviceAttributes())
+        && in_array('contractor_signer_name', CmsContract::serviceAttributes(), true) && !$signed->isAttributeSafe('contractor_signer_name')
+        && !$signed->isAttributeSafe('our_contractor_doc_emails'), 'Д2-1: поля снимка подписанта пишет только служба: из запроса они не заполняются');
+    // A snapshot written before the step: the requisites are fixed, the signer columns are empty — read as before.
+    $older = $stand->contract(['cms_company_id' => $company->id, 'our_contractor_id' => $signerOur->id, 'contractor_id' => $signerParty->id, 'number' => 'СНИМОК-ПРЕЖНИЙ']);
+    $service->signOur($older, strtotime('today'));
+    $db->createCommand()->update(CmsContract::tableName(), array_fill_keys(array_merge(
+        array_map(static fn($field) => 'contractor_'.$field, $signerFields), array_map(static fn($field) => 'our_contractor_'.$field, $signerFields)), null), ['id' => $older->id])->execute();
+    $older = CmsContract::findOne($older->id);
+    $stand->check($older->partyRequisites['is_snapshot'] === true && $older->partyRequisites['name'] === 'ООО «Клиент с подписантом»' && $older->partyRequisites['inn'] === '7791000012'
+        && $older->partyRequisites['signer_name'] === null && $older->partyRequisites['doc_emails'] === null && $older->requisitesError() === null,
+        'Д2-1: прежний снимок (без подписанта) читается как раньше: реквизиты зафиксированы, подписант пуст и у живого контрагента не подсматривается');
+    $service->signParty($older, strtotime('today'), [$stand->token('older-both.pdf')]);
+    $stand->check(CmsContract::findOne($older->id)->status === CmsContract::STATUS_ACTIVE, 'Д2-1: отметки Д1 подписанта не требуют — договор с прежним снимком подписывается');
+    // «Вернуть в работу» clears the signer of the snapshot with the rest.
+    $service->signOur(CmsContract::findOne($signed->id), strtotime('today'));
+    $service->signParty(CmsContract::findOne($signed->id), strtotime('today'), [$stand->token('signer-both.pdf')]);
+    $stand->check(CmsContract::findOne($signed->id)->status === CmsContract::STATUS_ACTIVE && CmsContract::findOne($signed->id)->contractor_signer_name === 'Иванов Иван Иванович',
+        'Д2-1: подписи снимок подписанта не переписывают');
+    $service->reopen(CmsContract::findOne($signed->id));
+    $reopened = CmsContract::findOne($signed->id);
+    $stand->check(!$reopened->snapshot_at && $reopened->contractor_signer_name === null && $reopened->our_contractor_doc_emails === null
+        && $reopened->partyRequisites['signer_name'] === 'Сидоров Сидор Сидорович', 'Д2-1: возврат в работу снимает и подписанта снимка: снова живые данные');
+    // A contractor without a signer: the snapshot keeps nulls, nothing is required by the marks of Д1.
+    $plainParty = $stand->contractor(['name' => 'ООО «Без подписанта»', 'inn' => '7791000013'], $company);
+    $plain = $stand->contract(['cms_company_id' => $company->id, 'our_contractor_id' => $our->id, 'contractor_id' => $plainParty->id, 'number' => 'СНИМОК-БЕЗ']);
+    $service->signOur($plain, strtotime('today'));
+    $plain = CmsContract::findOne($plain->id);
+    $stand->check($plain->signed_our_at && $plain->contractor_signer_name === null && $plain->contractor_doc_emails === null && $plain->contractor_name === 'ООО «Без подписанта»',
+        'Д2-1: у контрагента без подписанта отметка ставится, в снимке подписант пуст');
 
     echo 'OK contract-snapshot: '.$stand->checks." checks\n";
 } catch (\Throwable $e) {

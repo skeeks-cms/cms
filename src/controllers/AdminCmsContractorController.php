@@ -337,6 +337,9 @@ CSS
         $innSearchData = Url::to(['dadata-inn']);
         \skeeks\cms\admin\assets\JqueryMaskInputAsset::register(\Yii::$app->view);
 
+        // Д2-1: the signer found by DaData goes into empty fields; the block has its own script.
+        $signerDadataJs = \skeeks\cms\contractor\SignerFields::dadataJs();
+        \Yii::$app->view->registerJs(\skeeks\cms\contractor\SignerFields::js());
         \Yii::$app->view->registerJs(<<<JS
 $("#cmscontractor-phone").mask("+7 999 999-99-99");
 function updateFields() {
@@ -406,6 +409,7 @@ $(".sx-btn-auto-inn").on("click", function() {
             $("#cmscontractor-patronymic").val(companyData.data.fio.patronymic);
         }
         
+{$signerDadataJs}
         $("#cmscontractor-contractor_type").trigger("change");
         
     });
@@ -593,6 +597,7 @@ JS
                 'name'   => 'Адрес и контакты',
                 'fields' => $fieldSet2,
             ],
+        ] + \skeeks\cms\contractor\SignerFields::fieldSet($model) + [
             /*'additional' => [
                 'class'  => FieldSet::class,
                 'name'   => 'Дополнительные данные',
@@ -646,7 +651,7 @@ JS
 
                 $rr->success = true;
                 $rr->message = "Данные заполнены";
-                $rr->data = $party->toArray();
+                $rr->data = $party->toArray() + ['signer' => CmsContractor::signerFromDadata($party)];
             } else {
                 throw new Exception("По этому ИНН ничего не найдено. Заполните поля вручную.");
             }

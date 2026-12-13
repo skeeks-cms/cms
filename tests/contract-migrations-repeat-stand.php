@@ -342,6 +342,101 @@ try {
         '150000: номер соглашения убран из записей о смене срока, чужие записи не тронуты'.($error ? ' — '.$error : ''));
     $error = $harness->run($db, $termLogClass, 'safeUp');
     $expect($error === null && $comments() === $after, '150000: повтор ничего не меняет'.($error ? ' — '.$error : ''));
+
+    // ============ Д2-1: the signer of a contractor, the e-mails for documents and their place in the snapshot of a
+    // contract (m261213_100000) — every interruption point, the readiness on the real schema between two statements,
+    // a rollback with data.
+    $signerClass = 'm261213_100000__alter_tables__cms_contractor_signer';
+    require_once dirname(__DIR__).'/src/migrations/'.$signerClass.'.php';
+    $signerTables = ['cms_contractor', 'cms_contract'];
+    $signerFields = ['signer_name', 'signer_name_genitive', 'signer_position', 'signer_position_genitive', 'signer_basis', 'doc_emails'];
+    // The copy of `cms_contractor` is made LIKE the stand table, which may have the columns already: the test starts
+    // from the schema before the migration.
+    foreach ($signerFields as $field) {
+        if ($db->getTableSchema('cms_contractor', true)->getColumn($field)) {
+            $db->createCommand()->dropColumn('cms_contractor', $field)->execute();
+        }
+    }
+    $contractorClass = \skeeks\cms\models\CmsContractor::class;
+    $contractClass = \skeeks\cms\models\CmsContract::class;
+    $signerCaches = [new ReflectionProperty($contractorClass, '_signerColumns'), new ReflectionProperty($contractClass, '_snapshotSigner')];
+    foreach ($signerCaches as $cache) {
+        $cache->setAccessible(true);
+    }
+    $signerReady = static function () use ($db, $signerCaches, $contractorClass, $contractClass): array {
+        $db->getSchema()->refresh();
+        foreach ($signerCaches as $cache) {
+            $cache->setValue(null, null);
+        }
+
+        return [$contractorClass::hasSignerColumns(), $contractClass::contractorSnapshotHasSigner(), in_array('signer_name', $contractClass::contractorSnapshotFields(), true)];
+    };
+    $expect($signerReady() === [false, false, false], 'Д2-1: до миграции колонок подписанта нет — поля контрагента и снимка не готовы');
+    $harness->check($db, $signerClass, $signerTables, $expect);
+    // The real schema after each statement of the migration (the statements are counted by the harness, not assumed):
+    // the fields of the contractor are ready only with all six columns, the snapshot only with all twelve.
+    $present = static function (string $table, array $columns) use ($db): int {
+        $schema = $db->getTableSchema($table, true);
+
+        return count(array_filter($columns, static fn($column) => $schema->getColumn($column) !== null));
+    };
+    $snapshotColumns = [];
+    foreach (['our_contractor', 'contractor'] as $prefix) {
+        foreach ($signerFields as $field) {
+            $snapshotColumns[] = $prefix.'_'.$field;
+        }
+    }
+    $seen = ['partial contractor' => false, 'contractor only' => false, 'partial snapshot' => false];
+    $consistent = true;
+    $partialChecked = false;
+    for ($limit = 2; $limit < 60; $limit++) {
+        $harness->run($db, $signerClass, 'safeDown');
+        if ($harness->run($db, $signerClass, 'safeUp', $limit) === null) {
+            break;
+        }
+        $contractorColumns = $present('cms_contractor', $signerFields);
+        $contractColumns = $present('cms_contract', $snapshotColumns);
+        $state = $signerReady();
+        $consistent = $consistent && $state === [$contractorColumns === 6, $contractColumns === 12, $contractColumns === 12];
+        $seen['partial contractor'] = $seen['partial contractor'] || ($contractorColumns > 0 && $contractorColumns < 6);
+        $seen['contractor only'] = $seen['contractor only'] || ($contractorColumns === 6 && $contractColumns === 0);
+        $seen['partial snapshot'] = $seen['partial snapshot'] || ($contractColumns > 0 && $contractColumns < 12);
+        if (!$partialChecked && $contractorColumns > 0 && $contractorColumns < 6) {
+            // The code on that schema: the rules do not name the new fields, DaData fills nothing, the snapshot is the one of Д1.
+            $partialChecked = true;
+            $partial = new $contractorClass();
+            $ruleAttributes = array_merge(...array_map(static fn($rule) => (array)$rule[0], $partial->rules()));
+            $party = new \skeeks\yii2\dadataClient\models\PartyModel(['value' => 'ООО «Проверка»', 'unrestricted_value' => 'ООО «Проверка»',
+                'data' => ['type' => 'LEGAL', 'inn' => '7700000001', 'management' => ['name' => 'Иванов Иван Иванович', 'post' => 'ГЕНЕРАЛЬНЫЙ ДИРЕКТОР']]]);
+            $partial->fillSignerFromDadata($party);
+            $expect(!array_intersect($signerFields, $ruleAttributes) && !$partial->getDirtyAttributes($signerFields) && $partial->getDocEmailList() === []
+                && !array_key_exists('signer_name', $contractClass::contractorSnapshotValues($partial)),
+                'Д2-1: на промежуточной схеме (часть колонок контрагента) правила формы новых полей не называют, DaData их не заполняет, снимок договора — прежний');
+        }
+    }
+    $expect($consistent && !in_array(false, $seen, true) && $partialChecked,
+        'Д2-1: на каждой промежуточной схеме готовность равна тому, что есть в базе: поля контрагента — с шестью колонками, снимок — только с двенадцатью ('
+        .json_encode($seen).')');
+    $error = $harness->run($db, $signerClass, 'safeUp');
+    $expect($error === null && $signerReady() === [true, true, true], 'Д2-1: после полного up поля контрагента и снимка готовы'.($error ? ' — '.$error : ''));
+    $signerSchema = $harness->snapshot($db, $signerTables);
+    // A rollback with stored values is refused before the first DDL.
+    $db->createCommand()->insert('cms_contractor', ['cms_site_id' => 1, 'contractor_type' => 'legal', 'name' => 'ООО «Откат»', 'inn' => '7700000002', 'is_our' => 0,
+        'signer_name_genitive' => 'Иванова Ивана Ивановича'])->execute();
+    $signerContractorId = (int)$db->getLastInsertID();
+    $error = $harness->run($db, $signerClass, 'safeDown');
+    $expect($error !== null && mb_strpos($error, 'родительном падеже') !== false && $harness->snapshot($db, $signerTables) === $signerSchema,
+        'Д2-1: откат с заполненным подписантом контрагента отклонён, схема не тронута');
+    $db->createCommand()->update('cms_contractor', ['signer_name_genitive' => null], ['id' => $signerContractorId])->execute();
+    $snapshotId = $newContract(['contractor_doc_emails' => 'docs@example.test']);
+    $error = $harness->run($db, $signerClass, 'safeDown');
+    $expect($error !== null && mb_strpos($error, 'Снимок реквизитов контрагента') !== false && $harness->snapshot($db, $signerTables) === $signerSchema,
+        'Д2-1: откат со снимком почт в договоре отклонён, схема не тронута');
+    $db->createCommand()->update('cms_contract', ['contractor_doc_emails' => null], ['id' => $snapshotId])->execute();
+    $error = $harness->run($db, $signerClass, 'safeDown');
+    $expect($error === null && $signerReady() === [false, false, false], 'Д2-1: откат без данных убирает колонки'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $signerClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, $signerTables) === $signerSchema, 'Д2-1: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();

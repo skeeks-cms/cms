@@ -26,7 +26,26 @@ trait ContractorSnapshotTrait
     /** @return string[] the suffixes of the snapshot columns */
     public static function contractorSnapshotFields(): array
     {
-        return ['type', 'name', 'full_name', 'inn', 'kpp', 'ogrn', 'registration_date', 'address', 'mailing_postcode'];
+        return array_merge(['type', 'name', 'full_name', 'inn', 'kpp', 'ogrn', 'registration_date', 'address', 'mailing_postcode'],
+            static::contractorSnapshotHasSigner() ? static::contractorSnapshotSignerFields() : []);
+    }
+
+    /**
+     * The signer and the e-mails for documents (step Д2-1): fixed with the
+     * rest of the requisites. They came later than the snapshot itself — a
+     * snapshot written before has them empty and is read as before.
+     *
+     * @return string[]
+     */
+    public static function contractorSnapshotSignerFields(): array
+    {
+        return ['signer_name', 'signer_name_genitive', 'signer_position', 'signer_position_genitive', 'signer_basis', 'doc_emails'];
+    }
+
+    /** The owner has the columns of the signer for every prefix it keeps; an owner whose table may lack them overrides. */
+    public static function contractorSnapshotHasSigner(): bool
+    {
+        return true;
     }
 
     /** @return string[] the snapshot columns of a prefix */
@@ -50,7 +69,18 @@ trait ContractorSnapshotTrait
             'registration_date' => $contractor->hasAttribute('registration_date') ? ($contractor->registration_date ?: null) : null,
             'address' => $contractor->address,
             'mailing_postcode' => $contractor->mailing_postcode,
-        ];
+        ] + (static::contractorSnapshotHasSigner() ? static::contractorSnapshotSignerValues($contractor) : []);
+    }
+
+    /** The signer and the e-mails of a contractor: field => value; a contractor without the columns gives nulls. */
+    public static function contractorSnapshotSignerValues(CmsContractor $contractor): array
+    {
+        $values = [];
+        foreach (static::contractorSnapshotSignerFields() as $field) {
+            $values[$field] = $contractor->hasAttribute($field) ? $contractor->{$field} : null;
+        }
+
+        return $values;
     }
 
     /** Writes the snapshot of $contractor into the `<prefix>_*` attributes; nothing without a contractor. */
