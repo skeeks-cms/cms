@@ -473,7 +473,7 @@ try {
         // The check is not empty: the administrator's view of the same contract has what the employee must not get.
         $results[] = ['Заготовка: у чужого договора есть сформированный файл, значения меток и текст ошибки генерации', 'cms_contract',
             \skeeks\cms\contract\template\ContractGenerator::instance()->state(CmsContract::findOne((int)$contractA->id))['error'] === $generationError
-            && count(\skeeks\cms\contract\template\ContractGenerator::instance()->generatedFiles($contractA)) === 1 ? 'ok' : 'FAIL', ''];
+            && count(\skeeks\cms\contract\template\ContractGenerator::instance()->generatedFiles($contractA)) === ($contractAPdf ? 2 : 1) ? 'ok' : 'FAIL', ''];
     }
 
     $bill = static function (array $client, float $amount, string $what) use ($name) {

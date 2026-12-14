@@ -1615,6 +1615,14 @@ try {
     while (($open = $db->getTransaction()) && $open->isActive) {
         $open->rollBack();
     }
+    // The stub converters of the PDF section (a failed check leaves the section before its own cleanup).
+    if (!empty($stubDir) && is_dir($stubDir)) {
+        array_map('unlink', glob($stubDir.'/*') ?: []);
+        @rmdir($stubDir);
+    }
+    if (Yii::$app->has('skeeks')) {
+        Yii::$app->skeeks->contractPdfConverter = null;
+    }
     Yii::$container->set(ContractGenerator::class, ContractGenerator::class);
     DocxTemplate::$libraryClass = 'PhpOffice\\PhpWord\\TemplateProcessor';
     DocxTemplate::$zipClass = 'ZipArchive';
