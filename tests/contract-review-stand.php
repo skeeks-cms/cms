@@ -269,9 +269,20 @@ try {
         sort($both);
         $expect($listed($worker) === [$mineFile] && $listed($admin) === $both && $listed(null) === [$mineFile],
             'В11: общий список файлов — файл своего договора есть, файла чужого договора нет (администратору видны оба)');
-        $plainFile = (int)CmsStorageFile::find()->andWhere(['not in', 'id', CmsContractFile::find()->select('storage_file_id')])->select('id')->orderBy(['id' => SORT_DESC])->scalar();
-        $expect(!$plainFile || CmsStorageFile::find()->andWhere(['id' => $plainFile])->andWhere(CmsContractFile::storageListCondition(CmsStorageFile::tableName().'.id', $worker))->exists(),
-            'В11: файлы, не относящиеся к договорам, правило не задевает');
+        // A file of its own that belongs to no contract: the check must not depend on what the stand happens to
+        // store last (a file of a template edition is hidden from this employee by the rule of the templates).
+        $plainPath = tempnam(sys_get_temp_dir(), 'sx-plain-');
+        file_put_contents($plainPath, 'not a contract file');
+        $plainStored = Yii::$app->storage->upload($plainPath, ['original_name' => 'review-plain.txt']);
+        @unlink($plainPath);
+        $plainFile = $plainStored ? (int)$plainStored->id : 0;
+        $plainSeen = $plainFile > 0 && !CmsContractFile::find()->andWhere(['storage_file_id' => $plainFile])->exists()
+            && CmsStorageFile::find()->andWhere(['id' => $plainFile])->andWhere(CmsContractFile::storageListCondition(CmsStorageFile::tableName().'.id', $worker))->exists()
+            && !CmsContractFile::storageFileDenied($plainFile);
+        if ($plainStored) {
+            $plainStored->delete();
+        }
+        $expect($plainSeen, 'В11: файлы, не относящиеся к договорам, правило не задевает (свой посторонний файл)');
         $expect(CmsContractFile::storageFileDenied($foreignFile) && !CmsContractFile::storageFileDenied($mineFile),
             'общее скачивание хранилища: файл чужого договора закрыт, своего — нет');
 
@@ -464,8 +475,13 @@ try {
         };
         $missing = $text(2000000000);
         $expect($missing !== '' && $text((int)$main->id) === $missing, 'недоступный договор клиента — тот же ответ, что на несуществующий');
-        $otherClient = (int)CmsContract::find()->andWhere(['!=', 'cms_company_id', (int)$deal->id])->andWhere(['parent_id' => null])->select('id')->orderBy(['id' => SORT_DESC])->scalar();
-        $expect(!$otherClient || $text($otherClient) === $missing, 'договор другого клиента — тот же ответ');
+        // A contract of another client of its own (not «the last contract of the stand», which may be anybody's).
+        $stand->actAs($admin);
+        $otherCompany = $stand->company('другой клиент '.$uniq);
+        $otherClient = (int)$stand->contract(['cms_company_id' => (int)$otherCompany->id, 'worker_id' => (int)$admin->id, 'number' => 'ДРУГОЙ-'.$uniq,
+            'status' => CmsContract::STATUS_ACTIVE])->id;
+        $stand->actAs($worker);
+        $expect($otherClient > 0 && $text($otherClient) === $missing, 'договор другого клиента — тот же ответ');
     });
 
     // ------------------------------------------------------------------ 20
