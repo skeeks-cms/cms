@@ -82,6 +82,7 @@ use yii\helpers\ArrayHelper;
 class CmsContract extends ActiveRecord
 {
     use HasLogTrait;
+    use \skeeks\cms\contract\ContractTypePropertiesTrait;
     use ContractorSnapshotTrait;
 
     const STATUS_DRAFT = 'draft';
@@ -338,9 +339,12 @@ class CmsContract extends ActiveRecord
 
     public function behaviors()
     {
-        return array_merge(parent::behaviors(), [
+        // Д2-3а: the additional fields of the kind — the standard related properties (ContractTypePropertiesTrait).
+        return array_merge(parent::behaviors(), static::typePropertiesBehavior(), [
             CmsLogBehavior::class => [
                 'class' => CmsLogBehavior::class,
+                // A change of an additional field is named in the same entry as the other changes of the save.
+                'log_extra_changes' => [static::class, 'typePropertyChangesForLog'],
                 // The marks have their own feed entries (ContractFeed), the snapshot is technical.
                 'no_log_fields' => array_merge(
                     static::contractorSnapshotAttributes(self::SNAPSHOT_OUR),
@@ -809,6 +813,8 @@ class CmsContract extends ActiveRecord
     public function afterSave($insert, $changedAttributes)
     {
         $this->_transition = false;
+        // Before the events of the save: the journal entry of the contract names the changed fields.
+        $this->saveTypeProperties();
         parent::afterSave($insert, $changedAttributes);
 
         if (!$insert && !$this->parent_id && $this->sidesChanged($changedAttributes)) {
@@ -942,6 +948,8 @@ class CmsContract extends ActiveRecord
             [['parent_id'], 'validateParent', 'skipOnEmpty' => false],
             [['cms_contract_type_id'], 'exist', 'skipOnError' => true, 'targetClass' => CmsContractType::class, 'targetAttribute' => ['cms_contract_type_id' => 'id']],
             [['cms_contract_type_id'], 'validateType'],
+            // Д2-3а: the values of the additional fields given with this save.
+            [['cms_contract_type_id'], 'validateTypeProperties', 'skipOnEmpty' => false],
 
             // The side: exactly one, available to the acting employee (as a bill without a deal).
             [['cms_company_id'], 'validateSide', 'skipOnEmpty' => false],

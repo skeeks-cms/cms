@@ -558,6 +558,20 @@ generation). Tests: `contract-numbering-stand.php` (two processes at once — th
 `tests/support/contract-stand.php` keeps the numbering of the CRM off for the other suites (`ContractStandNumbering::$auto`).
 Details — the skill, `references/crm-contracts.md`, «Numbers».
 
+Step Д2-3а (14.12.2026, owner's decision; m261214_150000). The additional fields of a kind of contract are the standard
+related properties of the platform, as in the form builder (the owner chose the standard mechanism over a table of its own):
+`CmsContractTypeProperty` (a property of a kind and of its document — the main contract or a child kind; `required_mode`
+instead of the standard `is_required`, which would refuse to save a draft), `CmsContractProperty` (the values),
+`HasRelatedProperties` on `CmsContract` through `contract/ContractTypePropertiesTrait` (the values come with the form of the
+contract, are saved in `afterSave()` inside its transaction and named in its journal entry). The mark `${field.<code>}`:
+`ContractTags::catalog()/names()` take the fields of the document of a template, `values()` — of the contract; an empty
+required field is a line of `ContractGenerator::missing()` with the anchor of its input. Administration — the tab
+«Дополнительные поля» of a kind (`AdminCmsContractTypePropertyController`). A field with values is switched off, not deleted;
+the values belong to the field, not to its code. `CmsLogBehavior` writes an entry also when a save changed only what
+`log_extra_changes` tells. Tests: `contract-generation-stand.php` (section Д2-3а), `contract-migrations-repeat-stand.php`,
+`crm-leak-audit.php`. Details — the skill, `references/crm-contract-templates.md`, «The additional fields of a kind».
+Checked in a browser.
+
 Step Д2-2в (14.12.2026, the owner's remark). «Актуализировать данные» (`refresh-dadata`) — at the requisites of clients too,
 one code with our own ones: `contractor/DadataRefresh` (only the empty fields are filled from DaData by the INN, the signer by
 `fillSignerFromDadata()`; one save of the filled fields; the answer names them) and

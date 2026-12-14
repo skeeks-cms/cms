@@ -41,6 +41,7 @@ use skeeks\cms\models\CmsContractSend;
 use skeeks\cms\models\CmsContractTemplate;
 use skeeks\cms\models\CmsContractTemplateVersion;
 use skeeks\cms\models\CmsContractType;
+use skeeks\cms\models\CmsContractTypeProperty;
 use skeeks\cms\models\CmsStorageFile;
 use skeeks\cms\services\TemporaryUploads;
 
@@ -977,6 +978,317 @@ try {
     $stand->check(CmsContractFile::storageFileDenied($hiddenFile, $worker) && !CmsContractFile::storageFileDenied($hiddenFile, $admin),
         'сформированный файл — файл договора: общее скачивание хранилища отказывает тому, кто не видит договор');
     $stand->actAs($admin);
+    // ================================================================ Д2-3а. the additional fields of a kind
+    // The standard related properties of the platform, owned by a kind: set at the kind, filled in the contract, put
+    // into the template by `${field.<code>}`. Own kind ($otherType), invented fields.
+    $stand->actAs($admin);
+    $textHandler = \skeeks\cms\relatedProperties\propertyTypes\PropertyTypeText::class;
+    $numberHandler = \skeeks\cms\relatedProperties\propertyTypes\PropertyTypeNumber::class;
+    $property = static function (array $attributes) use ($otherType, $textHandler): CmsContractTypeProperty {
+        $one = new CmsContractTypeProperty($attributes + ['cms_contract_type_id' => (int)$otherType->id, 'component' => $textHandler]);
+        $one->save();
+
+        return $one;
+    };
+    $stand->check(CmsContractTypeProperty::ready() && CmsContract::hasTypeProperties() && $contract->getBehavior(\skeeks\cms\models\behaviors\HasRelatedProperties::class) !== null,
+        'Д2-3а: таблицы полей есть (m261214_150000), у договора — стандартное поведение связанных свойств');
+
+    // --- the settings of a field and their errors
+    $terms = $property(['name' => 'Условия поставки', 'code' => 'Delivery_Terms', 'component_settings' => ['fieldElement' => 'textarea'], 'required_mode' => CmsContractTypeProperty::REQUIRED_BLOCK, 'priority' => 20]);
+    $delay = $property(['name' => 'Отсрочка, дней', 'code' => 'delay_days', 'component' => $numberHandler, 'required_mode' => CmsContractTypeProperty::REQUIRED_WARN, 'priority' => 10]);
+    $note = $property(['name' => 'Особые условия', 'code' => 'special', 'priority' => 30, 'hint' => 'Пишется одной строкой']);
+    $stand->check(!$terms->isNewRecord && $terms->code === 'delivery_terms' && $terms->tag === 'field.delivery_terms' && (int)$terms->is_required === 0 && !$delay->isNewRecord && !$note->isNewRecord,
+        'Д2-3а: поля вида созданы; код приведён к нижнему регистру и даёт метку ${field.delivery_terms}; стандартная «обязательность» не включается');
+    $bad = [];
+    foreach (['пусто' => '', 'кириллица' => 'условия', 'с цифры' => '1terms', 'дефис' => 'delivery-terms', 'пробел' => 'delivery terms', 'точка' => 'a.b'] as $what => $code) {
+        $one = $property(['name' => 'Неверный код', 'code' => $code]);
+        if ($one->isNewRecord && $one->hasErrors('code')) {
+            $bad[] = $what;
+        }
+    }
+    $repeat = $property(['name' => 'Повтор кода', 'code' => 'SPECIAL']);
+    $otherKind = new CmsContractTypeProperty(['cms_contract_type_id' => (int)$type->id, 'name' => 'Тот же код у другого вида', 'code' => 'special', 'component' => $textHandler]);
+    $stand->check(count($bad) === 6 && $repeat->isNewRecord && $repeat->hasErrors('code') && $otherKind->save(),
+        'Д2-3а: неверный код (пусто, кириллица, с цифры, дефис, пробел, точка) и повтор кода в виде — ошибка поля «Код»; у другого вида тот же код разрешён ('.implode(', ', $bad).')');
+    $otherKind->delete();
+    $wrongHandler = $property(['name' => 'Файл', 'code' => 'file_field', 'component' => \skeeks\cms\relatedProperties\propertyTypes\PropertyTypeStorageFile::class]);
+    $wrongMode = $property(['name' => 'Режим', 'code' => 'mode_field', 'required_mode' => 'always']);
+    $wrongDocument = $property(['name' => 'Документ', 'code' => 'doc_field', 'child_kind' => 'letter']);
+    $stand->check($wrongHandler->isNewRecord && $wrongHandler->hasErrors('component') && $wrongMode->isNewRecord && $wrongMode->hasErrors('required_mode')
+        && $wrongDocument->isNewRecord && $wrongDocument->hasErrors('child_kind'),
+        'Д2-3а: элемент формы — только из тех, чьё значение — текст шаблона; обязательность и документ — из своих списков');
+    $forced = $property(['name' => 'Стандартная обязательность', 'code' => 'std_required', 'is_required' => 1]);
+    $stand->check(!$forced->isNewRecord && (int)CmsContractTypeProperty::findOne((int)$forced->id)->is_required === 0,
+        'Д2-3а: стандартная галочка «обязательное» не сохраняется — она запретила бы сохранить черновик договора');
+    $forced->delete();
+    $chosen = $property(['name' => 'Выбор «пусто»', 'code' => 'empty_choice', 'required_mode' => CmsContractTypeProperty::REQUIRED_NONE, 'child_kind' => CmsContractTypeProperty::DOCUMENT_MAIN]);
+    $stored = $db->createCommand('SELECT required_mode, child_kind FROM cms_contract_type_property WHERE id = :id', [':id' => (int)$chosen->id])->queryOne();
+    $stand->check(!$chosen->isNewRecord && $stored === ['required_mode' => null, 'child_kind' => null] && $chosen->requiredName === 'Не обязательно' && $chosen->documentName === 'Основной договор'
+        && $terms->requiredName === 'Обязательно' && $delay->requiredName === 'Желательно',
+        'Д2-3а: «Не обязательно» и «Основной договор» формы поля хранятся пустым значением');
+    $chosen->delete();
+
+    // --- the right: who manages the templates; the section of the kinds itself is the administrator's
+    $stand->actAs($worker);
+    $byWorker = $property(['name' => 'Поле сотрудника', 'code' => 'by_worker']);
+    $renamed = CmsContractTypeProperty::findOne((int)$note->id);
+    $renamed->name = 'Переименовано сотрудником';
+    $stand->check($byWorker->isNewRecord && $byWorker->hasErrors('name') && !$renamed->save() && CmsContractTypeProperty::findOne((int)$note->id)->name === 'Особые условия',
+        'Д2-3а: сотрудник без права «Шаблоны договоров» поле вида не создаёт и не меняет');
+    foreach (['index' => [], 'create' => ['CmsContractTypeProperty' => ['cms_contract_type_id' => (int)$otherType->id]], 'update' => ['pk' => (int)$note->id], 'delete' => ['pk' => (int)$note->id]] as $action => $get) {
+        [$code, $page] = $request('cms/admin-cms-contract-type-property/'.$action, $get, $action === 'delete' ? [] : null);
+        $stand->check($code === '403' && mb_strpos($page, 'Особые условия') === false, 'Д2-3а: раздел полей вида сотруднику закрыт — «'.$action.'»: 403');
+    }
+    $stand->actAs($admin);
+    // (A grid is not drawn outside a backend request: the tab and the list are looked at in a browser.)
+    $typeController = Yii::$app->createController('cms/admin-cms-contract-type')[0];
+    $typeController->model = $otherType;
+    $tabAction = $typeController->createAction('properties');
+    $stand->check($tabAction && $tabAction->isAllow && $tabAction->name === 'Дополнительные поля' && $tabAction->controllerRoute === '/cms/admin-cms-contract-type-property'
+        && $tabAction->relation === ['cms_contract_type_id' => 'id'], 'Д2-3а: в карточке вида — вкладка «Дополнительные поля»: стандартный список свойств этого вида');
+    [$code, $form] = $request('cms/admin-cms-contract-type-property/update', ['pk' => (int)$terms->id]);
+    $stand->check($code === '200' && mb_strpos($form, 'name="CmsContractTypeProperty[code]"') !== false && mb_strpos($form, 'name="CmsContractTypeProperty[required_mode]"') !== false
+        && mb_strpos($form, 'name="CmsContractTypeProperty[child_kind]"') !== false && mb_strpos($form, 'CmsContractTypeProperty[is_required]') === false
+        && mb_strpos($form, 'fieldElement') !== false, 'Д2-3а: форма поля — код, обязательность, документ, настройки элемента формы; стандартной галочки «обязательное» нет');
+    [$code] = $request('cms/admin-cms-contract-type-property/update', ['pk' => (int)$note->id], ['CmsContractTypeProperty' => ['name' => 'Особые условия', 'code' => 'special',
+        'component' => $textHandler, 'hint' => 'Одной строкой', 'priority' => 30, 'cms_contract_type_id' => (int)$otherType->id, 'is_active' => 1], 'fieldElement' => 'textInput', 'rows' => 5]);
+    $stand->check($code === '200' && CmsContractTypeProperty::findOne((int)$note->id)->hint === 'Одной строкой', 'Д2-3а: POST формы поля сохраняет его ('.$code.')');
+
+    // --- the fields in a contract: the form, the save, the card, the journal
+    $fieldsContract = $newContract(['cms_contract_type_id' => (int)$otherType->id, 'number' => 'ДП-1']);
+    $stand->check(array_keys($fieldsContract->getTypeProperties()) === ['delay_days', 'delivery_terms', 'special'], 'Д2-3а: у договора — поля его вида в заданном порядке');
+    $stand->check($contract->getTypeProperties() === [] && $contract->getTypePropertyTexts() === [], 'Д2-3а: у договора другого вида этих полей нет');
+    [$code, $form] = $request('cms/admin-cms-contract/update', ['pk' => (int)$fieldsContract->id]);
+    $positions = array_map(static fn($name) => mb_strpos($form, 'name="RelatedPropertiesModel['.$name.']"'), ['delay_days', 'delivery_terms', 'special']);
+    $stand->check($code === '200' && !in_array(false, $positions, true) && $positions[0] < $positions[1] && $positions[1] < $positions[2]
+        && mb_strpos($form, 'data-sx-contract-type-properties') !== false && mb_strpos($form, 'Дополнительные поля') !== false
+        && (bool)preg_match('~<textarea[^>]*name="RelatedPropertiesModel\[delivery_terms\]"~u', $form)
+        && mb_strpos($form, 'data-sx-contract-property-required="block"') !== false && mb_strpos($form, 'data-sx-contract-property-required="warn"') !== false
+        && mb_strpos($form, 'Одной строкой') !== false,
+        'Д2-3а: форма договора — блок «Дополнительные поля»: поля по порядку, многострочное — textarea, подсказка поля и пометка обязательности');
+    [, $otherForm] = $request('cms/admin-cms-contract/update', ['pk' => (int)$contract->id]);
+    $stand->check(mb_strpos($otherForm, 'data-sx-contract-type-properties') === false, 'Д2-3а: у договора вида без полей блока нет');
+    $multiline = "Самовывоз со склада.\nОтгрузка по вторникам & четвергам <до 12:00>, код \${field.special}";
+    $base = ['number' => 'ДП-1', 'contract_date' => '2026-12-10', 'subject' => 'Оказание услуг', 'cms_contract_type_id' => (int)$otherType->id];
+    $logsWas = $logCount($fieldsContract);
+    [$code] = $request('cms/admin-cms-contract/update', ['pk' => (int)$fieldsContract->id], ['CmsContract' => $base, 'RelatedPropertiesModel' => ['delivery_terms' => $multiline, 'delay_days' => '14', 'special' => '']]);
+    $saved = $fresh($fieldsContract);
+    $stand->check($code === '200' && $saved->getTypePropertyTexts() === ['delay_days' => '14', 'delivery_terms' => $multiline, 'special' => ''],
+        'Д2-3а: POST формы договора сохраняет значения полей как введены — переносы строк и спецсимволы целы; пустое обязательное поле сохранению не мешает ('.$code.')');
+    $entry = (string)$db->createCommand('SELECT data FROM cms_log WHERE model_code = :code AND model_id = :id ORDER BY id DESC LIMIT 1', [':code' => CmsContract::class, ':id' => (int)$saved->id])->queryScalar();
+    $entry = json_decode($entry, true) ?: [];
+    $stand->check($logCount($saved) === $logsWas + 1 && ($entry['field.delivery_terms']['name'] ?? null) === 'Условия поставки' && ($entry['field.delivery_terms']['as_text'] ?? null) === $multiline
+        && ($entry['field.delay_days']['as_text'] ?? null) === '14' && ($entry['field.delay_days']['old_as_text'] ?? null) === '' && !isset($entry['field.special']),
+        'Д2-3а: журнал договора — одна запись правки с названиями изменённых полей, прежним и новым значением; неизменённое поле не названо ('.($logCount($saved) - $logsWas).': '.mb_substr(json_encode($entry, JSON_UNESCAPED_UNICODE), 0, 400).')');
+    [$code] = $request('cms/admin-cms-contract/update', ['pk' => (int)$fieldsContract->id], ['CmsContract' => $base, 'RelatedPropertiesModel' => ['delivery_terms' => $multiline, 'delay_days' => '14', 'special' => '']]);
+    $stand->check($logCount($saved) === $logsWas + 1, 'Д2-3а: сохранение без изменений записи в журнал не добавляет');
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$fieldsContract->id]);
+    $stand->check($code === '200' && mb_strpos($card, 'data-sx-contract-type-properties') !== false && mb_strpos($card, 'Условия поставки') !== false
+        && mb_strpos($card, \yii\helpers\Html::encode($multiline)) !== false && mb_strpos($card, 'Особые условия') === false,
+        'Д2-3а: карточка договора показывает заполненные поля (текст экранирован), пустые не показывает');
+    [, $longAnswer] = $request('cms/admin-cms-contract/update', ['pk' => (int)$fieldsContract->id], ['CmsContract' => $base, 'RelatedPropertiesModel' => ['delivery_terms' => str_repeat('я', 20001)]]);
+    $stand->check($fresh($fieldsContract)->getTypePropertyTexts()['delivery_terms'] === $multiline && mb_strpos($longAnswer, 'Условия поставки') !== false,
+        'Д2-3а: значение длиннее 20 000 знаков отклоняется с названием поля, договор не сохранён');
+    $api = $fresh($fieldsContract);
+    $api->setTypePropertyValues(['special' => 'Без предоплаты', 'unknown_code' => 'x']);
+    $stand->check($api->save() && $fresh($fieldsContract)->getTypePropertyTexts()['special'] === 'Без предоплаты', 'Д2-3а: значения задаются и программно (setTypePropertyValues), неизвестный код не принимается');
+
+    // --- the marks: the memo, the values, an unknown mark
+    $fieldsTemplate = new CmsContractTemplate(['name' => 'Шаблон с полями '.$suffix, 'cms_contract_type_id' => (int)$otherType->id]);
+    $fieldsTemplate->save();
+    $fieldsDocx = $docx->make([['Договор № ${contract.number}'], ['Условия: ${field.delivery_terms}'], ['Отсрочка ${field.delay_days} дн. Прочее: ${field.absent}.']]);
+    [$fv1, $inspection] = CmsContractTemplateVersion::upload($fieldsTemplate, $token($fieldsDocx), 'С полями');
+    $stand->check($fv1 && $inspection['unknown'] === ['field.absent'], 'Д2-3а: при загрузке редакции метки полей вида известны, метка поля, которого у вида нет, — неизвестная ('.json_encode($inspection['unknown'] ?? null).')');
+    $catalog = \skeeks\cms\contract\template\ContractTags::catalog(null, CmsContractTypeProperty::forTemplate($fieldsTemplate));
+    $stand->check(($catalog[\skeeks\cms\contract\template\ContractTags::FIELDS_GROUP] ?? null) === ['field.delay_days' => 'Отсрочка, дней', 'field.delivery_terms' => 'Условия поставки',
+            'field.special' => 'Особые условия — Одной строкой'] && !isset(\skeeks\cms\contract\template\ContractTags::catalog(null, CmsContractTypeProperty::forTemplate($template))[\skeeks\cms\contract\template\ContractTags::FIELDS_GROUP]),
+        'Д2-3а: памятка меток — группа «Дополнительные поля вида» с метками и названиями полей этого вида; у шаблона другого вида её нет');
+    [$code, $memo] = $request('cms/admin-cms-contract-template/view', ['pk' => (int)$fieldsTemplate->id]);
+    $stand->check($code === '200' && mb_strpos($memo, '${field.delivery_terms}') !== false && mb_strpos($memo, 'Дополнительные поля вида') !== false
+        && (bool)preg_match('~sx-contract-tag--unknown[^>]*>\$\{field\.absent\}~u', $memo) && !preg_match('~sx-contract-tag--unknown[^>]*>\$\{field\.delivery_terms\}~u', $memo),
+        'Д2-3а: карточка шаблона — метки полей в памятке; метка без поля помечена как неизвестная, метка поля — нет');
+    $values = \skeeks\cms\contract\template\ContractTags::values($fresh($fieldsContract), $admin);
+    $stand->check($values['field.delivery_terms'] === $multiline && $values['field.delay_days'] === '14' && $values['field.special'] === 'Без предоплаты' && !isset($values['field.absent']),
+        'Д2-3а: значения меток ${field.…} — значения полей договора');
+
+    // --- «чего не хватает»
+    $emptyContract = $newContract(['cms_contract_type_id' => (int)$otherType->id, 'number' => 'ДП-2']);
+    $fieldItems = static fn(array $items): array => array_values(array_filter($items, static fn($item) => mb_strpos($item['text'], 'Не заполнено поле') !== false));
+    $items = $fieldItems($generator->missing($emptyContract, $fv1, $admin));
+    $stand->check(count($items) === 2 && mb_strpos($items[0]['text'], '«Отсрочка, дней»') !== false && $items[0]['blocking'] === false
+        && mb_strpos($items[1]['text'], '«Условия поставки»') !== false && $items[1]['blocking'] === true
+        && $items[1]['target'] === ContractGenerator::TARGET_CONTRACT && (int)$items[1]['id'] === (int)$emptyContract->id && $items[1]['anchor'] === '#relatedpropertiesmodel-delivery_terms',
+        'Д2-3а: пустое «обязательное» поле блокирует формирование, «желательное» — предупреждение; необязательное пустое поле в список не попадает');
+    $stand->check(mb_strpos((string)$generator->blockingError($emptyContract, $fv1, $admin), '«Условия поставки»') !== false
+        && $refusal(static fn() => $generator->request($emptyContract, $fv1, $admin)) !== null && $generated($emptyContract) === [],
+        'Д2-3а: без обязательного поля файл не формируется — отказ называет поле');
+    // A template without the mark of the obligatory field: the field cannot spoil the text — a warning only.
+    $plainDocx = $docx->make([['Договор № ${contract.number}, отсрочка ${field.delay_days}']]);
+    $plainTemplate = new CmsContractTemplate(['name' => 'Шаблон без метки поля '.$suffix, 'cms_contract_type_id' => (int)$otherType->id]);
+    $plainTemplate->save();
+    [$pv1] = CmsContractTemplateVersion::upload($plainTemplate, $token($plainDocx));
+    $items = $fieldItems($generator->missing($emptyContract, $pv1, $admin));
+    $stand->check(count($items) === 2 && !array_filter($items, static fn($item) => $item['blocking']) && $generator->blockingError($emptyContract, $pv1, $admin) === null,
+        'Д2-3а: обязательное поле, метки которого в выбранном шаблоне нет, формирование не блокирует — остаётся предупреждением');
+    [$code, $window] = $request('cms/admin-cms-contract/generate', ['pk' => (int)$emptyContract->id]);
+    $links = array_values(array_filter($fixLinks($window), static fn($link) => $ends($link, '#relatedpropertiesmodel-delivery_terms')));
+    $stand->check($code === '200' && mb_strpos($window, 'Не заполнено поле «Условия поставки»') !== false && count($links) >= 1
+        && mb_strpos($links[0]['url'], 'admin-cms-contract/update?pk='.(int)$emptyContract->id) !== false && $inWindow($links[0]) && $links[0]['target'] === ContractGenerator::TARGET_CONTRACT,
+        'Д2-3а: окно формирования — пункт о поле со ссылкой «Исправить» выезжающим окном на форму договора у этого поля');
+    $target = parse_url($links[0]['url']);
+    parse_str((string)($target['query'] ?? ''), $query);
+    [$code, $fixForm] = $request('cms/admin-cms-contract/update', $query);
+    $stand->check($code === '200' && mb_strpos($fixForm, 'id="relatedpropertiesmodel-delivery_terms"') !== false && mb_strpos($fixForm, 'sx-form-field-anchor') === false
+        && mb_strpos($fixForm, "window.location.hash") !== false, 'Д2-3а: форма по ссылке «Исправить» открывается, поле с таким id в ней есть, форма сама показывает поле из адреса');
+
+    // --- the file: multi-line text, special characters; the data of the file; «данные изменились»
+    $generator->request($fresh($fieldsContract), $fv1, $admin);
+    $fieldsFile = $generated($fieldsContract)[0] ?? null;
+    $fieldsPath = $fieldsFile ? $pathOf((int)$fieldsFile->storage_file_id) : '';
+    $fieldsText = $fieldsPath !== '' ? $docx->text($fieldsPath) : '';
+    $stand->check($fieldsFile && $docx->isReadable($fieldsPath) && mb_strpos($fieldsText, 'Условия: Самовывоз со склада.') !== false
+        && mb_strpos($fieldsText, 'Отгрузка по вторникам & четвергам <до 12:00>, код ${field.special}') !== false && mb_strpos($fieldsText, 'Отсрочка 14 дн.') !== false
+        && mb_strpos($fieldsText, '${field.absent}') !== false,
+        'Д2-3а: в сформированном файле — значения полей: спецсимволы (&, <, ${) целы и не подставляются повторно, метка без поля осталась как есть');
+    $lines = preg_split('/\R/u', $fieldsText);
+    $first = array_values(array_filter(array_keys($lines), static fn($i) => mb_strpos($lines[$i], 'Самовывоз со склада.') !== false))[0] ?? null;
+    $stand->check($first !== null && mb_strpos($lines[$first], 'Отгрузка') === false && mb_strpos((string)($lines[$first + 1] ?? ''), 'Отгрузка по вторникам') === 0,
+        'Д2-3а: многострочный текст сохраняет перенос строки в документе');
+    $data = json_decode((string)$fresh($fieldsContract)->template_data, true);
+    $stand->check(($data['values']['field.delivery_terms'] ?? null) === $multiline && ($data['values']['field.delay_days'] ?? null) === '14' && !$generator->isOutdated($fresh($fieldsContract)),
+        'Д2-3а: значения полей сохранены в данных сформированного файла; файл актуален');
+    $changed = $fresh($fieldsContract);
+    $changed->setTypePropertyValues(['delay_days' => '30']);
+    $changed->save();
+    $stand->check($generator->isOutdated($fresh($fieldsContract)), 'Д2-3а: значение поля изменено после формирования — «данные изменились, сформируйте заново»');
+    [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$fieldsContract->id]);
+    $stand->check(mb_strpos($card, 'data-sx-contract-generation="outdated"') !== false, 'Д2-3а: карточка договора показывает это предупреждение');
+
+    // --- a child document: the fields of its own document
+    $appendixField = $property(['name' => 'Состав работ', 'code' => 'scope', 'child_kind' => CmsContract::CHILD_APPENDIX, 'required_mode' => CmsContractTypeProperty::REQUIRED_BLOCK]);
+    $child = $stand->contract(['parent_id' => (int)$fieldsContract->id, 'child_kind' => CmsContract::CHILD_APPENDIX, 'number' => '1', 'contract_date' => '2026-12-11', 'text_file' => false]);
+    $addendum = $stand->contract(['parent_id' => (int)$fieldsContract->id, 'child_kind' => CmsContract::CHILD_ADDENDUM, 'number' => '1', 'contract_date' => '2026-12-11', 'text_file' => false]);
+    $stand->check(!$appendixField->isNewRecord && array_keys($child->getTypeProperties()) === ['scope'] && $addendum->getTypeProperties() === []
+        && array_keys($fresh($fieldsContract)->getTypeProperties()) === ['delay_days', 'delivery_terms', 'special'],
+        'Д2-3а: у приложения — поля, заданные для приложений этого вида; у соглашения и у основного договора их нет');
+    [$code, $childForm] = $request('cms/admin-cms-contract/update', ['pk' => (int)$child->id]);
+    $stand->check($code === '200' && mb_strpos($childForm, 'name="RelatedPropertiesModel[scope]"') !== false && mb_strpos($childForm, 'RelatedPropertiesModel[delivery_terms]') === false,
+        'Д2-3а: форма приложения — только его поле');
+    $appendixCatalog = \skeeks\cms\contract\template\ContractTags::catalog(null, CmsContractTypeProperty::forDocument((int)$otherType->id, CmsContract::CHILD_APPENDIX));
+    $stand->check(array_keys($appendixCatalog[\skeeks\cms\contract\template\ContractTags::FIELDS_GROUP]) === ['field.scope'], 'Д2-3а: памятка шаблона приложения — метки полей приложения');
+
+    // --- a fixed contract: the fields follow «Предмет» — edited by the rule of the contract itself
+    $sentContract = $newContract(['cms_contract_type_id' => (int)$otherType->id, 'number' => 'ДП-3', 'status' => CmsContract::STATUS_ACTIVE]);
+    $sentContract = $fresh($sentContract);
+    $sentContract->setTypePropertyValues(['special' => 'После подписания']);
+    $sentContract->subject = 'Предмет после подписания';
+    $stand->check($sentContract->save() && $fresh($sentContract)->getTypePropertyTexts()['special'] === 'После подписания' && $fresh($sentContract)->subject === 'Предмет после подписания',
+        'Д2-3а: у действующего договора поля правятся так же, как «Предмет» (правило Д1 для данных договора не ослаблено и не ужесточено)');
+    $db->createCommand()->update(CmsContract::tableName(), ['status' => CmsContract::STATUS_TERMINATED], ['id' => (int)$sentContract->id])->execute();
+    [$code, $answer] = $request('cms/admin-cms-contract/update', ['pk' => (int)$sentContract->id], ['CmsContract' => ['number' => 'ДП-3', 'subject' => 'Правка расторгнутого'],
+        'RelatedPropertiesModel' => ['special' => 'Правка расторгнутого']]);
+    $stand->check($fresh($sentContract)->getTypePropertyTexts()['special'] === 'После подписания' && $fresh($sentContract)->subject === 'Предмет после подписания',
+        'Д2-3а: расторгнутый договор не редактируется — ни «Предмет», ни дополнительные поля ('.$code.')');
+
+    // --- a change of the settings of a kind with filled contracts
+    $termsNow = CmsContractTypeProperty::findOne((int)$terms->id);
+    $refused = $refusal(static fn() => $termsNow->delete());
+    $stand->check($termsNow->hasValues() && $refused === CmsContractTypeProperty::HAS_VALUES_ERROR && CmsContractTypeProperty::findOne((int)$terms->id) !== null
+        && $fresh($fieldsContract)->getTypePropertyTexts()['delivery_terms'] === $multiline, 'Д2-3а: поле, заполненное в договорах, не удаляется — значения целы');
+    $rawRefused = false;
+    try {
+        $db->createCommand()->delete(CmsContractTypeProperty::tableName(), ['id' => (int)$terms->id])->execute();
+    } catch (\yii\db\Exception $e) {
+        $rawRefused = true;
+    }
+    $stand->check($rawRefused && (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract_property WHERE property_id = :id', [':id' => (int)$terms->id])->queryScalar() > 0,
+        'Д2-3а: и мимо модели — внешний ключ не даёт удалить поле вместе со значениями');
+    [$code] = $request('cms/admin-cms-contract-type-property/delete', ['pk' => (int)$terms->id], []);
+    $stand->check($code === '403' && CmsContractTypeProperty::findOne((int)$terms->id) !== null, 'Д2-3а: действие «Удалить» у заполненного поля закрыто ('.$code.')');
+    $moved = CmsContractTypeProperty::findOne((int)$terms->id);
+    $moved->child_kind = CmsContract::CHILD_APPENDIX;
+    $movedType = CmsContractTypeProperty::findOne((int)$terms->id);
+    $movedType->cms_contract_type_id = (int)$type->id;
+    $stand->check(!$moved->save() && $moved->hasErrors('child_kind') && !$movedType->save() && $movedType->hasErrors('cms_contract_type_id'),
+        'Д2-3а: заполненное поле не переносится в другой документ или вид');
+    $unused = $property(['name' => 'Никем не заполнено', 'code' => 'unused']);
+    $stand->check(!$unused->isNewRecord && !$unused->hasValues() && $unused->delete() !== false && CmsContractTypeProperty::findOne((int)$unused->id) === null, 'Д2-3а: поле без значений удаляется');
+    $recoded = CmsContractTypeProperty::findOne((int)$terms->id);
+    $recoded->code = 'shipping_terms';
+    $stand->check($recoded->save() && $fresh($fieldsContract)->getTypePropertyTexts() === ['delay_days' => '30', 'shipping_terms' => $multiline, 'special' => 'Без предоплаты']
+        && \skeeks\cms\contract\template\ContractTags::values($fresh($fieldsContract))['field.shipping_terms'] === $multiline,
+        'Д2-3а: смена кода поля значений не теряет — они привязаны к полю, а не к коду; метка становится новой');
+    $unknownNow = array_values(array_filter($generator->missing($fresh($fieldsContract), $fv1, $admin), static fn($item) => mb_strpos($item['text'], 'нечем заполнить') !== false))[0]['text'] ?? '';
+    $stand->check(mb_strpos($unknownNow, '${field.delivery_terms}') !== false && mb_strpos($unknownNow, '${field.delay_days}') === false,
+        'Д2-3а: прежняя метка в загруженном шаблоне после смены кода — «нечем заполнить», о ней сказано при формировании; метки существующих полей к таким не относятся');
+    $recoded->code = 'delivery_terms';
+    $recoded->save();
+    $hidden = CmsContractTypeProperty::findOne((int)$note->id);
+    $hidden->is_active = 0;
+    $hidden->save();
+    $afterHide = $fresh($fieldsContract);
+    [, $hiddenForm] = $request('cms/admin-cms-contract/update', ['pk' => (int)$fieldsContract->id]);
+    $stand->check(array_keys($afterHide->getTypeProperties()) === ['delay_days', 'delivery_terms'] && mb_strpos($hiddenForm, 'RelatedPropertiesModel[special]') === false
+        && !isset(\skeeks\cms\contract\template\ContractTags::values($afterHide)['field.special'])
+        && (string)$db->createCommand('SELECT value FROM cms_contract_property WHERE property_id = :p AND element_id = :e', [':p' => (int)$note->id, ':e' => (int)$fieldsContract->id])->queryScalar() === 'Без предоплаты',
+        'Д2-3а: выключенное поле исчезает из формы и из меток, его значение в базе сохранено');
+    $hidden->is_active = 1;
+    $hidden->save();
+    $stand->check($fresh($fieldsContract)->getTypePropertyTexts()['special'] === 'Без предоплаты', 'Д2-3а: включённое обратно поле показывает прежнее значение');
+
+    // --- a change of the kind of a draft: the values never move to a field of the same code
+    $sameCode = new CmsContractTypeProperty(['cms_contract_type_id' => (int)$type->id, 'name' => 'Особые условия другого вида', 'code' => 'special', 'component' => $textHandler]);
+    $sameCode->save();
+    $switched = $fresh($fieldsContract);
+    $before = array_keys($switched->getTypeProperties());
+    $switched->cms_contract_type_id = (int)$type->id;
+    // The form of a contract changes the kind of the very object it shows: its fields follow at once.
+    $stand->check($before === ['delay_days', 'delivery_terms', 'special'] && array_keys($switched->getTypeProperties()) === ['special']
+        && $switched->getTypePropertyTexts() === ['special' => ''], 'Д2-3а: вид изменён у открытого договора — поля и значения сразу нового вида, прежние не показываются');
+    $switched->save();
+    $switched = $fresh($fieldsContract);
+    $stand->check((int)$switched->cms_contract_type_id === (int)$type->id && $switched->getTypePropertyTexts() === ['special' => '']
+        && \skeeks\cms\contract\template\ContractTags::values($switched)['field.special'] === '',
+        'Д2-3а: у черновика сменён вид — поле нового вида с тем же кодом пусто, значение прежнего вида в него не подставлено');
+    $switched->cms_contract_type_id = (int)$otherType->id;
+    $switched->save();
+    $stand->check($fresh($fieldsContract)->getTypePropertyTexts()['special'] === 'Без предоплаты', 'Д2-3а: вид возвращён — значения прежнего вида на месте (они не удалялись)');
+    $sameCode->delete();
+
+    // --- the visibility: the values are data of the contract
+    $stand->actAs($worker);
+    $stand->check(!CmsContract::find()->forManager($worker)->andWhere([CmsContract::tableName().'.id' => (int)$fieldsContract->id])->exists(), 'Д2-3а (заготовка): договор с полями сотруднику не виден');
+    foreach (['view' => null, 'update' => null, 'generate' => null] as $action => $unused) {
+        [$code, $page] = $request('cms/admin-cms-contract/'.$action, ['pk' => (int)$fieldsContract->id]);
+        $stand->check($code === '404' && mb_strpos($page, 'Самовывоз') === false && mb_strpos($page, 'Без предоплаты') === false, 'Д2-3а: сотрудник без доступа к договору — «'.$action.'»: 404, значений полей нет');
+    }
+    [$code] = $request('cms/admin-cms-contract/update', ['pk' => (int)$fieldsContract->id], ['CmsContract' => ['number' => 'ДП-1'], 'RelatedPropertiesModel' => ['special' => 'Чужая правка']]);
+    $stand->check($code === '404' && $fresh($fieldsContract)->getTypePropertyTexts()['special'] === 'Без предоплаты', 'Д2-3а: и записать значение поля чужого договора он не может ('.$code.')');
+    $stand->actAs($admin);
+    $stand->check(!array_filter(array_keys(CmsContract::getTableSchema()->columns), static fn($column) => mb_strpos($column, 'property') !== false || mb_strpos($column, 'field') !== false),
+        'Д2-3а: значения полей лежат в своей таблице — у договора нет колонки с ними (ни список, ни поиск, ни общий вывод договора их не получают)');
+    if (class_exists('\skeeks\cms\mcp\services\CmsContractService')) {
+        $apiService = Yii::createObject(\skeeks\cms\mcp\services\CmsContractService::class);
+        $answer = $apiService->contractGet(['id' => (int)$fieldsContract->id]);
+        // The data of the generated file (`template_data`) are a column of the contract the tool gave before this step:
+        // the values the file was made with are there, as the values of every other mark.
+        $withFile = mb_strpos(json_encode($answer['template_data'] ?? null, JSON_UNESCAPED_UNICODE), 'Самовывоз') !== false;
+        unset($answer['template_data']);
+        $got = json_encode($answer, JSON_UNESCAPED_UNICODE);
+        $stand->check(mb_strpos($got, 'Без предоплаты') === false && mb_strpos($got, 'Самовывоз') === false && ($answer['number'] ?? null) === 'ДП-1',
+            'Д2-3а: инструмент cms_contract_get работает как прежде; своих ключей у полей в ответе нет (чтение и запись через API — шаг Д2-6)'
+            .($withFile ? '; значения, с которыми сформирован файл, видны в прежнем template_data' : ''));
+    }
+
+    // --- a contract goes with its values; a kind — with its fields
+    $gone = $newContract(['cms_contract_type_id' => (int)$otherType->id, 'number' => 'ДП-4']);
+    $gone->setTypePropertyValues(['special' => 'Удаляемое значение']);
+    $gone->save();
+    $goneId = (int)$gone->id;
+    $valuesOf = static fn(int $id): int => (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract_property WHERE element_id = :id', [':id' => $id])->queryScalar();
+    $had = $valuesOf($goneId);
+    $fresh($gone)->delete();
+    $stand->check($had === 1 && $valuesOf($goneId) === 0, 'Д2-3а: значения полей удаляются вместе со своим договором');
 } catch (\Throwable $e) {
     $failed = $e;
 } finally {

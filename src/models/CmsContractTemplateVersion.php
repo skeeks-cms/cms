@@ -155,7 +155,7 @@ class CmsContractTemplateVersion extends ActiveRecord
             return ['tags' => [], 'unknown' => [], 'broken' => [], 'outside' => [], 'error' => DocxTemplate::NOT_DOCX_ERROR];
         }
 
-        return DocxTemplate::inspect($path, ContractTags::names(ContractDataProviders::ofType($template->contractType)));
+        return DocxTemplate::inspect($path, ContractTags::names(ContractDataProviders::ofType($template->contractType), CmsContractTypeProperty::forTemplate($template)));
     }
 
     /**

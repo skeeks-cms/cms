@@ -9,6 +9,7 @@ namespace skeeks\cms\contract\template;
 
 use skeeks\cms\models\CmsContract;
 use skeeks\cms\models\CmsContractor;
+use skeeks\cms\models\CmsContractTypeProperty;
 
 /**
  * The marks of a template of a contract (`${name}`) and their values for a
@@ -31,8 +32,15 @@ class ContractTags
     /** A mark name: latin letters, digits, `_`, `.` (and `#N` of a repeated table row). */
     const NAME_PATTERN = '/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/';
 
-    /** @return array group title => [mark name => description] */
-    public static function catalog(?ContractDataProviderInterface $provider = null): array
+    /** The group of the memo with the additional fields of a kind (step Д2-3а). */
+    const FIELDS_GROUP = 'Дополнительные поля вида';
+
+    /**
+     * @param CmsContractTypeProperty[] $properties the additional fields of the kind and the document of a template
+     *                                              (CmsContractTypeProperty::forTemplate()): their marks `field.<code>`
+     * @return array group title => [mark name => description]
+     */
+    public static function catalog(?ContractDataProviderInterface $provider = null, array $properties = []): array
     {
         $side = static function (string $prefix, string $whose) {
             return [
@@ -74,6 +82,12 @@ class ContractTags
             'Наша сторона' => $side(self::SIDE_OUR, 'нашей организации') + ['our.edo' => 'Наш оператор ЭДО'],
             'Контрагент' => $side(self::SIDE_PARTY, 'контрагента'),
         ];
+        if ($properties) {
+            $catalog[self::FIELDS_GROUP] = [];
+            foreach ($properties as $property) {
+                $catalog[self::FIELDS_GROUP][$property->tag] = trim((string)$property->name).(trim((string)$property->hint) !== '' ? ' — '.trim((string)$property->hint) : '');
+            }
+        }
         if ($provider && ($tags = $provider->tags())) {
             $catalog[$provider->name()] = $tags;
         }
@@ -81,11 +95,11 @@ class ContractTags
         return $catalog;
     }
 
-    /** @return string[] every mark name the core (and the provider) knows */
-    public static function names(?ContractDataProviderInterface $provider = null): array
+    /** @return string[] every mark name the core (the fields of the kind, the provider) knows */
+    public static function names(?ContractDataProviderInterface $provider = null, array $properties = []): array
     {
         $names = [];
-        foreach (self::catalog($provider) as $tags) {
+        foreach (self::catalog($provider, $properties) as $tags) {
             $names = array_merge($names, array_keys($tags));
         }
 
@@ -121,6 +135,10 @@ class ContractTags
         $values += self::sideValues(self::SIDE_PARTY, $contract->getPartyRequisites(), $contract->contractor);
         $our = $contract->ourContractor;
         $values['our.edo'] = $our && $our->hasAttribute('edo_operator') ? \skeeks\cms\edo\EdoOperators::name($our->edo_operator) : '';
+        // Д2-3а: the additional fields of the kind — `field.<code>`, the value as its form element gives a text.
+        foreach ($contract->getTypePropertyTexts() as $code => $text) {
+            $values[CmsContractTypeProperty::TAG_PREFIX.$code] = $text;
+        }
 
         return array_map(static fn($value) => (string)$value, $values);
     }

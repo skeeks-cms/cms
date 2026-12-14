@@ -109,6 +109,23 @@ class AdminCmsContractTypeController extends BackendModelStandartController
             ],
             'create' => ['fields' => [$this, 'updateFields']],
             'update' => ['fields' => [$this, 'updateFields']],
+            // Д2-3а: the additional fields of the kind — the standard list of related properties as a tab.
+            'properties' => [
+                'class' => \skeeks\cms\backend\actions\BackendGridModelRelatedAction::class,
+                'accessCallback' => static fn() => \skeeks\cms\models\CmsContractTypeProperty::ready(),
+                'name' => 'Дополнительные поля',
+                'icon' => 'fa fa-list',
+                'controllerRoute' => '/cms/admin-cms-contract-type-property',
+                'relation' => ['cms_contract_type_id' => 'id'],
+                'priority' => 150,
+                'on gridInit' => static function ($e) {
+                    $index = $e->sender->relatedIndexAction;
+                    $index->backendShowings = false;
+                    $visible = $index->grid['visibleColumns'];
+                    ArrayHelper::removeValue($visible, 'cms_contract_type_id');
+                    $index->grid['visibleColumns'] = $visible;
+                },
+            ],
             // A kind with contracts is switched off, not deleted.
             'delete' => [
                 'accessCallback' => function ($action) {

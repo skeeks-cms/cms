@@ -17,6 +17,7 @@ use skeeks\cms\models\CmsContractor;
 use skeeks\cms\models\CmsContractSend;
 use skeeks\cms\models\CmsContractTemplate;
 use skeeks\cms\models\CmsContractTemplateVersion;
+use skeeks\cms\models\CmsContractTypeProperty;
 
 /**
  * The file of a contract made from a template (step Д2-2).
@@ -228,6 +229,21 @@ class ContractGenerator
         if ($contract->parent_id && $uses(['parent.number', 'parent.date', 'parent.date_text']) && !ContractTags::parentOf($contract, $user)) {
             $add(self::PARENT_HIDDEN_ERROR, true);
         }
+        // Д2-3а: an empty additional field of the kind. «Обязательно» stops the generation only when the template has
+        // the mark of the field (a field the text does not use cannot spoil it) — else it is a warning, as «желательно».
+        $properties = $contract->getTypeProperties();
+        $texts = $properties ? $contract->getTypePropertyTexts() : [];
+        $form = $properties ? $contract->getTypePropertiesModel() : null;
+        foreach ($properties as $code => $property) {
+            if (!$property->required_mode || ($texts[$code] ?? '') !== '') {
+                continue;
+            }
+            $used = $uses([$property->tag]);
+            $add('Не заполнено поле «'.$property->name.'»'.($used ? ': шаблон подставляет его в текст.' : '.'),
+                $used && $property->required_mode === CmsContractTypeProperty::REQUIRED_BLOCK, self::TARGET_CONTRACT, (int)$contract->id);
+            // The window of «Исправить» opens at the input of the field (its id in the form of the contract).
+            $items[count($items) - 1]['anchor'] = '#'.\yii\helpers\Html::getInputId($form, $code);
+        }
 
         $provider = ContractDataProviders::ofContract($contract);
         if ($provider) {
@@ -237,7 +253,7 @@ class ContractGenerator
             }
         }
         if ($version) {
-            $known = array_flip(ContractTags::names($provider));
+            $known = array_flip(ContractTags::names($provider, CmsContractTypeProperty::forTemplate($version->template)));
             $unknown = array_values(array_filter($version->getTagList(), static fn($tag) => !isset($known[$tag])));
             if ($unknown) {
                 $add('В шаблоне есть метки, которые нечем заполнить, — они останутся в тексте как есть: '

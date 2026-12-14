@@ -501,7 +501,9 @@ JS
                 $windowUrl = (string)($target === ContractGenerator::TARGET_TEMPLATES ? $helper : $helper->enableNoActions()->enableNoModelActions())->url;
                 // The window opens at the input to correct (helpers\FormFieldAnchor: the form shows the input its address names).
                 if ($target !== ContractGenerator::TARGET_TEMPLATES) {
-                    $windowUrl .= \skeeks\cms\helpers\FormFieldAnchor::anchor($target === ContractGenerator::TARGET_CONTRACT ? $contract : new CmsContractor(), $item['field'] ?? null);
+                    // An additional field of the kind (Д2-3а) names the id of its input itself.
+                    $windowUrl .= !empty($item['anchor']) && preg_match('/^#[a-z0-9_-]+$/i', (string)$item['anchor']) ? $item['anchor']
+                        : \skeeks\cms\helpers\FormFieldAnchor::anchor($target === ContractGenerator::TARGET_CONTRACT ? $contract : new CmsContractor(), $item['field'] ?? null);
                 }
             } else {
                 return $route && $whom !== '' ? ' '.Html::tag('span', '— '.$whom, ['class' => 'sx-contract-muted', 'data-sx-generate-fix-none' => $target]) : '';
@@ -1098,6 +1100,35 @@ JS
             'name' => $isChild ? 'Документ' : 'Договор',
             'fields' => array_filter($main),
         ];
+        // Д2-3а: the additional fields of the kind — each drawn by its standard form element; saved with the contract.
+        if ($typeProperties = $model->getTypeProperties()) {
+            $propertiesModel = $model->getTypePropertiesModel();
+            $result['typeProperties'] = [
+                'class' => FieldSet::class,
+                'name' => 'Дополнительные поля',
+                'fields' => [[
+                    'class' => HtmlBlock::class,
+                    'on beforeRender' => static function (\yii\base\Event $e) use ($typeProperties, $propertiesModel) {
+                        $content = '';
+                        foreach ($typeProperties as $property) {
+                            if (!($handler = $property->handler)) {
+                                continue;
+                            }
+                            $handler->activeForm = $e->sender->activeForm;
+                            $field = $handler->renderForActiveForm($propertiesModel);
+                            // The form of a contract never refuses an empty field: what is needed is asked by the generation.
+                            $required = [\skeeks\cms\models\CmsContractTypeProperty::REQUIRED_BLOCK => 'Нужно, чтобы сформировать файл по шаблону.',
+                                \skeeks\cms\models\CmsContractTypeProperty::REQUIRED_WARN => 'Желательно заполнить до формирования файла.'][(string)$property->required_mode] ?? '';
+                            if (is_object($field) && $required !== '') {
+                                $field->hint(trim(Html::encode((string)$property->hint).' '.Html::tag('span', $required, ['data-sx-contract-property-required' => (string)$property->required_mode])));
+                            }
+                            $content .= (string)$field;
+                        }
+                        $e->sender->content = Html::tag('div', $content, ['data-sx-contract-type-properties' => 1]);
+                    },
+                ]],
+            ];
+        }
 
         if ($isChild) {
             if ($model->child_kind === CmsContract::CHILD_ADDENDUM && $parent) {

@@ -14,6 +14,7 @@ use skeeks\cms\contract\template\ContractDataProviders;
 use skeeks\cms\contract\template\ContractTags;
 use skeeks\cms\contract\template\DocxTemplate;
 use skeeks\cms\controllers\AdminCmsContractController;
+use skeeks\cms\models\CmsContractTypeProperty;
 use yii\helpers\Html;
 use yii\helpers\Json;
 
@@ -36,7 +37,9 @@ $tag = static fn(string $name, bool $unknown = false) => Html::tag('code', Html:
     ['class' => 'sx-contract-tag'.($unknown ? ' sx-contract-tag--unknown' : ''), 'title' => $unknown ? 'Эту метку нечем заполнить: она останется в тексте как есть' : null]);
 
 $provider = ContractDataProviders::ofType($model->contractType);
-$known = array_flip(ContractTags::names($provider));
+// Д2-3а: the additional fields of the kind for the document of this template — their marks are known too.
+$typeProperties = CmsContractTypeProperty::forTemplate($model);
+$known = array_flip(ContractTags::names($provider, $typeProperties));
 $versions = $model->versions;
 $pk = (int)$model->id;
 
@@ -131,7 +134,7 @@ CSS
             Метка пишется в тексте документа как <?= $tag('party.name'); ?> — целиком, одним шрифтом, без пробелов внутри. При формировании файла CRM заменит её значением
             из договора; пустое значение — пустое место. Склонений CRM не делает: родительный падеж ФИО и должности подписанта берётся из реквизитов, как его вписал менеджер.
         </p>
-        <?php foreach (ContractTags::catalog($provider) as $group => $tags) : ?>
+        <?php foreach (ContractTags::catalog($provider, $typeProperties) as $group => $tags) : ?>
             <h4 style="font-size: 14px; font-weight: 600; margin: 12px 0 8px;"><?= Html::encode($group); ?></h4>
             <dl class="sx-contract-memo">
                 <?php foreach ($tags as $name => $description) : ?>

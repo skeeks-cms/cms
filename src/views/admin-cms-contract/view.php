@@ -354,6 +354,18 @@ CSS
         </section>
     <?php endif; ?>
 
+    <?php // Д2-3а: the additional fields of the kind — the filled ones, as the text a template gets. ?>
+    <?php if ($typePropertyTexts = array_filter($model->getTypePropertyTexts(), static fn($text) => $text !== '')) : ?>
+        <?php $typeProperties = $model->getTypeProperties(); ?>
+        <section class="sx-contract-section" data-sx-contract-type-properties>
+            <h3 class="sx-contract-section__title"><span>Дополнительные поля</span></h3>
+            <?php foreach ($typePropertyTexts as $code => $text) : ?>
+                <p class="sx-contract-muted" style="margin: 0 0 4px;"><?= Html::encode((string)$typeProperties[$code]->name); ?></p>
+                <p class="sx-contract-text" style="margin: 0 0 12px;"><?= Html::encode($text); ?></p>
+            <?php endforeach; ?>
+        </section>
+    <?php endif; ?>
+
     <section class="sx-contract-section">
         <h3 class="sx-contract-section__title">
             <span>Файлы</span>

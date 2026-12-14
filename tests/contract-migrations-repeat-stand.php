@@ -720,6 +720,84 @@ try {
     $error = $harness->run($db, $numberClass, 'safeUp');
     $expect($error === null && $harness->snapshot($db, $numberTables) === $numberSchema && $numberReady() === true,
         'Д2-3: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
+
+    // ============ Д2-3а: the additional fields of a kind — the standard related properties in two tables
+    // (m261214_150000): every interruption point, the work without the tables, a rollback with data.
+    $fieldClass = 'm261214_150000__create_table__cms_contract_type_property';
+    require_once dirname(__DIR__).'/src/migrations/'.$fieldClass.'.php';
+    $fieldTables = ['cms_contract_type_property', 'cms_contract_property'];
+    $propertyClass = \skeeks\cms\models\CmsContractTypeProperty::class;
+    $fieldReady = static function () use ($db, $propertyClass): bool {
+        $db->getSchema()->refresh();
+        $propertyClass::resetReady();
+
+        return $propertyClass::ready();
+    };
+    $fieldHas = static fn(): array => [$db->getTableSchema('cms_contract_type_property', true) !== null, $db->getTableSchema('cms_contract_property', true) !== null];
+    // The code without the fields: a contract has none, the marks know none, the contract takes a form and is read.
+    // (A save of a contract needs the services of a whole application; with and without the fields it is saved by
+    // the stand suites — contract-generation-stand.php.)
+    $worksWithoutFields = static function () use ($snapshotId): bool {
+        $one = \skeeks\cms\models\CmsContract::findOne($snapshotId);
+        $loaded = $one->load(['CmsContract' => ['comment' => 'без полей'], 'RelatedPropertiesModel' => ['anything' => 'x']]);
+        $one->setTypePropertyValues(['anything' => 'x']);
+
+        return $loaded && !\skeeks\cms\models\CmsContract::hasTypeProperties() && $one->getBehavior(\skeeks\cms\models\behaviors\HasRelatedProperties::class) === null
+            && $one->getTypePropertiesModel() === null && $one->getTypeProperties() === [] && $one->getTypePropertyTexts() === []
+            && !array_filter(array_keys(\skeeks\cms\contract\template\ContractTags::values($one)), static fn($name) => strpos($name, 'field.') === 0)
+            && \skeeks\cms\models\CmsContractTypeProperty::forDocument((int)$one->cms_contract_type_id) === []
+            && $one->comment === 'без полей';
+    };
+    $expect($fieldReady() === false && $worksWithoutFields(), 'Д2-3а: до миграции полей нет — договор читается и принимает форму как прежде, меток полей нет');
+    $harness->check($db, $fieldClass, $fieldTables, $expect);
+    $seen = ['the fields without the values' => false];
+    $consistent = true;
+    $partialChecked = false;
+    for ($limit = 2; $limit < 40; $limit++) {
+        $harness->run($db, $fieldClass, 'safeDown');
+        if ($harness->run($db, $fieldClass, 'safeUp', $limit) === null) {
+            break;
+        }
+        [$hasFields, $hasValues] = $fieldHas();
+        $ready = $fieldReady();
+        $consistent = $consistent && $ready === ($hasFields && $hasValues);
+        $seen['the fields without the values'] = $seen['the fields without the values'] || ($hasFields && !$hasValues);
+        if (!$partialChecked && $hasFields && !$hasValues) {
+            $partialChecked = true;
+            $expect($worksWithoutFields(), 'Д2-3а: на промежуточной схеме (таблица полей есть, таблицы значений нет) договор работает без полей');
+        }
+    }
+    $expect($consistent && !in_array(false, $seen, true) && $partialChecked,
+        'Д2-3а: на каждой промежуточной схеме готовность равна тому, что есть в базе: поля — только с обеими таблицами ('.json_encode($seen).')');
+    $error = $harness->run($db, $fieldClass, 'safeUp');
+    $expect($error === null && $fieldReady() === true, 'Д2-3а: после полного up поля готовы'.($error ? ' — '.$error : ''));
+    $fieldSchema = $harness->snapshot($db, $fieldTables);
+    // A form element of a property names itself through the translations of the package: this bare application gets a source.
+    if (!isset(Yii::$app->i18n->translations['skeeks/cms']) && !isset(Yii::$app->i18n->translations['skeeks/*'])) {
+        Yii::$app->i18n->translations['skeeks/cms'] = ['class' => \yii\i18n\PhpMessageSource::class, 'basePath' => dirname(__DIR__).'/src/messages'];
+    }
+    $db->createCommand()->insert('cms_contract_type_property', ['cms_contract_type_id' => $typeId, 'name' => 'Условия', 'code' => 'terms',
+        'component' => \skeeks\cms\relatedProperties\propertyTypes\PropertyTypeText::class])->execute();
+    $fieldId = (int)$db->getLastInsertID();
+    $db->createCommand()->insert('cms_contract_property', ['property_id' => $fieldId, 'element_id' => $snapshotId, 'value' => 'Значение поля'])->execute();
+    $withField = \skeeks\cms\models\CmsContract::findOne($snapshotId);
+    $expect(array_keys($withField->getTypeProperties()) === ['terms'] && $withField->getTypePropertyTexts() === ['terms' => 'Значение поля']
+        && \skeeks\cms\contract\template\ContractTags::values($withField)['field.terms'] === 'Значение поля',
+        'Д2-3а: после миграции договор читает поле своего вида и его значение, метка ${field.terms} получает значение');
+    foreach (['значение поля договора' => 'cms_contract_property', 'поле вида' => 'cms_contract_type_property'] as $what => $label) {
+        $error = $harness->run($db, $fieldClass, 'safeDown');
+        $expect($error !== null && mb_strpos($error, 'Откат невозможен') !== false && mb_strpos($error, $label) !== false && $harness->snapshot($db, $fieldTables) === $fieldSchema,
+            'Д2-3а: '.$what.' — откат отклонён, схема не тронута'.($error ? '' : ' (отказа не было)'));
+        if ($label === 'cms_contract_property') {
+            $db->createCommand()->delete('cms_contract_property')->execute();
+        }
+    }
+    $db->createCommand()->delete('cms_contract_type_property', ['id' => $fieldId])->execute();
+    $error = $harness->run($db, $fieldClass, 'safeDown');
+    $expect($error === null && $fieldReady() === false && $fieldHas() === [false, false], 'Д2-3а: откат без данных убирает обе таблицы'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $fieldClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, $fieldTables) === $fieldSchema && $fieldReady() === true,
+        'Д2-3а: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();

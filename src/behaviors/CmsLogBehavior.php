@@ -376,7 +376,9 @@ class CmsLogBehavior extends Behavior
             }
         }
 
-        if ($attrs) {
+        // A save may change only what the extra entries tell about (the additional fields of a contract live in
+        // their own table): they are asked then too.
+        if ($attrs || is_callable($this->log_extra_changes)) {
 
             $result = [];
 

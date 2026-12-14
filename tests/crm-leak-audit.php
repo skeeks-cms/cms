@@ -193,6 +193,8 @@ $clean = static function (?string $uniq = null) use ($db) {
     }
     // Д2-2: the templates of the audit with their editions; the files of the editions after them (the contracts
     // generated from them are gone already).
+    // Д2-3а: the audit's own kinds (their contracts are gone above; the fields of a kind go with it).
+    \skeeks\cms\models\CmsContractType::deleteAll($like);
     if (\skeeks\cms\models\CmsContractTemplate::ready()) {
         $templates = \skeeks\cms\models\CmsContractTemplate::find()->select('id')->andWhere($like)->column();
         if ($templates) {
@@ -367,6 +369,26 @@ try {
     $contractA = $contractOf(['cms_company_id' => $A->id], 'договор', 'А', (int)$admin->id);
     $contractP = $contractOf(['cms_user_id' => $person->id], 'договор клиента Б', 'Б', (int)$admin->id);
     $contractOwn = $contractOf(['cms_company_id' => $A->id], 'свой договор', 'СВОЙ', (int)$worker->id);
+    // Д2-3а: the additional fields of a kind. The audit's own kind with one field (the kinds of the stand get none) and
+    // a contract of the administrator in company A with a value: the value is data of the hidden contract.
+    $contractFields = $fieldProperty = null;
+    $fieldSecret = 'поле-'.$uniq.'-секрет';
+    if ($contractA && \skeeks\cms\models\CmsContractTypeProperty::ready()) {
+        $fieldType = new \skeeks\cms\models\CmsContractType(['name' => $name('вид с полями'), 'cms_site_id' => $siteId, 'is_active' => 0]);
+        $fieldType->save(false);
+        $fieldProperty = new \skeeks\cms\models\CmsContractTypeProperty(['cms_contract_type_id' => (int)$fieldType->id, 'name' => $name('поле вида'), 'code' => 'audit_field',
+            'component' => \skeeks\cms\relatedProperties\propertyTypes\PropertyTypeText::class]);
+        $fieldProperty->save(false);
+        $contractFields = new CmsContract(['cms_company_id' => $A->id, 'cms_site_id' => $siteId, 'number' => 'ДГ-'.$uniq.'-ПОЛЯ', 'subject' => $name('договор с полями'),
+            'worker_id' => (int)$admin->id, 'cms_contract_type_id' => (int)$fieldType->id, 'status' => CmsContract::STATUS_DRAFT]);
+        $contractFields->save(false);
+        CmsContract::updateAll(['created_by' => (int)$admin->id], ['id' => (int)$contractFields->id]);
+        $contractFields = CmsContract::findOne((int)$contractFields->id);
+        $contractFields->setTypePropertyValues(['audit_field' => $fieldSecret]);
+        $contractFields->save(false);
+        $results[] = ['Заготовка: у чужого договора заполнено дополнительное поле вида', 'cms_contract_property',
+            (CmsContract::findOne((int)$contractFields->id)->getTypePropertyTexts()['audit_field'] ?? null) === $fieldSecret ? 'ok' : 'FAIL', ''];
+    }
     // Д1-5: the administrator's contract is a real basis of bills (active, with a confirmation of the signatures) and has
     // a file; the employee is responsible for an additional agreement to it, his own contract replaces it and has an
     // appendix of the administrator. The related contracts must not be named to him anywhere.
@@ -722,6 +744,11 @@ try {
         if ($contractA) {
             // A contract is «свой» by its author or responsible: the ones of the administrator are hidden with «Свои сделки» and "edit".
             $foreignMarkers += ['договор А' => $contractA->number, 'договор Б' => $contractP->number, 'чужое приложение' => $contractAppendix->number];
+            if ($contractFields) {
+                // Д2-3а: the value of an additional field of a hidden contract — looked for in every place of the audit.
+                $foreignMarkers += ['значение доп. поля' => $fieldSecret, 'договор с полями' => $contractFields->number];
+                $routes += ['договор с полями' => ['admin-cms-contract', $contractFields->id]];
+            }
             $routes += ['договор А' => ['admin-cms-contract', $contractA->id], 'договор Б' => ['admin-cms-contract', $contractP->id],
                 'чужое приложение' => ['admin-cms-contract', $contractAppendix->id]];
         }
@@ -1092,6 +1119,17 @@ try {
                 .http_build_query(['ContractQuickForm' => ['cms_company_id' => $A->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]));
             $page('Компания А: полная форма договора (подсказка номера)', '/~sxx/cms/admin-cms-contract/create?'
                 .http_build_query(['CmsContract' => ['cms_company_id' => $A->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]));
+        }
+
+        // Д2-3а: the hidden contract with an additional field (the card, the form, the window of the generation) and the
+        // section of the fields of a kind (administrators): closed; the value and the name of the field are not told.
+        if ($contractFields) {
+            foreach (['view' => 'карточка', 'update' => 'форма', 'generate' => 'окно формирования'] as $actionId => $label) {
+                $closed('Договор с дополнительным полем: '.$label, '/~sxx/cms/admin-cms-contract/'.$actionId.'?pk='.(int)$contractFields->id, $actionId === 'view' ? $fieldSecret : '');
+            }
+            $closed('Поля видов договоров: раздел', '/~sxx/cms/admin-cms-contract-type-property/index', '');
+            $closed('Поля видов договоров: форма поля', '/~sxx/cms/admin-cms-contract-type-property/update?pk='.(int)$fieldProperty->id, '');
+            $closed('Вид договора: вкладка «Дополнительные поля»', '/~sxx/cms/admin-cms-contract-type/properties?pk='.(int)$fieldProperty->cms_contract_type_id, '');
         }
 
         // Д2-2в: «Актуализировать данные» of the requisites of a company the employee may not edit — refused, the
