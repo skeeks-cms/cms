@@ -754,6 +754,15 @@ class CmsContract extends ActiveRecord
         if ($insert && $this->status === self::STATUS_ACTIVE && !$this->snapshot_at) {
             $this->ensureSnapshot();
         }
+        // The number (step Д2-3), inside the transaction of this save: a contract made from a template gets the
+        // next one of its counter — a creation rolled back spends none; a number typed by hand moves the counter
+        // up to itself when it reads as a number of the format of the kind.
+        $numbering = \skeeks\cms\contract\ContractNumbering::instance();
+        if ($insert && trim((string)$this->number) === '' && $numbering->isAuto($this)) {
+            $this->number = $numbering->assign($this);
+        } elseif (trim((string)$this->number) !== '' && ($insert || $this->isAttributeChanged('number', false))) {
+            $numbering->catchUp($this);
+        }
         // Requisites filled into a contract whose sides are fixed already: the empty side of the snapshot is
         // completed (validateSide lets an empty value be filled and never a filled one be changed).
         if (!$insert && $this->snapshot_at) {
@@ -1774,6 +1783,21 @@ class CmsContract extends ActiveRecord
         } else {
             $this->end_at = null;
         }
+    }
+
+    /**
+     * The next number of the kind as a hint of a form (step Д2-3): nothing is reserved. null — the numbering is off
+     * or the contract has no kind. It tells only «the next number of the kind» to who is creating a contract of it.
+     */
+    public function nextNumber(): ?string
+    {
+        return \skeeks\cms\contract\ContractNumbering::instance()->peek($this);
+    }
+
+    /** The CRM numbers this contract itself when it is created (it is made from a template). */
+    public function isNumberedByCrm(): bool
+    {
+        return \skeeks\cms\contract\ContractNumbering::instance()->isAuto($this);
     }
 
     /** The number of the latest contract of this kind (a hint under the field: the number is typed by hand). */

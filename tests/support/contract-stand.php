@@ -29,6 +29,24 @@ ini_set('session.use_cookies', '0');
 Yii::$app->session->setId(bin2hex(random_bytes(16)));
 Yii::$app->session->open();
 
+/**
+ * The numbering of the tests (step Д2-3). A kind of the stand may have a template somebody keeps there, and then
+ * the CRM would number every new contract of that kind by itself: the suites of Д1 and Д2-2 are not about that and
+ * must not depend on the templates of the stand, so here a contract gets only the number a test gives it. The suite
+ * of the numbering switches the real rule on: `ContractStandNumbering::$auto = true`.
+ */
+class ContractStandNumbering extends \skeeks\cms\contract\ContractNumbering
+{
+    /** @var bool the CRM numbers a contract made from a template, as outside the tests */
+    public static $auto = false;
+
+    public function isAuto(\skeeks\cms\models\CmsContract $contract): bool
+    {
+        return self::$auto && parent::isAuto($contract);
+    }
+}
+Yii::$container->set(\skeeks\cms\contract\ContractNumbering::class, ContractStandNumbering::class);
+
 return new class {
     public int $checks = 0;
 

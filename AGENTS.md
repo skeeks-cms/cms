@@ -546,6 +546,18 @@ A draft card shows three steps (file → sent → signatures) marked from the
 contract itself; «Прикрепить файл» of the block «Файлы» is the hidden action
 `attach` → `ContractService::attach()` (the right of editing, a role, the feed
 entry `contract_file`). A test that marks a sending gives it a file.
+Step Д2-3 (14.12.2026; m261214_100000). The numbers of contracts: `contract/ContractNumbering` (through the container) — the
+format of a kind (`number_format`, `number_prefix`, `number_reset`; `{prefix}-{year}-{n}` by default), the counter
+`cms_contract_counter` by the kind, our requisites and the year of the date of the contract (no model: no list, no journal).
+`CmsContract::beforeSave()` numbers an insert made from a template (`isAuto()`) by `assign()` inside the transaction of the
+save — the counter row stays locked until the commit; a typed number moves the counter up (`catchUp()`); `peek()` is a hint.
+Child documents — 1, 2, 3… inside the parent under the lock of its row. `ContractService::assignNumber()` and the POST action
+`assign-number` («Присвоить номер»). The short form «Новый договор»: `contract/ContractQuickForm`, the hidden action `quick`
+(the card of a company or a client), then the file from the template and the card (`sx-generate=1` opens the window of the
+generation). Tests: `contract-numbering-stand.php` (two processes at once — the only proof of the lock);
+`tests/support/contract-stand.php` keeps the numbering of the CRM off for the other suites (`ContractStandNumbering::$auto`).
+Details — the skill, `references/crm-contracts.md`, «Numbers».
+
 Step Д2-2б (14.12.2026, the owner's remark on the window «Сформировать по шаблону»). «Исправить» of a line of «чего не
 хватает» opens the standard action window of the backend over the window of the generation (`sx.classes.backend.widgets.Action`
 with `updateSuccessCallback`, plus `getWindow().on('model-update')` for a form that stays open) at the input to correct;

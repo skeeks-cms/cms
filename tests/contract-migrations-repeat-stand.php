@@ -642,6 +642,84 @@ try {
     $error = $harness->run($db, $stepClass, 'safeUp');
     $expect($error === null && $harness->snapshot($db, $stepTables) === $stepSchema && $stepReady() === [true, true, true, true],
         'Д2-2а: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
+
+    // ============ Д2-3: the numbering — the format of a kind and the table of the counters (m261214_100000): every
+    // interruption point, the readiness on each intermediate schema, a rollback with data.
+    $numberClass = 'm261214_100000__create_table__cms_contract_counter';
+    require_once dirname(__DIR__).'/src/migrations/'.$numberClass.'.php';
+    $numberTables = ['cms_contract_type', 'cms_contract_counter'];
+    $numberingClass = \skeeks\cms\contract\ContractNumbering::class;
+    $numberReady = static function () use ($db, $numberingClass): bool {
+        $db->getSchema()->refresh();
+        $numberingClass::resetReady();
+
+        return $numberingClass::ready();
+    };
+    $numberHas = static function () use ($db): array {
+        $type = $db->getTableSchema('cms_contract_type', true);
+        $counter = $db->getTableSchema('cms_contract_counter', true);
+
+        return [count(array_filter(['number_format', 'number_prefix', 'number_reset'], static fn($column) => $type->getColumn($column) !== null)), $counter !== null];
+    };
+    $expect($numberReady() === false, 'Д2-3: до миграции нумерация не готова');
+    $harness->check($db, $numberClass, $numberTables, $expect);
+    $seen = ['part of the kind' => false, 'the kind without the table' => false];
+    $consistent = true;
+    $partialChecked = false;
+    $numbering = new $numberingClass();
+    for ($limit = 2; $limit < 40; $limit++) {
+        $harness->run($db, $numberClass, 'safeDown');
+        if ($harness->run($db, $numberClass, 'safeUp', $limit) === null) {
+            break;
+        }
+        [$typeColumns, $hasCounter] = $numberHas();
+        $ready = $numberReady();
+        $consistent = $consistent && $ready === ($typeColumns === 3 && $hasCounter);
+        $seen['part of the kind'] = $seen['part of the kind'] || ($typeColumns > 0 && $typeColumns < 3);
+        $seen['the kind without the table'] = $seen['the kind without the table'] || ($typeColumns === 3 && !$hasCounter);
+        if (!$partialChecked && $typeColumns === 3 && !$hasCounter) {
+            // The code on that schema: no number is given or hinted, a kind does not name the fields of the numbering.
+            $partialChecked = true;
+            $partialContract = \skeeks\cms\models\CmsContract::findOne($snapshotId);
+            $typeRules = array_merge(...array_map(static fn($rule) => (array)$rule[0], (new \skeeks\cms\models\CmsContractType())->rules()));
+            $refused = null;
+            try {
+                $numbering->assign($partialContract);
+            } catch (\yii\base\UserException $e) {
+                $refused = $e->getMessage();
+            }
+            $expect($partialContract !== null && !$numbering->isAuto($partialContract) && $numbering->peek($partialContract) === null && $refused === $numberingClass::NOT_MIGRATED_ERROR
+                && !array_intersect(['number_format', 'number_prefix', 'number_reset'], $typeRules) && $numbering->counterValue($partialContract) === 0,
+                'Д2-3: на промежуточной схеме (колонки вида есть, таблицы счётчиков нет) номер не присваивается и не подсказывается, форма вида полей нумерации не называет');
+        }
+    }
+    $expect($consistent && !in_array(false, $seen, true) && $partialChecked,
+        'Д2-3: на каждой промежуточной схеме готовность равна тому, что есть в базе: нумерация — только со всеми колонками вида и таблицей счётчиков ('.json_encode($seen).')');
+    $error = $harness->run($db, $numberClass, 'safeUp');
+    $expect($error === null && $numberReady() === true, 'Д2-3: после полного up нумерация готова'.($error ? ' — '.$error : ''));
+    $numberSchema = $harness->snapshot($db, $numberTables);
+    $primary = $db->getTableSchema('cms_contract_counter', true)->primaryKey;
+    $expect($primary === ['cms_contract_type_id', 'our_contractor_id', 'year'], 'Д2-3: ключ счётчика — вид, наши реквизиты и год: строка одна на тройку');
+    $numberRefused = static function (string $what, string $label) use ($harness, $db, $numberClass, $numberTables, $numberSchema, $expect) {
+        $error = $harness->run($db, $numberClass, 'safeDown');
+        $expect($error !== null && mb_strpos($error, 'Откат невозможен') !== false && mb_strpos($error, $label) !== false
+            && $harness->snapshot($db, $numberTables) === $numberSchema, 'Д2-3: '.$what.' — откат отклонён, схема не тронута'.($error ? '' : ' (отказа не было)'));
+    };
+    $db->createCommand()->update('cms_contract_type', ['number_prefix' => 'ДГ'], ['id' => $typeId])->execute();
+    $numberRefused('префикс у вида', 'cms_contract_type.number_prefix');
+    $db->createCommand()->update('cms_contract_type', ['number_prefix' => null, 'number_reset' => 'none'], ['id' => $typeId])->execute();
+    $numberRefused('сквозная нумерация у вида', 'cms_contract_type.number_reset');
+    // «year» is the default a form writes: it is not a setting to keep.
+    $db->createCommand()->update('cms_contract_type', ['number_reset' => 'year'], ['id' => $typeId])->execute();
+    $db->createCommand()->insert('cms_contract_counter', ['cms_contract_type_id' => $typeId, 'our_contractor_id' => 0, 'year' => 2026, 'value' => 3])->execute();
+    $numberRefused('выданные номера', 'cms_contract_counter');
+    $db->createCommand()->delete('cms_contract_counter')->execute();
+    $error = $harness->run($db, $numberClass, 'safeDown');
+    $expect($error === null && $numberReady() === false && !$db->getTableSchema('cms_contract_counter', true),
+        'Д2-3: откат без данных (сброс «по году» — значение по умолчанию) убирает колонки и таблицу'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $numberClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, $numberTables) === $numberSchema && $numberReady() === true,
+        'Д2-3: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();

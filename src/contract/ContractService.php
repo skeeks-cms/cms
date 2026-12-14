@@ -44,6 +44,8 @@ class ContractService
      * removed, or its link was taken away): the contract acts by its own term again.
      */
     const ACTION_UNREPLACE = 'unreplace';
+    /** «Присвоить номер» of a draft without a number (step Д2-3): allowed to whoever may edit the contract. */
+    const ACTION_ASSIGN_NUMBER = 'assign-number';
 
     public static function instance(): self
     {
@@ -113,6 +115,13 @@ class ContractService
                 // A draft that was sent and that nobody has signed is returned too: its sending is recalled
                 // (owner's decision 13.12.2026). With a signature the rule of Д1 stays.
                 return $status === CmsContract::STATUS_DRAFT && !$this->recallsSend($contract) ? 'Договор уже в работе.' : null;
+            case self::ACTION_ASSIGN_NUMBER:
+                // «Присвоить номер» (step Д2-3): a draft without a number gets the next one of its counter.
+                if (!ContractNumbering::ready()) {
+                    return ContractNumbering::NOT_MIGRATED_ERROR;
+                }
+
+                return $status === CmsContract::STATUS_DRAFT && trim((string)$contract->number) === '' ? null : ContractNumbering::NO_NUMBER_ERROR;
             case self::ACTION_UNREPLACE:
                 if ($contract->getReplacedLastDay() === null) {
                     return 'Договор не отмечен заменённым.';
@@ -499,6 +508,28 @@ class ContractService
         ContractFeed::write($old, ContractFeed::TYPE_UNREPLACED,
             $what.'. Этот договор остаётся заменённым (действует по '.$this->date((int)$old->replaced_end_at)
             .'): чтобы он снова действовал по своему сроку, нажмите «Отменить замену» в его карточке.');
+    }
+
+    /**
+     * «Присвоить номер»: a draft without a number gets the next free number
+     * of its counter (of its parent — a child document), in one transaction
+     * under the lock of its row. The change is journalled as any change of
+     * the number; a file generated before is told outdated by the generator.
+     *
+     * @return string the number given
+     */
+    public function assignNumber(CmsContract $contract): string
+    {
+        $this->guard(self::ACTION_ASSIGN_NUMBER, $contract);
+
+        return (string)$this->transaction(function () use ($contract) {
+            // Two clicks at once: the second sees the number of the first and is refused.
+            $this->lockedGuard(self::ACTION_ASSIGN_NUMBER, $contract);
+            $contract->number = ContractNumbering::instance()->assign($contract);
+            $this->save($contract);
+
+            return $contract->number;
+        });
     }
 
     /** «Отменить замену»: the mark of the replacement is taken away, the contract acts by its own term. */

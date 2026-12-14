@@ -143,6 +143,39 @@ class AdminCmsContractTypeController extends BackendModelStandartController
             $templates['data_provider'] = ['class' => SelectField::class, 'items' => $providers];
         }
 
+        // The numbering of the kind (Д2-3): the format, the prefix and the reset, with a sample of the next numbers.
+        $numbering = null;
+        if (\skeeks\cms\contract\ContractNumbering::ready() && CmsContractTemplate::canManage() && $model) {
+            // The select shows the default («каждый год с начала») for a kind that has not chosen yet.
+            if (!$model->number_reset && !\Yii::$app->request->isPost) {
+                $model->number_reset = \skeeks\cms\contract\ContractNumbering::RESET_YEAR;
+            }
+            $memo = '';
+            foreach (\skeeks\cms\contract\ContractNumbering::placeholders() as $placeholder => $what) {
+                $memo .= Html::tag('li', Html::tag('code', Html::encode($placeholder)).' — '.Html::encode($what));
+            }
+            $sample = \skeeks\cms\contract\ContractNumbering::formatError($model->number_format) === null
+                ? Html::tag('strong', Html::encode($model->numberSample(1).', '.$model->numberSample(2).', '.$model->numberSample(3)), ['data-sx-contract-number-sample' => 1])
+                : Html::tag('span', 'формат записан с ошибкой', ['class' => 'sx-text--danger']);
+            $numbering = [
+                'class' => FieldSet::class,
+                'name' => 'Нумерация',
+                'fields' => [
+                    ['class' => HtmlBlock::class, 'content' => Html::tag('div',
+                        Html::tag('p', 'Номер получает договор, созданный по шаблону этого вида; у договора без шаблона форма подсказывает следующий номер. '
+                            .'Счётчик свой у каждых наших реквизитов. Сейчас номера выглядят так: '.$sample.'. Пример обновится после сохранения.',
+                            ['class' => 'sx-collection-cell__secondary']), ['class' => 'col-12'])],
+                    'number_prefix' => ['elementOptions' => ['placeholder' => 'ДГ']],
+                    'number_format' => ['elementOptions' => ['placeholder' => \skeeks\cms\contract\ContractNumbering::FORMAT_DEFAULT]],
+                    'number_reset' => ['class' => SelectField::class, 'allowNull' => false, 'items' => \skeeks\cms\contract\ContractNumbering::resets()],
+                    ['class' => HtmlBlock::class, 'content' => Html::tag('div',
+                        Html::tag('p', 'Что можно писать в формате (пустой формат — '.Html::tag('code', \skeeks\cms\contract\ContractNumbering::FORMAT_DEFAULT).'):',
+                            ['class' => 'sx-collection-cell__secondary']).Html::tag('ul', $memo, ['class' => 'sx-collection-cell__secondary']),
+                        ['class' => 'col-12'])],
+                ],
+            ];
+        }
+
         return array_filter([
             'name',
             'is_active' => ['class' => BoolField::class, 'allowNull' => false],
@@ -158,6 +191,7 @@ class AdminCmsContractTypeController extends BackendModelStandartController
                     'remind_days' => ['class' => NumberField::class],
                 ],
             ],
+            'numbering' => $numbering,
             'templates' => $templates ? [
                 'class' => FieldSet::class,
                 'name' => 'Файл договора по шаблону',

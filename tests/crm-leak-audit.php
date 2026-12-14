@@ -1044,6 +1044,40 @@ try {
         foreach ($cards as $place => [$path, $marker]) {
             $closed($place, $path, $marker);
         }
+        // Д2-3: the numbering and the short form «Новый договор». The hidden contract gets no number and is not
+        // named; the short form of a hidden client neither names him nor creates anything; the forms of the allowed
+        // company show the next number of a kind and nothing of the hidden contracts.
+        if ($contractA && \skeeks\cms\contract\ContractNumbering::ready()) {
+            $closed('Договор: присвоить номер', '/~sxx/cms/admin-cms-contract/assign-number?pk='.$contractA->id, '');
+            $assignPath = '/~sxx/cms/admin-cms-contract/assign-number?pk='.$contractA->id;
+            $numberBefore = (string)$db->createCommand('SELECT number FROM cms_contract WHERE id = :id', [':id' => (int)$contractA->id])->queryScalar();
+            [$code, $body] = $http($assignPath, ['x' => 1]);
+            if ($isBrokenCode($code)) {
+                $broken('Договор: присвоить номер (POST)', 'POST '.$assignPath.' → '.$code, 'запрос не ответил');
+            } else {
+                $numberAfter = (string)$db->createCommand('SELECT number FROM cms_contract WHERE id = :id', [':id' => (int)$contractA->id])->queryScalar();
+                $hits = $found($body);
+                $report('Договор: присвоить номер (POST)', 'POST '.$assignPath.' → '.$code, $code === 200 || $numberAfter !== $numberBefore || (bool)$hits,
+                    $code === 200 ? 'запрос принят' : ($numberAfter !== $numberBefore ? 'номер изменён' : ($hits ? 'видно: '.implode(', ', $hits) : '')));
+            }
+            $quickHidden = '/~sxx/cms/admin-cms-contract/quick?'.http_build_query(['ContractQuickForm' => ['cms_user_id' => $person->id]]);
+            $page('Короткая форма «Новый договор» клиента Б', $quickHidden);
+            $contractsOfHidden = (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract WHERE cms_user_id = :id', [':id' => (int)$person->id])->queryScalar();
+            [$code, $body] = $http($quickHidden, ['ContractQuickForm' => ['cms_user_id' => $person->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]);
+            if ($isBrokenCode($code)) {
+                $broken('Короткая форма «Новый договор» клиента Б (POST)', 'POST '.$quickHidden.' → '.$code, 'запрос не ответил');
+            } else {
+                $made = (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract WHERE cms_user_id = :id', [':id' => (int)$person->id])->queryScalar() - $contractsOfHidden;
+                $hits = $found($body);
+                $report('Короткая форма «Новый договор» клиента Б (POST)', 'POST '.$quickHidden.' → '.$code, $made > 0 || (bool)$hits,
+                    $made > 0 ? 'договор скрытого клиента создан' : ($hits ? 'видно: '.implode(', ', $hits) : ''));
+            }
+            // The allowed company: the short and the full form with the hint of the next number of the kind.
+            $page('Компания А: короткая форма «Новый договор» (подсказка номера)', '/~sxx/cms/admin-cms-contract/quick?'
+                .http_build_query(['ContractQuickForm' => ['cms_company_id' => $A->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]));
+            $page('Компания А: полная форма договора (подсказка номера)', '/~sxx/cms/admin-cms-contract/create?'
+                .http_build_query(['CmsContract' => ['cms_company_id' => $A->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]));
+        }
 
         // --- the card of company A and its tabs (the company itself is allowed) ---
         $tabs = ['view' => 'Профиль и лента', 'leads' => 'Сделки', 'deals' => 'Услуги', 'contracts' => 'Договоры', 'bills' => 'Счета', 'documents' => 'Документы',

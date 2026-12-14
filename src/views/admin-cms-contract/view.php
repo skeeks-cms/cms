@@ -97,6 +97,19 @@ foreach ([
     }
 }
 
+// «Присвоить номер» (Д2-3): a draft without a number gets the next one of its counter in one click — the standard
+// ajax request of an action, the card is read again after it.
+if ($service->can(ContractService::ACTION_ASSIGN_NUMBER, $model)) {
+    $assignUrl = Url::to(['/cms/admin-cms-contract/'.ContractService::ACTION_ASSIGN_NUMBER, 'pk' => $pk]);
+    $nextNumber = $model->nextNumber();
+    array_unshift($actions, Html::a('<i class="fas fa-hashtag" aria-hidden="true"></i> Присвоить номер'.($nextNumber !== null ? ' '.Html::encode($nextNumber) : ''), $assignUrl, [
+        'class' => 'sx-button sx-button--secondary sx-button--sm',
+        'data-sx-contract-assign-number' => 1,
+        'data-pjax' => 0,
+        'onclick' => 'new sx.classes.backend.widgets.Action('.Json::encode(['url' => $assignUrl, 'request' => 'ajax', 'method' => 'post']).').go(); return false;',
+    ]));
+}
+
 // The file from a template (Д2-2): offered while the contract is a draft without marks and its kind has a template.
 $generator = ContractGenerator::instance();
 $templatesReady = \skeeks\cms\models\CmsContractTemplate::ready();
@@ -589,6 +602,23 @@ CSS
 })();
 JS
     ); ?>
+<?php endif; ?>
+
+<?php if (Yii::$app->request->get('sx-generate') && $hasTemplates && !$model->hasContractFile() && $generation['status'] !== ContractGenerator::STATUS_QUEUED) : ?>
+    <?php
+    // The card opened by the short form «Новый договор» whose file was not made at once (Д2-3): the window of the
+    // generation opens by itself — it says what is missing and where to correct it.
+    [$autoUrl] = $window($generateRoute, 'small');
+    $autoOptions = Json::encode(['isOpenNewWindow' => true, 'url' => $autoUrl, 'size' => 'small']);
+    $this->registerJs(<<<JS
+setTimeout(function () {
+    if (typeof sx.classes.backend.widgets.Action === 'function') {
+        new sx.classes.backend.widgets.Action({$autoOptions}).go();
+    }
+}, 300);
+JS
+    ); ?>
+    <span hidden data-sx-contract-generate-auto="1"></span>
 <?php endif; ?>
 
 <div class="sx-contract-feed">

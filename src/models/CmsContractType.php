@@ -72,7 +72,38 @@ class CmsContractType extends ActiveRecord
             [['default_template_id'], 'validateDefaultTemplate'],
             [['data_provider'], 'string', 'max' => 64],
             [['data_provider'], 'validateDataProvider'],
+        ] : [], \skeeks\cms\contract\ContractNumbering::ready() ? [
+            // The numbering of the kind (step Д2-3).
+            [['number_format', 'number_prefix'], 'trim'],
+            [['number_format', 'number_prefix', 'number_reset'], 'default', 'value' => null],
+            [['number_format'], 'string', 'max' => 64],
+            [['number_prefix'], 'string', 'max' => 32],
+            [['number_prefix'], 'match', 'pattern' => '~^[^{}]*$~u', 'message' => 'В префиксе не должно быть фигурных скобок.'],
+            [['number_reset'], 'in', 'range' => array_keys(\skeeks\cms\contract\ContractNumbering::resets())],
+            [['number_format'], 'validateNumberFormat'],
+            [['number_format', 'number_prefix', 'number_reset'], 'validateNumberingRight'],
         ] : []);
+    }
+
+    public function validateNumberFormat($attribute)
+    {
+        if ($error = \skeeks\cms\contract\ContractNumbering::formatError($this->{$attribute})) {
+            $this->addError($attribute, $error);
+        }
+    }
+
+    /** The numbering of a kind is set by who manages templates (the same right as the default template). */
+    public function validateNumberingRight($attribute)
+    {
+        if ($this->isAttributeChanged($attribute, false) && \Yii::$app instanceof \yii\web\Application && !CmsContractTemplate::canManage()) {
+            $this->addError($attribute, 'Нумерацию вида настраивает сотрудник с правом «Шаблоны договоров».');
+        }
+    }
+
+    /** «ДГ-2026-1»: how the next number of the kind would look for a contract dated today (a sample for the form, nothing is asked of the counter). */
+    public function numberSample(int $n = 1): string
+    {
+        return \skeeks\cms\contract\ContractNumbering::instance()->format($this, (int)(new \DateTimeImmutable('now', CmsContract::dayTimeZone()))->format('Y'), $n);
     }
 
     /** The default template is a template of this kind for the main contract; set by who manages templates. */
@@ -113,6 +144,9 @@ class CmsContractType extends ActiveRecord
     {
         return ArrayHelper::merge(parent::attributeLabels(), [
             'default_template_id' => 'Шаблон по умолчанию',
+            'number_format' => 'Формат номера',
+            'number_prefix' => 'Префикс',
+            'number_reset' => 'Сброс нумерации',
             'data_provider' => 'Поставщик данных',
             'name' => 'Название',
             'sort' => 'Порядок',

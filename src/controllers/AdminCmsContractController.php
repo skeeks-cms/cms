@@ -206,6 +206,48 @@ class AdminCmsContractController extends BackendModelStandartController
                 $event->sender->successMessage = $form->result === ContractGenerator::STATUS_QUEUED ? 'Файл формируется…' : 'Файл сформирован';
             },
         ];
+        // «Присвоить номер» (Д2-3): POST pk — a draft without a number gets the next one of its counter. No window:
+        // the card and the window of the generation call it by the standard ajax request of an action.
+        $actions[ContractService::ACTION_ASSIGN_NUMBER] = [
+            'class' => BackendModelAction::class,
+            'name' => 'Присвоить номер',
+            'isVisible' => false,
+            'accessCallback' => $can(ContractService::ACTION_ASSIGN_NUMBER),
+            'callback' => [$this, 'assignNumber'],
+        ];
+        // «Новый договор» of a company or a client card (Д2-3): the short form. The rights are those of `create`.
+        $actions['quick'] = [
+            'class' => \skeeks\cms\backend\actions\BackendModelCreateAction::class,
+            'name' => 'Новый договор',
+            'isVisible' => false,
+            'size' => BackendModelUpdateAction::SIZE_SMALL,
+            'buttons' => ['save'],
+            'successMessage' => 'Договор создан',
+            'fields' => function ($action) {
+                return $this->quickFields($action->formModels['quick']);
+            },
+            'on initFormModels' => function (Event $event) {
+                $form = new \skeeks\cms\contract\ContractQuickForm();
+                $form->load(\Yii::$app->request->get());
+                if (!\Yii::$app->request->isPost) {
+                    $form->applyDefaults();
+                }
+                $event->sender->formModels = ['quick' => $form];
+            },
+            'on beforeSave' => function (Event $event) {
+                $event->sender->isSaveFormModels = false;
+                /** @var \skeeks\cms\contract\ContractQuickForm $form */
+                $form = $event->sender->formModels['quick'];
+                if (!$form->create()) {
+                    throw new \yii\base\UserException(implode(' ', $form->getFirstErrors()) ?: 'Договор не создан.');
+                }
+                // The window goes on to the card of the new contract; when its file was not made at once, the card
+                // opens the window of the generation, where the missing is corrected.
+                $event->sender->afterSaveUrl = (string)\skeeks\cms\backend\helpers\BackendUrlHelper::createByParams(array_filter([
+                    '/cms/admin-cms-contract/view', 'pk' => (int)$form->contract->id, 'sx-generate' => $form->generated === null && $form->generationNote !== null ? 1 : null,
+                ]))->enableEmptyLayout()->url;
+            },
+        ];
         // GET pk: the state of the generation, asked by the card while the file is being made.
         $actions['generation-state'] = [
             'class' => BackendModelAction::class,
@@ -254,6 +296,120 @@ class AdminCmsContractController extends BackendModelStandartController
     }
 
     /** The state of the generation of the file of the contract of `pk` (JSON): the card reloads when it changes. */
+    /** POST pk: «Присвоить номер». The answer is the standard one of an ajax action: success and a message. */
+    public function assignNumber()
+    {
+        $rr = new RequestResponse();
+        if (!\Yii::$app->request->isPost) {
+            throw new \yii\web\BadRequestHttpException('Номер присваивается запросом POST.');
+        }
+        try {
+            $number = ContractService::instance()->assignNumber($this->model);
+            $rr->success = true;
+            $rr->message = 'Присвоен номер '.$number;
+            $rr->data = ['number' => $number];
+        } catch (\yii\base\UserException $e) {
+            $rr->success = false;
+            $rr->message = $e->getMessage();
+        }
+
+        return $rr;
+    }
+
+    /** The fields of the short form «Новый договор» (the action `quick`). */
+    public function quickFields(\skeeks\cms\contract\ContractQuickForm $form): array
+    {
+        $request = \Yii::$app->request;
+        $isReload = (bool)$request->post(RequestResponse::DYNAMIC_RELOAD_NOT_SUBMIT);
+        $byCrm = $form->isNumberedByCrm();
+        $next = $form->nextNumber();
+        // The kind was changed (or the form is opened): the number shown is the hint of the chosen kind.
+        if (!$byCrm && (!$request->isPost || $isReload)) {
+            $form->number = $next;
+        }
+        $client = $form->client();
+        $contractors = $form->contractorOptions();
+        $ours = $form->ourOptions();
+        $draft = $form->draft();
+        $template = CmsContractTemplate::ready() ? CmsContractTemplate::defaultFor($draft) : null;
+        $version = $template ? $template->currentVersion : null;
+        $library = \skeeks\cms\contract\template\DocxTemplate::available();
+        $lines = [];
+        if ($byCrm) {
+            $lines[] = 'Номер будет присвоен: '.Html::tag('strong', Html::encode((string)$next), ['data-sx-contract-next-number' => 1])
+                .' — следующий по счётчику вида; после создания его можно исправить.';
+            $lines[] = $version && $library
+                ? 'Файл договора будет сформирован по шаблону «'.Html::encode($template->name).'», редакция '.(int)$version->number.'.'
+                : ($library ? 'У вида несколько шаблонов: шаблон выбирается после создания, в окне «Сформировать по шаблону».'
+                    : 'Файл по шаблону не формируется (на сайте нет библиотеки документов Word): прикрепите текст договора в карточке.');
+        } else {
+            $lines[] = 'У этого вида нет шаблона: текст договора прикрепляется в карточке.';
+        }
+        $type = $draft->contractType;
+        $term = $draft->end_at ? 'срок — по '.CmsContract::formatDay((int)$draft->end_at) : 'бессрочный';
+        $lines[] = 'Дата договора — сегодня, '.$term.($type && $type->is_auto_prolong ? ', с автопродлением' : '').'; ответственный — вы. Всё это правится в карточке.';
+        $manual = (string)\skeeks\cms\backend\helpers\BackendUrlHelper::createByParams(['/cms/admin-cms-contract/create'])->enableEmptyLayout()->enableNoActions()->url;
+        $typeId = Html::getInputId($form, 'cms_contract_type_id');
+        $partyId = Html::getInputId($form, 'contractor_id');
+        $ourId = Html::getInputId($form, 'our_contractor_id');
+        $clientParams = Json::encode(array_filter(['cms_company_id' => $form->cms_company_id ? (int)$form->cms_company_id : null,
+            'cms_user_id' => $form->cms_user_id ? (int)$form->cms_user_id : null]));
+        $manualJson = Json::encode($manual);
+        $this->view->registerJs(<<<JS
+(function () {
+    // «Заполнить вручную»: the full form with what is chosen here.
+    $('body').off('click.sxContractQuickManual').on('click.sxContractQuickManual', '[data-sx-contract-quick-manual]', function (e) {
+        e.preventDefault();
+        var values = $.extend({}, {$clientParams}, {
+            cms_contract_type_id: $('#{$typeId}').val() || '',
+            contractor_id: $('#{$partyId}').val() || '',
+            our_contractor_id: $('#{$ourId}').val() || ''
+        });
+        var query = $.map(values, function (value, name) { return value ? 'CmsContract[' + name + ']=' + encodeURIComponent(value) : null; }).join('&');
+        var url = {$manualJson};
+        window.location.href = url + (url.indexOf('?') === -1 ? '?' : '&') + query;
+    });
+    // After «Создать» the window goes on to the card of the new contract; the page under it is told to refresh
+    // when this window closes (the standard event of a created record, without closing the window).
+    $(document).off('ajaxSuccess.sxContractQuick').on('ajaxSuccess.sxContractQuick', function (e, xhr) {
+        var response = xhr && xhr.responseJSON;
+        if (response && response.success && response.data && response.data.type === 'create' && response.data.afterSaveUrl) {
+            if (sx.Window && sx.Window.openerWidgetTriggerEvent) {
+                sx.Window.openerWidgetTriggerEvent('model-create', {});
+            }
+            window.location.href = response.data.afterSaveUrl;
+        }
+    });
+})();
+JS
+        );
+
+        return array_filter([
+            ['class' => HtmlBlock::class, 'content' => Html::activeHiddenInput($form, 'cms_company_id').Html::activeHiddenInput($form, 'cms_user_id')
+                .Html::tag('div', Html::tag('p', $client
+                    ? 'Договор с клиентом: '.Html::tag('strong', Html::encode((string)$client->asText))
+                    : Html::tag('span', 'Клиент не найден или недоступен: откройте форму из карточки компании или клиента.', ['class' => 'sx-text--danger'])),
+                    ['class' => 'col-12'])],
+            'quick.cms_contract_type_id' => ['class' => SelectField::class, 'allowNull' => false, 'items' => CmsContractType::options(),
+                'elementOptions' => ['data' => ['form-reload' => 'true']]],
+            'quick.contractor_id' => $contractors ? ['class' => SelectField::class, 'items' => $contractors] : [
+                'class' => HtmlBlock::class,
+                'content' => Html::tag('div', Html::tag('p', 'У клиента нет реквизитов: договор будет создан без них, добавить можно в карточке клиента.',
+                    ['class' => 'sx-collection-cell__secondary']), ['class' => 'col-12']),
+            ],
+            'quick.our_contractor_id' => $ours ? ['class' => SelectField::class, 'items' => $ours, 'elementOptions' => ['data' => ['form-reload' => 'true']]] : null,
+            'quick.number' => $byCrm ? null : [
+                'elementOptions' => ['placeholder' => 'Без номера'],
+                'hint' => $next !== null ? 'Подставлен следующий номер этого вида; его можно исправить или стереть.' : null,
+            ],
+            ['class' => HtmlBlock::class, 'content' => Html::tag('div',
+                Html::tag('ul', implode('', array_map(static fn($line) => Html::tag('li', $line), $lines)), ['class' => 'sx-contract-quick__notes'])
+                .Html::tag('p', Html::a('Заполнить вручную', $manual, ['data-sx-contract-quick-manual' => 1, 'data-pjax' => 0])
+                    .Html::tag('span', ' — полная форма договора: срок, предмет, файлы, уже подписанный договор.', ['class' => 'sx-collection-cell__secondary'])),
+                ['class' => 'col-12', 'data-sx-contract-quick' => $byCrm ? 'auto' : 'manual'])],
+        ]);
+    }
+
     public function generationState()
     {
         \Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
@@ -351,7 +507,16 @@ class AdminCmsContractController extends BackendModelStandartController
                 return $route && $whom !== '' ? ' '.Html::tag('span', '— '.$whom, ['class' => 'sx-contract-muted', 'data-sx-generate-fix-none' => $target]) : '';
             }
 
-            return ' '.Html::a('Исправить', $url, ['data-sx-generate-fix' => $windowUrl, 'data-sx-generate-fix-target' => $target ?: 'provider', 'data-pjax' => 0]);
+            $fix = ' '.Html::a('Исправить', $url, ['data-sx-generate-fix' => $windowUrl, 'data-sx-generate-fix-target' => $target ?: 'provider', 'data-pjax' => 0]);
+            // Д2-3: the number is given by the counter in one click — «Исправить» stays for a number of one's own.
+            if ($target === ContractGenerator::TARGET_CONTRACT && ($item['field'] ?? null) === 'number'
+                && ContractService::instance()->can(ContractService::ACTION_ASSIGN_NUMBER, $contract)) {
+                $next = $contract->nextNumber();
+                $fix = ' '.Html::a('Присвоить номер'.($next !== null ? ' '.Html::encode($next) : ''), '#', ['data-sx-generate-assign' => \yii\helpers\Url::to(
+                    ['/cms/admin-cms-contract/'.ContractService::ACTION_ASSIGN_NUMBER, 'pk' => (int)$contract->id]), 'data-pjax' => 0]).' или'.$fix;
+            }
+
+            return $fix;
         };
         $list = static function (array $items) use ($link): string {
             if (!$items) {
@@ -419,6 +584,11 @@ CSS
         action.getWindow().on('model-update', refresh);
         action.getWindow().on('model-create', refresh);
         action.go();
+    });
+    // «Присвоить номер»: the standard ajax request of an action; the list is asked again after it.
+    $('body').off('click.sxContractGenerateAssign').on('click.sxContractGenerateAssign', '[data-sx-generate-assign]', function (e) {
+        e.preventDefault();
+        new sx.classes.backend.widgets.Action({url: String($(this).data('sx-generate-assign')), request: 'ajax', method: 'post', updateSuccessCallback: refresh}).go();
     });
 })();
 JS
@@ -851,14 +1021,40 @@ JS
 
         // The number is typed by hand: the last one of the kind is a hint, a repeated one is a warning.
         $numberHints = [];
+        $numberPlaceholder = null;
+        // A new record gets its site by a rule at the save: the hints (the templates of the kind) need it now.
+        if ($model->isNewRecord && !$model->cms_site_id && \Yii::$app->skeeks->site) {
+            $model->cms_site_id = (int)\Yii::$app->skeeks->site->id;
+        }
+        // Д2-3: the next number of the counter (of the parent — for a child document) is a hint, nothing is
+        // reserved. A new contract made from a template gets it by itself when the field is left empty.
+        $nextNumber = $model->status === CmsContract::STATUS_DRAFT || $model->isNewRecord ? $model->nextNumber() : null;
+        if ($nextNumber !== null && trim((string)$model->number) === '') {
+            if ($model->isNewRecord && $model->isNumberedByCrm()) {
+                $numberPlaceholder = 'Будет присвоен: '.$nextNumber;
+                $numberHints[] = 'Оставьте пустым — CRM присвоит следующий номер: '.Html::tag('strong', Html::encode($nextNumber), ['data-sx-contract-next-number' => 1])
+                    .'. Свой номер можно вписать сразу или исправить позже, пока '.($isChild ? 'документ' : 'договор').' — черновик.';
+            } else {
+                $numberHints[] = 'Следующий номер: '.Html::tag('strong', Html::encode($nextNumber), ['data-sx-contract-next-number' => 1])
+                    .' '.Html::a('подставить', '#', ['data-sx-contract-number-fill' => $nextNumber, 'data-pjax' => 0]);
+            }
+        }
         if (!$isChild) {
-            if (($last = $model->lastNumberOfType()) !== null) {
+            if ($nextNumber === null && ($last = $model->lastNumberOfType()) !== null) {
                 $numberHints[] = 'Последний номер этого вида: '.Html::encode($last);
             }
             if ($model->hasNumberDuplicate()) {
                 $numberHints[] = Html::tag('span', 'Такой номер уже есть у другого договора этого вида.', ['class' => 'sx-text--danger']);
             }
         }
+        $numberInputId = Html::getInputId($model, 'number');
+        $this->view->registerJs(<<<JS
+$('body').off('click.sxContractNumberFill').on('click.sxContractNumberFill', '[data-sx-contract-number-fill]', function (e) {
+    e.preventDefault();
+    $('#{$numberInputId}').val(String($(this).data('sx-contract-number-fill'))).trigger('change').focus();
+});
+JS
+        );
 
         $main = [
             'cms_contract_type_id' => $isChild ? null : [
@@ -873,7 +1069,8 @@ JS
                 'items' => CmsContract::childKinds(),
                 'elementOptions' => $model->isNewRecord ? $reload : ['disabled' => true],
             ] : null,
-            'number' => ['hint' => $numberHints ? implode('<br>', $numberHints) : null],
+            'number' => ['hint' => $numberHints ? implode('<br>', $numberHints) : null]
+                + ($numberPlaceholder !== null ? ['elementOptions' => ['placeholder' => $numberPlaceholder]] : []),
             'contract_date' => $dateField(['saveFormat' => 'php:Y-m-d']),
             'subject' => ['class' => TextareaField::class, 'elementOptions' => ['rows' => 3]],
             'status' => $statusField,

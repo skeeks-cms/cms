@@ -638,6 +638,12 @@ class CrmCardActionsWidget extends Widget
         // Договоры (Д1): the contract of the client itself; without the tables — no tab.
         if (\skeeks\cms\models\CmsContract::ready()) {
             $tabs['contract'] = self::createTab('Договор', 'file-text', '/cms/admin-cms-contract', ['CmsContract' => [$client => $id]], $more);
+            // Д2-3: the card opens the short form «Новый договор» (the kind and the requisites; the rest comes from
+            // the kind). Its rights are those of the create action asked above; the full form is one link away.
+            if ($tabs['contract']) {
+                $tabs['contract']['url'] = (string)\skeeks\cms\backend\helpers\BackendUrlHelper::createByParams(
+                    ['/cms/admin-cms-contract/quick', 'ContractQuickForm' => [$client => $id]])->enableEmptyLayout()->enableNoActions()->url;
+            }
         }
         // The CRM bills (a person too): /shop/admin-bill is the read-only list of the order bills.
         $tabs['bill'] = self::createTab('Счёт', 'invoice', '/cms/admin-cms-bill', ['ShopBill' => [$client => $id]], $more);
