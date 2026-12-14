@@ -264,7 +264,7 @@ CSS
             </div>
             <div class="sx-surface sx-contractor-info">
                 <div class="sx-contractor-label">Почтовый адрес</div>
-                <div class="sx-contractor-value"><?= $formatValue(trim($model->mailing_postcode.' '.$model->mailing_address)); ?></div>
+                <div class="sx-contractor-value"><?= $formatValue(\skeeks\cms\models\CmsContractor::postalLine($model->mailing_postcode, $model->mailing_address)); ?></div>
             </div>
             <?php if ($model->hasAttribute('edo_operator') && $model->is_our) : ?>
                 <div class="sx-surface sx-contractor-info">

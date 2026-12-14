@@ -162,7 +162,7 @@ class ContractTags
         $get = static fn(string $field) => trim((string)($requisites[$field] ?? ''));
         $bank = self::bank($live);
         $emails = array_values(array_filter(preg_split('/[\s,;]+/u', $get('doc_emails')) ?: []));
-        $mailing = $live ? trim(implode(', ', array_filter([trim((string)$live->mailing_postcode), trim((string)$live->mailing_address)]))) : '';
+        $mailing = $live ? CmsContractor::postalLine($live->mailing_postcode, $live->mailing_address) : '';
         $values = [
             'name' => $get('name'),
             'full_name' => $get('full_name') ?: $get('name'),

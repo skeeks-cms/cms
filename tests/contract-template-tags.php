@@ -141,6 +141,11 @@ try {
         && ContractTags::dateText(null) === '' && ContractTags::date('') === '', 'дата: «10.12.2026» и «10 декабря 2026 г.», пустая — пустая строка');
     $stand->check(ContractTags::shortName('Иванов Иван Иванович') === 'Иванов И. И.' && ContractTags::shortName('Иванов Иван') === 'Иванов И.'
         && ContractTags::shortName('ООО Ромашка и партнёры Плюс') === 'ООО Ромашка и партнёры Плюс', 'фамилия с инициалами — только из двух-трёх слов');
+    $stand->check(CmsContractor::postalLine('101000', '101000, г Москва, ул Тестовая, д 1') === '101000, г Москва, ул Тестовая, д 1'
+        && CmsContractor::postalLine('101000', 'г Москва, ул Тестовая, д 1') === '101000, г Москва, ул Тестовая, д 1'
+        && CmsContractor::postalLine('10100', '101000, г Москва') === '10100, 101000, г Москва'
+        && CmsContractor::postalLine('', 'г Москва') === 'г Москва' && CmsContractor::postalLine('101000', '') === '101000'
+        && CmsContractor::postalLine(null, null) === '', 'почтовый адрес: индекс, с которого адрес уже начинается (так пишет DaData), не повторяется');
 
     // ------------------------------------------------------------ 2. the values of a contract
     $company = $stand->company('метки шаблона');

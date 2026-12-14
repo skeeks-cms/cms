@@ -335,6 +335,23 @@ class CmsContractor extends ActiveRecord
         return (string)$gender === self::SIGNER_GENDER_FEMALE ? 'действующей' : 'действующего';
     }
 
+    /**
+     * The postcode and the mailing address as one line: «141551, Московская обл, …».
+     * DaData writes the whole address (the postcode first) into `mailing_address`
+     * and the postcode into `mailing_postcode` as well, so an address that
+     * already starts with the postcode does not get it twice.
+     */
+    public static function postalLine($postcode, $address): string
+    {
+        $postcode = trim((string)$postcode);
+        $address = trim((string)$address);
+        if ($postcode === '' || preg_match('/^'.preg_quote($postcode, '/').'(?!\d)/u', $address)) {
+            return $address;
+        }
+
+        return $address === '' ? $postcode : $postcode.', '.$address;
+    }
+
     /** What the signer of an organisation acts on unless the contractor says otherwise — in the genitive, as it is printed. */
     const SIGNER_BASIS_CHARTER = 'Устава';
 
