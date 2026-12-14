@@ -757,6 +757,10 @@ try {
         && mb_strpos($window, "getWindow().on('model-update', refresh)") !== false && mb_strpos($window, "getWindow().on('model-create', refresh)") !== false
         && mb_strpos($window, '$.get(window.location.href)') !== false,
         'Д2-2б: окно открывает цель стандартным действием backend и перечитывает список по его событию сохранения и при закрытии');
+    // Owner's decision 14.12.2026: the main button of the window says what it does.
+    preg_match_all('~<button[^>]*class="[^"]*sx-btn-save[^"]*"[^>]*>(.*?)</button>~us', $window, $submits);
+    $stand->check(count($submits[0]) === 1 && trim(strip_tags($submits[1][0])) === 'Сформировать файл' && mb_strpos($submits[0][0], 'sx-btn-save-and-close') !== false,
+        'окно «Сформировать по шаблону»: главная кнопка — «Сформировать файл» (стандартная кнопка отправки формы, не «Сохранить»): '.json_encode(array_map('strip_tags', $submits[1]), JSON_UNESCAPED_UNICODE));
     $fieldOf = static function (array $items, string $needle): ?string {
         foreach ($items as $item) {
             if (mb_strpos($item['text'], $needle) !== false) {
@@ -1289,6 +1293,322 @@ try {
     $had = $valuesOf($goneId);
     $fresh($gone)->delete();
     $stand->check($had === 1 && $valuesOf($goneId) === 0, 'Д2-3а: значения полей удаляются вместе со своим договором');
+
+    // ================================================================ Д2-4. the PDF of a generated file
+    // The converter is replaced by stub programs (a real LibreOffice is tried at the end when the stand has one):
+    // every run of a stub writes its arguments into a file, so «the program was not started» is seen.
+    $stand->actAs($admin);
+    $pdfService = \skeeks\cms\contract\template\ContractPdf::instance();
+    $converter = \skeeks\cms\contract\template\PdfConverter::instance();
+    $stubDir = sys_get_temp_dir().'/sx-pdf-stubs-'.$suffix;
+    @mkdir($stubDir, 0700, true);
+    $callsFile = $stubDir.'/calls.log';
+    $stub = static function (string $name, string $body) use ($stubDir, $callsFile): string {
+        $path = $stubDir.'/'.$name.'.sh';
+        file_put_contents($path, "#!/bin/sh\necho \"\$@\" >> '".$callsFile."'\nout=''; prev=''; last=''\nfor a in \"\$@\"; do if [ \"\$prev\" = '--outdir' ]; then out=\"\$a\"; fi; prev=\"\$a\"; last=\"\$a\"; done\n"
+            ."name=\$(basename \"\$last\" .docx)\n".$body."\n");
+        chmod($path, 0700);
+
+        return $path;
+    };
+    $stubs = [
+        'ok' => $stub('ok', "printf '%%PDF-1.4 stub of %s\\n' \"\$name\" > \"\$out/\$name.pdf\""),
+        'fail' => $stub('fail', "echo 'internal failure: /secret/path' >&2\nexit 3"),
+        'empty' => $stub('empty', ": > \"\$out/\$name.pdf\""),
+        'notpdf' => $stub('notpdf', "echo '<html>not a pdf</html>' > \"\$out/\$name.pdf\""),
+        // A run that never ends, with a child of its own: both carry the arguments of the run in their command line.
+        'hang' => $stub('hang', "( while :; do :; done ) &\nwhile :; do :; done"),
+    ];
+    $calls = static fn(): int => is_file($callsFile) ? count(file($callsFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES)) : 0;
+    $useConverter = static function (?string $path, int $timeout = 20): void {
+        Yii::$app->skeeks->contractPdfConverter = $path;
+        Yii::$app->skeeks->contractPdfTimeout = $timeout;
+    };
+    $workDirs = static fn(): array => glob(sys_get_temp_dir().'/sx-contract-pdf-*') ?: [];
+    $pdfRows = static fn(CmsContract $one): array => CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$one->id])->andWhere(['not', ['source_storage_file_id' => null]])->all();
+    $docxRows = static fn(CmsContract $one): array => CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$one->id, 'source_storage_file_id' => null])
+        ->andWhere(['not', ['template_version_id' => null]])->all();
+    $pdfError = static fn(CmsContract $one): ?string => $db->createCommand('SELECT pdf_error FROM cms_contract WHERE id = :id', [':id' => (int)$one->id])->queryScalar() ?: null;
+    $stand->check(\skeeks\cms\contract\template\ContractPdf::ready() && in_array('pdf_error', CmsContract::generationAttributes(), true),
+        'Д2-4: колонки шага есть (m261214_170000); причина отказа PDF — служебная колонка, как состояние формирования');
+
+    // --- the converter itself
+    $sample = $docx->make([['Договор № 1'], ['Текст договора']]);
+    $made = $stubDir.'/made.pdf';
+    $convert = static function (string $stubPath, int $timeout = 20) use ($useConverter, $converter, $sample, $made): ?string {
+        $useConverter($stubPath, $timeout);
+        @unlink($made);
+        try {
+            $converter->convert($sample, $made);
+        } catch (\skeeks\cms\contract\template\PdfConverterException $e) {
+            return $e->getMessage();
+        }
+
+        return null;
+    };
+    $before = $workDirs();
+    $stand->check($convert($stubs['ok']) === null && is_file($made) && strpos((string)file_get_contents($made), '%PDF-1.4 stub of contract') === 0 && $workDirs() === $before,
+        'Д2-4: конвертер — успех: PDF получен, рабочий каталог запуска убран');
+    $line = (string)(file($callsFile, FILE_IGNORE_NEW_LINES)[0] ?? '');
+    $stand->check(mb_strpos($line, '--headless') !== false && mb_strpos($line, '-env:UserInstallation=file://') !== false && mb_strpos($line, '/sx-contract-pdf-') !== false
+        && mb_strpos($line, '--infilter=MS Word 2007 XML') !== false && mb_strpos($line, '--convert-to pdf:writer_pdf_Export') !== false
+        && mb_strpos($line, '/in/contract.docx') !== false && mb_strpos($line, basename($sample)) === false,
+        'Д2-4: программа запускается без интерфейса, со своим профилем и каталогом на запуск, только с фильтром Word; документ передан копией под нейтральным именем');
+    $stand->check($convert($stubs['fail']) === \skeeks\cms\contract\template\PdfConverter::FAILED && !is_file($made) && $workDirs() === $before,
+        'Д2-4: конвертер завершился с ошибкой — причина словами без технического текста, каталог убран');
+    $stand->check($convert($stubs['empty']) === \skeeks\cms\contract\template\PdfConverter::EMPTY_RESULT && $convert($stubs['notpdf']) === \skeeks\cms\contract\template\PdfConverter::EMPTY_RESULT
+        && !is_file($made) && $workDirs() === $before, 'Д2-4: пустой файл и файл, который не начинается как PDF, — отказ «пустой или испорченный файл»');
+    $started = microtime(true);
+    $hangReason = $convert($stubs['hang'], 2);
+    $elapsed = microtime(true) - $started;
+    usleep(300000);
+    $left = [];
+    foreach (@scandir('/proc') ?: [] as $entry) {
+        $cmd = ctype_digit((string)$entry) ? (string)@file_get_contents('/proc/'.$entry.'/cmdline') : '';
+        if ($cmd !== '' && strpos($cmd, $stubDir.'/hang.sh') !== false) {
+            $left[] = (int)$entry;
+        }
+    }
+    $stand->check($hangReason === \skeeks\cms\contract\template\PdfConverter::TIMEOUT && $elapsed < 8 && $left === [] && $workDirs() === $before,
+        'Д2-4: зависший конвертер — отказ по времени ('.round($elapsed, 1).' с при лимите 2 с), процесс и его дочерний процесс завершены, каталог убран');
+    $stand->check($convert($stubDir.'/absent.sh') === \skeeks\cms\contract\template\PdfConverter::NOT_STARTED && $workDirs() === $before, 'Д2-4: программы по указанному пути нет — «конвертер не запустился»');
+    $callsWas = $calls();
+    $stand->check($convert('') === \skeeks\cms\contract\template\PdfConverter::NOT_CONFIGURED && !$converter->isConfigured() && $calls() === $callsWas,
+        'Д2-4: путь не задан — конвертера нет, программа не вызывается');
+
+    // --- without a converter: everything as before
+    $useConverter(null);
+    $plain = $newContract();
+    $callsWas = $calls();
+    $generator->request($plain, $v1, $admin);
+    $state = $pdfService->state($fresh($plain));
+    $stand->check(count($docxRows($plain)) === 1 && $pdfRows($plain) === [] && $state['docx'] && !$state['pdf'] && !$state['available'] && $state['error'] === null
+        && $calls() === $callsWas && $pdfError($plain) === null && \skeeks\cms\contract\template\ContractGenerator::statusOf($fresh($plain)) === ContractGenerator::STATUS_DONE,
+        'Д2-4: без конвертера файл формируется как прежде — только DOCX, программа не вызывается, отказа нет');
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$plain->id]);
+    $stand->check($code === '200' && mb_strpos($card, 'data-sx-contract-pdf="off"') !== false && mb_strpos($card, \skeeks\cms\contract\template\PdfConverter::NOT_CONFIGURED) !== false
+        && mb_strpos($card, 'data-sx-contract-pdf-make') === false && mb_strpos($card, 'data-sx-contract-pdf-preview') === false && mb_strpos($card, 'data-sx-contract-pdf="error"') === false,
+        'Д2-4: карточка без конвертера — одна спокойная строка, без кнопки и без ошибки');
+    $stand->check($pdfService->denyReason($fresh($plain), $admin) === \skeeks\cms\contract\template\PdfConverter::NOT_CONFIGURED, 'Д2-4: «Сформировать PDF» без конвертера — отказ словами');
+    [$code, $answer] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$plain->id], []);
+    $stand->check($code === '200' && mb_strpos($answer, '"success":false') !== false && $pdfRows($plain) === [] && $calls() === $callsWas, 'Д2-4: и прямой запрос без конвертера — отказ, программа не вызывается');
+
+    // --- a DOCX made before the step (no PDF): «Сформировать PDF»
+    $useConverter($stubs['ok']);
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$plain->id]);
+    $stand->check(mb_strpos($card, 'data-sx-contract-pdf="none"') !== false && mb_strpos($card, 'data-sx-contract-pdf-make') !== false && $pdfService->can($fresh($plain), $admin),
+        'Д2-4: конвертер появился — у прежнего договора с DOCX карточка предлагает «Сформировать PDF»');
+    $callsWas = $calls();
+    $getRefused = $refusal(static fn() => $request('cms/admin-cms-contract/pdf', ['pk' => (int)$plain->id]));
+    $stand->check($getRefused !== null && $pdfRows($plain) === [] && $calls() === $callsWas, 'Д2-4: «Сформировать PDF» запросом GET — отказ, программа не вызывается ('.$getRefused.')');
+    $docxFile = $docxRows($plain)[0];
+    [$code, $answer] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$plain->id], []);
+    $pair = $pdfRows($plain);
+    $stand->check($code === '200' && mb_strpos($answer, '"success":true') !== false && count($pair) === 1 && (int)$pair[0]->source_storage_file_id === (int)$docxFile->storage_file_id
+        && (int)$pair[0]->template_version_id === (int)$docxFile->template_version_id && $pair[0]->role === CmsContractFile::ROLE_DRAFT && $pair[0]->isConvertedPdf && !$docxFile->isConvertedPdf
+        && count($docxRows($plain)) === 1 && (int)$docxRows($plain)[0]->storage_file_id === (int)$docxFile->storage_file_id,
+        'Д2-4: «Сформировать PDF» — PDF прикреплён парой к сформированному DOCX (связь по файлу), вид «текст договора»; DOCX не перегенерирован');
+    $pdfStored = CmsStorageFile::findOne((int)$pair[0]->storage_file_id);
+    $stand->check($pdfStored && mb_substr((string)$pdfStored->original_name, -4) === '.pdf' && mb_strpos((string)$pdfStored->original_name, 'Проверка шаблонов') === 0
+        && strpos((string)file_get_contents($pathOf((int)$pdfStored->id)), '%PDF-') === 0, 'Д2-4: файл PDF назван как договор, с расширением .pdf, и лежит в хранилище');
+    [$code, $answer] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$plain->id], []);
+    $stand->check(mb_strpos($answer, '"success":false') !== false && count($pdfRows($plain)) === 1 && $pdfService->denyReason($fresh($plain), $admin) === \skeeks\cms\contract\template\ContractPdf::ALREADY_ERROR,
+        'Д2-4: второе нажатие подряд второго PDF не создаёт');
+    $stand->check($fresh($plain)->defaultSentFileId() === (int)$pair[0]->storage_file_id && $fresh($plain)->hasContractFile(),
+        'Д2-4: пара DOCX и PDF — один текст договора: отправляемым по умолчанию предлагается PDF, шаг «сформируйте файл» засчитан');
+
+    // --- the card: the preview and the downloads; the inline answer
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$plain->id]);
+    $inlineUrl = 'file='.(int)$pair[0]->storage_file_id.'&amp;inline=1';
+    $stand->check($code === '200' && mb_strpos($card, 'data-sx-contract-pdf="ready"') !== false && (bool)preg_match('~<iframe[^>]*'.preg_quote($inlineUrl, '~').'[^>]*data-sx-contract-pdf-preview~u', $card)
+        && mb_strpos($card, 'data-sx-contract-pdf-download="pdf"') !== false && mb_strpos($card, 'data-sx-contract-pdf-download="docx"') !== false
+        && mb_strpos($card, 'data-sx-contract-pdf-open') !== false && mb_strpos($card, 'data-sx-contract-pdf-make') === false && mb_strpos($card, (string)$pdfStored->src) === false,
+        'Д2-4: карточка — предпросмотр PDF по адресу действия договора, «Скачать PDF», «Скачать DOCX», запасная ссылка «Открыть PDF»; публичного адреса файла нет');
+    $headersOf = static function () {
+        $headers = Yii::$app->response->headers;
+
+        return [(string)$headers->get('Content-Type'), (string)$headers->get('Content-Disposition'), (string)$headers->get('X-Content-Type-Options'), (string)$headers->get('Content-Security-Policy')];
+    };
+    [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$plain->id, 'file' => (int)$pair[0]->storage_file_id, 'inline' => 1]);
+    [$contentType, $disposition, $sniff, $csp] = $headersOf();
+    $stand->check($code === '200' && strpos($contentType, 'application/pdf') === 0 && strpos($disposition, 'inline') === 0 && $sniff === 'nosniff' && strpos($csp, "default-src 'none'") === 0,
+        'Д2-4: предпросмотр — PDF отдаётся для просмотра в браузере (inline, application/pdf, nosniff, запрет на исполнение содержимого)');
+    [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$plain->id, 'file' => (int)$pair[0]->storage_file_id]);
+    [$contentType, $disposition] = $headersOf();
+    $stand->check($code === '200' && strpos($disposition, 'attachment') === 0 && strpos($contentType, 'application/octet-stream') === 0, 'Д2-4: «Скачать PDF» — скачивание, как любой файл договора');
+    [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$plain->id, 'file' => (int)$docxFile->storage_file_id, 'inline' => 1]);
+    [$contentType, $disposition] = $headersOf();
+    $stand->check($code === '200' && strpos($disposition, 'attachment') === 0 && strpos($contentType, 'application/octet-stream') === 0, 'Д2-4: DOCX и с параметром inline отдаётся только скачиванием');
+    // A file a person attached is never shown inline, whatever it is.
+    $manualPdf = (int)$fresh($plain)->attachFiles([$stand->token('manual.pdf')], CmsContractFile::ROLE_OTHER)[0]->storage_file_id;
+    [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$plain->id, 'file' => $manualPdf, 'inline' => 1]);
+    [$contentType, $disposition] = $headersOf();
+    $stand->check($code === '200' && strpos($disposition, 'attachment') === 0, 'Д2-4: PDF, прикреплённый человеком, в браузере не открывается — только скачивание');
+    // A converted file whose bytes are not a PDF any more is not shown inline either.
+    file_put_contents($pathOf((int)$pdfStored->id), '<html><script>alert(1)</script></html>');
+    [$code] = $request('cms/admin-cms-contract/file', ['pk' => (int)$plain->id, 'file' => (int)$pdfStored->id, 'inline' => 1]);
+    [$contentType, $disposition] = $headersOf();
+    $stand->check(strpos($disposition, 'attachment') === 0 && strpos($contentType, 'application/pdf') !== 0, 'Д2-4: файл пары, содержимое которого не PDF, для просмотра не отдаётся');
+    file_put_contents($pathOf((int)$pdfStored->id), "%PDF-1.4 stub\n");
+
+    // --- a regeneration replaces the pair; a refusal keeps the DOCX
+    $oldDocx = (int)$docxFile->storage_file_id;
+    $oldPdf = (int)$pdfStored->id;
+    $oldPdfPath = $pathOf($oldPdf);
+    $edited = $fresh($plain);
+    $edited->subject = 'Предмет после PDF';
+    $edited->save();
+    $stand->check($generator->isOutdated($fresh($plain)), 'Д2-4: данные договора изменились — «сформируйте заново» относится к паре');
+    $generator->request($fresh($plain), $v1, $admin);
+    $newDocx = $docxRows($plain);
+    $newPdf = $pdfRows($plain);
+    $stand->check(count($newDocx) === 1 && count($newPdf) === 1 && (int)$newDocx[0]->storage_file_id !== $oldDocx && (int)$newPdf[0]->storage_file_id !== $oldPdf
+        && (int)$newPdf[0]->source_storage_file_id === (int)$newDocx[0]->storage_file_id && !CmsStorageFile::find()->andWhere(['id' => [$oldDocx, $oldPdf]])->exists() && !is_file($oldPdfPath)
+        && \skeeks\cms\contract\template\ContractGenerator::statusOf($fresh($plain)) === ContractGenerator::STATUS_DONE && !$generator->isOutdated($fresh($plain)),
+        'Д2-4: перегенерация заменяет оба файла — новая пара связана между собой, прежние DOCX и PDF удалены из хранилища');
+    $useConverter($stubs['fail']);
+    $pairBefore = [(int)$newDocx[0]->storage_file_id, (int)$newPdf[0]->storage_file_id];
+    $generator->request($fresh($plain), $v1, $admin);
+    $afterFail = $docxRows($plain);
+    $stand->check(count($afterFail) === 1 && !in_array((int)$afterFail[0]->storage_file_id, $pairBefore, true) && $pdfRows($plain) === []
+        && $pdfError($plain) === \skeeks\cms\contract\template\PdfConverter::FAILED && \skeeks\cms\contract\template\ContractGenerator::statusOf($fresh($plain)) === ContractGenerator::STATUS_DONE
+        && !CmsStorageFile::find()->andWhere(['id' => $pairBefore])->exists(),
+        'Д2-4: отказ конвертации не отменяет договор и DOCX — файл сформирован, PDF прежнего текста убран вместе с ним, причина сохранена');
+    [$code, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$plain->id]);
+    $stand->check(mb_strpos($card, 'data-sx-contract-pdf="error"') !== false && mb_strpos($card, 'PDF не сформирован: '.\skeeks\cms\contract\template\PdfConverter::FAILED) !== false
+        && mb_strpos($card, 'data-sx-contract-pdf-make') !== false && mb_strpos($card, '/secret/path') === false && mb_strpos($card, 'data-sx-contract-generation="error"') === false,
+        'Д2-4: карточка — «PDF не сформирован: причина» с действием «Сформировать PDF»; технического текста нет, формирование файла ошибкой не считается');
+    [$code, $answer] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$plain->id], []);
+    $stand->check(mb_strpos($answer, '"success":false') !== false && mb_strpos($answer, 'PDF не сформирован') !== false && mb_strpos($answer, '/secret/path') === false && $pdfRows($plain) === [],
+        'Д2-4: повтор при том же отказе — ответ словами, без технического текста');
+    $useConverter($stubs['ok']);
+    $docxKept = (int)$afterFail[0]->storage_file_id;
+    [$code, $answer] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$plain->id], []);
+    $stand->check(mb_strpos($answer, '"success":true') !== false && count($pdfRows($plain)) === 1 && (int)$docxRows($plain)[0]->storage_file_id === $docxKept && $pdfError($plain) === null,
+        'Д2-4: повтор после отказа делает только PDF — DOCX тот же, причина отказа снята');
+    // The reason belongs to the file it was about: a new file starts without it, whatever happens to the converter.
+    $useConverter($stubs['fail']);
+    $generator->request($fresh($plain), $v1, $admin);
+    $hadReason = $pdfError($plain);
+    $useConverter(null);
+    $generator->request($fresh($plain), $v1, $admin);
+    $stand->check($hadReason === \skeeks\cms\contract\template\PdfConverter::FAILED && $pdfError($plain) === null && $pdfRows($plain) === [],
+        'Д2-4: формирование заново снимает причину отказа прежнего файла (и когда конвертера уже нет)');
+    $useConverter($stubs['ok']);
+    $stand->check($generator->request($fresh($plain), $v1, $admin) === ContractGenerator::STATUS_DONE && $pdfError($plain) === null && count($pdfRows($plain)) === 1,
+        'Д2-4: следующее формирование с конвертером делает пару');
+
+    // --- a removal in the form: the PDF goes with its DOCX
+    $formDocx = $docxRows($plain)[0];
+    $formPdf = $pdfRows($plain)[0];
+    $formContract = $fresh($plain);
+    $formContract->fileRoles = [(int)$formDocx->storage_file_id => CmsContract::FILE_DELETE];
+    $stand->check($formContract->save() && $docxRows($plain) === [] && $pdfRows($plain) === [] && !CmsStorageFile::find()->andWhere(['id' => (int)$formPdf->storage_file_id])->exists(),
+        'Д2-4: DOCX удалён в форме договора — его PDF удалён вместе с ним (PDF без своего документа не остаётся)');
+
+    // --- a contract without a generated file; an employee without the access
+    $noFile = $newContract();
+    $stand->check($pdfService->denyReason($noFile, $admin) === \skeeks\cms\contract\template\ContractPdf::NO_DOCX_ERROR, 'Д2-4: у договора нет сформированного файла — «Сформировать PDF» отказано словами');
+    $noFile->attachFiles([$stand->token('manual.docx')], CmsContractFile::ROLE_DRAFT);
+    $callsWas = $calls();
+    [$code, $answer] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$noFile->id], []);
+    $stand->check(mb_strpos($answer, '"success":false') !== false && $pdfRows($noFile) === [] && $calls() === $callsWas,
+        'Д2-4: текст договора, прикреплённый вручную, не конвертируется — программа не вызывается');
+    $sentPdf = $newContract();
+    $generator->request($sentPdf, $v1, $admin);
+    $sentPair = [(int)$docxRows($sentPdf)[0]->storage_file_id, (int)$pdfRows($sentPdf)[0]->storage_file_id];
+    $stand->actAs($worker);
+    foreach (['file' => ['file' => $sentPair[1], 'inline' => 1], 'file ' => ['file' => $sentPair[1]]] as $action => $more) {
+        [$code, $page] = $request('cms/admin-cms-contract/'.trim($action), ['pk' => (int)$sentPdf->id] + $more);
+        $stand->check($code === '404', 'Д2-4: сотрудник без доступа к договору — '.(isset($more['inline']) ? 'предпросмотр' : 'скачивание').' PDF: 404');
+    }
+    $callsWas = $calls();
+    [$code] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$sentPdf->id], []);
+    $stand->check($code === '404' && $calls() === $callsWas, 'Д2-4: и «Сформировать PDF» чужого договора — 404, программа не вызывается');
+    $stand->check(CmsContractFile::storageFileDenied($sentPair[1], $worker) && !CmsContractFile::storageFileDenied($sentPair[1], $admin)
+        && !CmsStorageFile::find()->andWhere(['id' => $sentPair[1]])->andWhere(CmsContractFile::storageListCondition(CmsStorageFile::tableName().'.id', $worker))->exists(),
+        'Д2-4: PDF — файл договора: общее скачивание и общий список хранилища закрыты тому, кто не видит договор');
+    $stand->actAs($admin);
+
+    // --- after a sending the pair is fixed; a return to work and a new generation keep what was sent
+    ContractService::instance()->markSent($fresh($sentPdf), ['sent_at' => CmsContract::today(), 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => $sentPair[1]]);
+    $callsWas = $calls();
+    $stand->check($pdfService->denyReason($fresh($sentPdf), $admin) === ContractGenerator::SENT_ERROR && $refusal(static fn() => $generator->request($fresh($sentPdf), $v1, $admin)) !== null
+        && [(int)$docxRows($sentPdf)[0]->storage_file_id, (int)$pdfRows($sentPdf)[0]->storage_file_id] === $sentPair && $calls() === $callsWas,
+        'Д2-4: после отправки пара неизменна — ни формирование заново, ни «Сформировать PDF» не выполняются');
+    [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$sentPdf->id]);
+    $stand->check(mb_strpos($card, 'data-sx-contract-pdf="ready"') !== false && mb_strpos($card, 'data-sx-contract-pdf-make') === false, 'Д2-4: карточка отправленного договора показывает предпросмотр и скачивание пары');
+    $sentNoPdf = $newContract();
+    $useConverter(null);
+    $generator->request($sentNoPdf, $v1, $admin);
+    $useConverter($stubs['ok']);
+    ContractService::instance()->markSent($fresh($sentNoPdf), ['sent_at' => CmsContract::today(), 'method' => CmsContractSend::METHOD_EMAIL, 'storage_file_id' => (int)$docxRows($sentNoPdf)[0]->storage_file_id]);
+    $callsWas = $calls();
+    [, $answer] = $request('cms/admin-cms-contract/pdf', ['pk' => (int)$sentNoPdf->id], []);
+    [, $card] = $request('cms/admin-cms-contract/view', ['pk' => (int)$sentNoPdf->id]);
+    $stand->check(mb_strpos($answer, '"success":false') !== false && $pdfRows($sentNoPdf) === [] && $calls() === $callsWas && mb_strpos($card, 'data-sx-contract-pdf-make') === false,
+        'Д2-4: договор отправлен с одним DOCX — «Сформировать PDF» после отправки не предлагается и не выполняется');
+    ContractService::instance()->reopen($fresh($sentPdf));
+    $generator->request($fresh($sentPdf), $v1, $admin);
+    $keptPdf = CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$sentPdf->id, 'storage_file_id' => $sentPair[1]])->one();
+    $pairNow = [(int)$docxRows($sentPdf)[0]->storage_file_id, (int)$pdfRows($sentPdf)[0]->storage_file_id];
+    $stand->check($keptPdf && $keptPdf->role === CmsContractFile::ROLE_SENT && !$keptPdf->isConvertedPdf && !$keptPdf->isGenerated && is_file($pathOf($sentPair[1]))
+        && !CmsStorageFile::find()->andWhere(['id' => $sentPair[0]])->exists() && !array_intersect($pairNow, $sentPair) && count($pdfRows($sentPdf)) === 1,
+        'Д2-4: возврат в работу и формирование заново — отправленный PDF остаётся в истории как отправленный файл (уже не пара), его DOCX убран, новая пара — своя');
+
+    // --- with the background jobs: the direct run of the job makes the pair; the state covers the conversion
+    if ($hadJobs) {
+        Yii::$container->set(ContractGenerator::class, ContractGenerator::class);
+        try {
+            $jobsGenerator = ContractGenerator::instance();
+            $queuedPdf = $newContract();
+            $callsWas = $calls();
+            $stand->check($jobsGenerator->request($queuedPdf, $v1, $admin) === ContractGenerator::STATUS_QUEUED && $docxRows($queuedPdf) === [] && $calls() === $callsWas,
+                'Д2-4: с фоновыми задачами запрос только ставит задание — ни DOCX, ни PDF в запросе не делаются');
+            $useConverter($stubs['ok']);
+            $stand->check($jobsGenerator->runQueued((int)$queuedPdf->id, (int)$admin->id) === ContractGenerator::STATUS_DONE && count($docxRows($queuedPdf)) === 1 && count($pdfRows($queuedPdf)) === 1
+                && \skeeks\cms\contract\template\ContractGenerator::statusOf($fresh($queuedPdf)) === ContractGenerator::STATUS_DONE,
+                'Д2-4: задание (прямое выполнение) делает и DOCX, и PDF; после него состояние — «сформирован»');
+            $stand->check($jobsGenerator->runQueued((int)$queuedPdf->id, (int)$admin->id) === ContractGenerator::STATUS_NONE && count($pdfRows($queuedPdf)) === 1, 'Д2-4: повторный запуск задания второй пары не делает');
+        } finally {
+            Yii::$container->set(ContractGenerator::class, SyncContractGenerator::class);
+        }
+    }
+    // The state while the PDF is being made (asked from inside a converter): «Файл формируется…».
+    $during = $newContract();
+    $duringFile = $stubDir.'/during.txt';
+    // (the converter runs with an environment of its own: the stub is given what it needs through a file)
+    file_put_contents($stubDir.'/during.env', json_encode(['dsn' => $db->dsn, 'user' => $db->username, 'pass' => $db->password, 'id' => (int)$during->id, 'out' => $duringFile]));
+    $duringStub = $stub('during', "printf '%%PDF-1.4 stub\\n' > \"\$out/\$name.pdf\"\nphp -r '\$e = json_decode(file_get_contents(\"".$stubDir."/during.env\"), true); \$c = new PDO(\$e[\"dsn\"], \$e[\"user\"], \$e[\"pass\"]); "
+        ."file_put_contents(\$e[\"out\"], (string)\$c->query(\"SELECT generation_status FROM cms_contract WHERE id = \".(int)\$e[\"id\"])->fetchColumn());'");
+    $useConverter($duringStub);
+    $generator->request($during, $v1, $admin);
+    $stand->check(is_file($duringFile) && trim((string)file_get_contents($duringFile)) === ContractGenerator::STATUS_QUEUED
+        && \skeeks\cms\contract\template\ContractGenerator::statusOf($fresh($during)) === ContractGenerator::STATUS_DONE && count($pdfRows($during)) === 1,
+        'Д2-4: пока идёт конвертация, состояние договора — «Файл формируется…»; после неё — «сформирован»');
+
+    // --- a real LibreOffice, when the stand has one: a table, Cyrillic, a multi-line value
+    $real = getenv('TEST_SOFFICE') ?: '/usr/bin/soffice';
+    if (is_executable($real)) {
+        $useConverter($real, 120);
+        $realDocx = $docx->make([['Договор № ${contract.number} от ${contract.date_text}'], ['${our.intro}, и ${party.intro}, заключили договор.'], ['Предмет: ${contract.subject}.'], ['${party.requisites}']],
+            ['table' => [['Тариф', 'Цена, ₽'], ['Базовый', '1 000']]]);
+        [$rv] = CmsContractTemplateVersion::upload($template, $token($realDocx), 'Для настоящего конвертера');
+        $realContract = $newContract(['subject' => "Оказание услуг.\nВторая строка предмета"]);
+        $startedReal = microtime(true);
+        $generator->request($realContract, $rv, $admin);
+        $realPdf = $pdfRows($realContract)[0] ?? null;
+        $realPath = $realPdf ? $pathOf((int)$realPdf->storage_file_id) : '';
+        $stand->check($realPdf && is_file($realPath) && filesize($realPath) > 3000 && strpos((string)file_get_contents($realPath, false, null, 0, 5), '%PDF-') === 0 && $pdfError($realContract) === null
+            && $workDirs() === $before, 'Д2-4: настоящий LibreOffice — PDF сформирован из DOCX с таблицей и кириллицей ('.($realPdf ? filesize($realPath) : 0).' байт, '
+            .round(microtime(true) - $startedReal, 1).' с), рабочих каталогов не осталось');
+        CmsContractTemplateVersion::findOne((int)$v1->id)->makeCurrent();
+    } else {
+        echo "skip  LibreOffice на стенде нет: настоящий конвертер не проверялся\n";
+    }
+    $useConverter(null);
+    array_map('unlink', glob($stubDir.'/*') ?: []);
+    @rmdir($stubDir);
 } catch (\Throwable $e) {
     $failed = $e;
 } finally {

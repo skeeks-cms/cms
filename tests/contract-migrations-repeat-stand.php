@@ -798,6 +798,74 @@ try {
     $error = $harness->run($db, $fieldClass, 'safeUp');
     $expect($error === null && $harness->snapshot($db, $fieldTables) === $fieldSchema && $fieldReady() === true,
         'Д2-3а: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
+
+    // ============ Д2-4: the PDF of a generated file — the link of a PDF to its DOCX and the reason of a refusal
+    // (m261214_170000): every interruption point, the work without the columns, a rollback with data.
+    $pdfClass = 'm261214_170000__alter_tables__cms_contract_pdf';
+    require_once dirname(__DIR__).'/src/migrations/'.$pdfClass.'.php';
+    $pdfTables = ['cms_contract', 'cms_contract_file'];
+    $pdfServiceClass = \skeeks\cms\contract\template\ContractPdf::class;
+    $columnsCache = new ReflectionProperty(\skeeks\cms\models\CmsContract::class, '_columns');
+    $columnsCache->setAccessible(true);
+    $pdfReady = static function () use ($db, $pdfServiceClass, $columnsCache): bool {
+        $db->getSchema()->refresh();
+        $columnsCache->setValue(null, []);
+        $pdfServiceClass::resetReady();
+
+        return $pdfServiceClass::ready();
+    };
+    $pdfHas = static fn(): array => [$db->getTableSchema('cms_contract_file', true)->getColumn('source_storage_file_id') !== null,
+        $db->getTableSchema('cms_contract', true)->getColumn('pdf_error') !== null];
+    // The code without the columns: no PDF is offered or made, the generated file is told as before.
+    Yii::$app->set('skeeks', new class extends \yii\base\Component {
+        public $contractPdfConverter = '/nonexistent/soffice';
+        public $contractPdfTimeout = 5;
+        public $contractDataProviders = [];
+        public $site;
+    });
+    $worksWithoutPdf = static function () use ($snapshotId, $pdfServiceClass): bool {
+        $one = \skeeks\cms\models\CmsContract::findOne($snapshotId);
+        $pdf = new $pdfServiceClass();
+        $state = $pdf->state($one);
+
+        return !$pdf->isAvailable() && $pdf->pdfOf($one) === null && $pdf->make($one) === null && $state['pdf'] === null && $state['error'] === null && $state['available'] === false
+            && $pdf->denyReason($one) === \skeeks\cms\models\CmsContractTemplate::NOT_MIGRATED_ERROR
+            && !in_array('pdf_error', \skeeks\cms\models\CmsContract::generationAttributes(), true) && !(new \skeeks\cms\models\CmsContractFile())->isConvertedPdf;
+    };
+    $expect($pdfReady() === false && $worksWithoutPdf(), 'Д2-4: до миграции PDF нет — конвертер (даже настроенный) не используется, договор и его файлы как прежде');
+    $harness->check($db, $pdfClass, $pdfTables, $expect);
+    $seen = ['the link without the reason' => false];
+    $consistent = true;
+    $partialChecked = false;
+    for ($limit = 2; $limit < 20; $limit++) {
+        $harness->run($db, $pdfClass, 'safeDown');
+        if ($harness->run($db, $pdfClass, 'safeUp', $limit) === null) {
+            break;
+        }
+        [$hasLink, $hasReason] = $pdfHas();
+        $ready = $pdfReady();
+        $consistent = $consistent && $ready === ($hasLink && $hasReason);
+        $seen['the link without the reason'] = $seen['the link without the reason'] || ($hasLink && !$hasReason);
+        if (!$partialChecked && $hasLink && !$hasReason) {
+            $partialChecked = true;
+            $expect($worksWithoutPdf(), 'Д2-4: на промежуточной схеме (связь файла есть, колонки причины нет) PDF не делается и не предлагается');
+        }
+    }
+    $expect($consistent && !in_array(false, $seen, true) && $partialChecked,
+        'Д2-4: на каждой промежуточной схеме готовность равна тому, что есть в базе: PDF — только с обеими колонками ('.json_encode($seen).')');
+    $error = $harness->run($db, $pdfClass, 'safeUp');
+    $expect($error === null && $pdfReady() === true, 'Д2-4: после полного up колонки готовы'.($error ? ' — '.$error : ''));
+    $pdfSchema = $harness->snapshot($db, $pdfTables);
+    $db->createCommand()->insert('cms_contract_file', ['cms_contract_id' => $snapshotId, 'storage_file_id' => 900002, 'role' => 'draft', 'source_storage_file_id' => 900001])->execute();
+    $error = $harness->run($db, $pdfClass, 'safeDown');
+    $expect($error !== null && mb_strpos($error, 'Откат невозможен') !== false && mb_strpos($error, 'source_storage_file_id') !== false && $harness->snapshot($db, $pdfTables) === $pdfSchema,
+        'Д2-4: PDF, сделанный из файла договора, — откат отклонён, схема не тронута'.($error ? '' : ' (отказа не было)'));
+    $db->createCommand()->delete('cms_contract_file', ['storage_file_id' => 900002])->execute();
+    $db->createCommand()->update('cms_contract', ['pdf_error' => 'конвертер PDF не запустился'], ['id' => $snapshotId])->execute();
+    $error = $harness->run($db, $pdfClass, 'safeDown');
+    $expect($error === null && $pdfReady() === false && $pdfHas() === [false, false], 'Д2-4: откат без PDF убирает колонки (причина отказа — не данные человека)'.($error ? ' — '.$error : ''));
+    $error = $harness->run($db, $pdfClass, 'safeUp');
+    $expect($error === null && $harness->snapshot($db, $pdfTables) === $pdfSchema && $pdfReady() === true, 'Д2-4: миграция применяется снова к той же схеме'.($error ? ' — '.$error : ''));
 } finally {
     if (isset($db)) {
         $db->close();

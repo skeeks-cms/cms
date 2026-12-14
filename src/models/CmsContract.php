@@ -644,7 +644,9 @@ class CmsContract extends ActiveRecord
      */
     public static function generationAttributes(): array
     {
-        return ['template_version_id', 'template_data', 'generated_at', 'generation_status', 'generation_error'];
+        // `pdf_error` (Д2-4) — why the PDF of the generated file was not made: the same kind of a service column.
+        return array_merge(['template_version_id', 'template_data', 'generated_at', 'generation_status', 'generation_error'],
+            self::hasColumn('pdf_error') ? ['pdf_error'] : []);
     }
 
     /**
@@ -1923,9 +1925,17 @@ class CmsContract extends ActiveRecord
      */
     public function defaultSentFileId(): ?int
     {
-        $ids = $this->sendableFiles()->select('storage_file_id')->limit(2)->column();
+        $files = $this->sendableFiles()->limit(3)->all();
+        // Д2-4: a generated DOCX and the PDF made from it are one text of the contract — the PDF is what is sent.
+        if (count($files) === 2) {
+            foreach ([[0, 1], [1, 0]] as [$pdf, $docx]) {
+                if ($files[$pdf]->isConvertedPdf && (int)$files[$pdf]->source_storage_file_id === (int)$files[$docx]->storage_file_id) {
+                    return (int)$files[$pdf]->storage_file_id;
+                }
+            }
+        }
 
-        return count($ids) === 1 ? (int)$ids[0] : null;
+        return count($files) === 1 ? (int)$files[0]->storage_file_id : null;
     }
 
     /**

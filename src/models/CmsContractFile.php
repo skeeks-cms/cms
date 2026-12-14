@@ -109,6 +109,22 @@ class CmsContractFile extends ActiveRecord
         return [self::KIND_CONTRACT => 'Договор', self::KIND_SIGNED => 'Подписанный экземпляр', self::KIND_OTHER => 'Другое'][self::kindOf($role)];
     }
 
+    public function init()
+    {
+        parent::init();
+        // Д2-4: a PDF made from a file of the contract goes with that file — a DOCX is never left with the PDF of
+        // another text, and a PDF never outlives the document it shows.
+        $this->on(self::EVENT_AFTER_DELETE, function () {
+            \skeeks\cms\contract\template\ContractPdf::removeMadeFrom($this);
+        });
+    }
+
+    /** The file is a PDF made by the CRM from another file of the contract (the generated DOCX). */
+    public function getIsConvertedPdf(): bool
+    {
+        return $this->hasAttribute('source_storage_file_id') && (int)$this->source_storage_file_id > 0;
+    }
+
     public function rules()
     {
         return ArrayHelper::merge(parent::rules(), [

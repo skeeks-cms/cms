@@ -188,6 +188,12 @@ class AdminCmsContractController extends BackendModelStandartController
             'isVisible' => false,
             'size' => BackendModelUpdateAction::SIZE_SMALL,
             'buttons' => ['save'],
+            // The main button says what it does (owner's decision 14.12.2026): the standard buttons have no setting
+            // for the label, the form gets a buttons class of the package.
+            'activeFormConfig' => [
+                'buttonsClass' => \skeeks\cms\widgets\admin\ActionSubmitButtonsWidget::class,
+                'buttonsConfig' => ['submitLabel' => 'Сформировать файл', 'submitTitle' => 'Сформировать файл договора по выбранному шаблону'],
+            ],
             'successMessage' => 'Файл сформирован',
             'accessCallback' => fn() => $this->model && ContractGenerator::instance()->can($this->model),
             'fields' => function ($action) {
@@ -214,6 +220,15 @@ class AdminCmsContractController extends BackendModelStandartController
             'isVisible' => false,
             'accessCallback' => $can(ContractService::ACTION_ASSIGN_NUMBER),
             'callback' => [$this, 'assignNumber'],
+        ];
+        // «Сформировать PDF» (Д2-4): POST pk — the conversion alone. The right is the one of editing the contract; the
+        // rest (a converter, a generated file, a sent contract) is answered in words by the service.
+        $actions['pdf'] = [
+            'class' => BackendModelAction::class,
+            'name' => 'Сформировать PDF',
+            'isVisible' => false,
+            'accessCallback' => $can(ContractService::ACTION_UPDATE),
+            'callback' => [$this, 'pdf'],
         ];
         // «Новый договор» of a company or a client card (Д2-3): the short form. The rights are those of `create`.
         $actions['quick'] = [
@@ -291,8 +306,46 @@ class AdminCmsContractController extends BackendModelStandartController
         }
         \Yii::$app->response->headers->set('X-Content-Type-Options', 'nosniff');
         \Yii::$app->response->headers->set('Cache-Control', 'private, no-store');
+        // Д2-4: the preview of the card. Only a PDF the CRM itself made from the generated file is shown in the
+        // browser, and only when its bytes begin as a PDF; a file a person uploaded is a download whatever it says.
+        if (\Yii::$app->request->get('inline') && $this->isPreviewPdf($contract, $fileId, $path)) {
+            // The page that embeds the preview is this backend: no other site may frame it, nothing in it runs.
+            \Yii::$app->response->headers->set('X-Frame-Options', 'SAMEORIGIN');
+            \Yii::$app->response->headers->set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; object-src 'self'; frame-ancestors 'self'");
+
+            return \Yii::$app->response->sendFile($path, (string)($stored->downloadName ?: 'contract.pdf'), ['mimeType' => 'application/pdf', 'inline' => true]);
+        }
 
         return \Yii::$app->response->sendFile($path, (string)($stored->downloadName ?: 'file'), ['mimeType' => 'application/octet-stream']);
+    }
+
+    /** The storage file is the PDF the CRM made from the generated DOCX of this contract, and it is a PDF. */
+    protected function isPreviewPdf(CmsContract $contract, int $storageFileId, string $path): bool
+    {
+        $pdf = \skeeks\cms\contract\template\ContractPdf::ready()
+            ? CmsContractFile::find()->andWhere(['cms_contract_id' => (int)$contract->id, 'storage_file_id' => $storageFileId])->andWhere(['not', ['source_storage_file_id' => null]])->exists()
+            : false;
+
+        return $pdf && (string)@file_get_contents($path, false, null, 0, 5) === '%PDF-';
+    }
+
+    /** POST pk: «Сформировать PDF» — the conversion alone, for the generated file the contract has (Д2-4). */
+    public function pdf()
+    {
+        $rr = new RequestResponse();
+        if (!\Yii::$app->request->isPost) {
+            throw new \yii\web\BadRequestHttpException('PDF формируется запросом POST.');
+        }
+        try {
+            \skeeks\cms\contract\template\ContractPdf::instance()->request($this->model);
+            $rr->success = true;
+            $rr->message = 'PDF сформирован';
+        } catch (\yii\base\UserException $e) {
+            $rr->success = false;
+            $rr->message = $e->getMessage();
+        }
+
+        return $rr;
     }
 
     /** The state of the generation of the file of the contract of `pk` (JSON): the card reloads when it changes. */

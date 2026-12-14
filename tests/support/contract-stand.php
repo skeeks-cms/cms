@@ -47,6 +47,12 @@ class ContractStandNumbering extends \skeeks\cms\contract\ContractNumbering
 }
 Yii::$container->set(\skeeks\cms\contract\ContractNumbering::class, ContractStandNumbering::class);
 
+// The converter to PDF (step Д2-4) is a setting of the site: a stand may have one. The suites must not depend on it
+// (and must not start a real program on every generated file) — a test that is about the PDF names its converter.
+if (Yii::$app->has('skeeks') && property_exists(Yii::$app->skeeks, 'contractPdfConverter')) {
+    Yii::$app->skeeks->contractPdfConverter = null;
+}
+
 /**
  * DaData of the tests (step Д2-2в): no request leaves the stand. `Yii::$app->set('dadataClient', new
  * ContractStandDadata([...]))` — the answers by INN (the `suggestions` of DaData: value, unrestricted_value, data);

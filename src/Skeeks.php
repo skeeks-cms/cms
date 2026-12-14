@@ -538,6 +538,24 @@ class Skeeks extends Component implements BootstrapInterface
      */
     public $contractDataProviders = [];
 
+    /**
+     * The program that makes a PDF from the generated DOCX of a contract —
+     * the path to LibreOffice (`soffice`), for example `/usr/bin/soffice`.
+     * Empty — the site has no converter: a contract is issued in DOCX, the
+     * card says so, and no process is ever started
+     * (\skeeks\cms\contract\template\PdfConverter).
+     *
+     * @var string|null
+     */
+    public $contractPdfConverter = null;
+
+    /**
+     * Seconds one conversion to PDF may take; a longer run is killed.
+     *
+     * @var int
+     */
+    public $contractPdfTimeout = 60;
+
     /** @var \skeeks\cms\source\RecordSourceInterface[] */
     private $_recordSourceInstances = [];
 

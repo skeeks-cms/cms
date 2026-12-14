@@ -558,6 +558,17 @@ generation). Tests: `contract-numbering-stand.php` (two processes at once — th
 `tests/support/contract-stand.php` keeps the numbering of the CRM off for the other suites (`ContractStandNumbering::$auto`).
 Details — the skill, `references/crm-contracts.md`, «Numbers».
 
+Step Д2-4 (14.12.2026; m261214_170000). The PDF of a generated contract: `contract/template/PdfConverter` runs LibreOffice
+without an interface (the path — `Skeeks::$contractPdfConverter`, empty — no converter and no process; no shell, a working
+directory and a profile of its own per run, a time limit with the whole process tree killed, the result checked) and
+`contract/template/ContractPdf` keeps the PDF beside the generated DOCX — the pair is the link
+`cms_contract_file.source_storage_file_id`; the PDF goes with its DOCX. `ContractGenerator::generate()` converts right after
+the DOCX (the state stays «Файл формируется…»); a refusal keeps the DOCX, the reason is `cms_contract.pdf_error`, the card
+offers «Сформировать PDF» (the action `pdf`, POST). The card shows the preview (the action `file` with `inline=1` — only for a
+PDF the CRM made) and the downloads. `tests/support/contract-stand.php` switches the converter of a stand off: a test names
+its own (stub programs; a real LibreOffice once, when the stand has one). Details — the skill,
+`references/crm-contract-templates.md`, «The PDF of a generated file». Checked in a browser with a real LibreOffice.
+
 Step Д2-3а (14.12.2026, owner's decision; m261214_150000). The additional fields of a kind of contract are the standard
 related properties of the platform, as in the form builder (the owner chose the standard mechanism over a table of its own):
 `CmsContractTypeProperty` (a property of a kind and of its document — the main contract or a child kind; `required_mode`

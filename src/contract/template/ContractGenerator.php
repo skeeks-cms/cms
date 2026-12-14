@@ -399,7 +399,11 @@ class ContractGenerator
         $target = $dir.DIRECTORY_SEPARATOR.'sx-contract-'.(int)$contract->id.'-'.bin2hex(random_bytes(6)).'.docx';
         $storedPath = null;
         try {
-            return $this->transaction(function () use ($contract, $version, $user, $target, &$storedPath) {
+            // Д2-4: with a converter the PDF is made right after the DOCX, in the same job or request; the state stays
+            // «Файл формируется…» until the conversion ends, whatever its outcome.
+            $pdf = ContractPdf::instance();
+            $converting = $pdf->isAvailable();
+            $file = $this->transaction(function () use ($contract, $version, $user, $target, &$storedPath, $pdf, $converting) {
                 $this->lockedGuard($contract, $version, $user);
                 $provider = ContractDataProviders::ofContract($contract);
                 $values = ContractTags::values($contract, $user);
@@ -436,6 +440,10 @@ class ContractGenerator
                 }
                 // Only the links go now — a rollback brings them back; the files leave the storage after the commit.
                 foreach ($old as $previous) {
+                    // A PDF went with the DOCX it was made from (CmsContractFile, Д2-4).
+                    if (!CmsContractFile::find()->andWhere(['id' => (int)$previous->id])->exists()) {
+                        continue;
+                    }
                     // A file a sending names (the contract was sent, returned to work and is generated again) is the
                     // history of what was sent: it stays as the sent file, no longer a generated one.
                     if (CmsContractSend::find()->andWhere(['cms_contract_id' => (int)$contract->id, 'storage_file_id' => (int)$previous->storage_file_id])->exists()) {
@@ -451,9 +459,11 @@ class ContractGenerator
                     'template_version_id' => (int)$version->id,
                     'template_data' => json_encode(['values' => $values, 'rows' => $rows, 'left' => $left], JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR),
                     'generated_at' => time(),
-                    'generation_status' => self::STATUS_DONE,
+                    'generation_status' => $converting ? self::STATUS_QUEUED : self::STATUS_DONE,
                     'generation_error' => null,
                 ]);
+                // The reason the PDF of the former file was not made is not about the new file.
+                $pdf->reset($contract);
                 $template = $version->template;
                 ContractFeed::write($contract, ContractFeed::TYPE_FILE,
                     ($old ? 'Файл договора сформирован заново' : 'Файл договора сформирован').' по шаблону «'.($template ? $template->name : '').'», редакция '.(int)$version->number,
@@ -461,6 +471,19 @@ class ContractGenerator
 
                 return $file;
             });
+            if ($converting) {
+                try {
+                    // A refusal of the conversion is kept for the card and never cancels the DOCX.
+                    $pdf->make($contract, $user);
+                } finally {
+                    CmsContract::updateAll(['generation_status' => self::STATUS_DONE], ['id' => (int)$contract->id, 'generation_status' => self::STATUS_QUEUED,
+                        'template_version_id' => (int)$version->id]);
+                    $contract->generation_status = self::STATUS_DONE;
+                    $contract->setOldAttribute('generation_status', self::STATUS_DONE);
+                }
+            }
+
+            return $file;
         } catch (\Throwable $e) {
             // The row of the stored file went with the rollback; its bytes must not stay in the public storage.
             if ($storedPath && is_file($storedPath)) {

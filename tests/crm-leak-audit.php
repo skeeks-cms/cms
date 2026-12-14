@@ -442,6 +442,7 @@ try {
     // failed generation. None of it is for an employee who does not see the contract or does not manage templates.
     $auditTemplate = $auditVersion = $auditOffVersion = null;
     $contractAGenerated = 0;
+    $contractAPdf = 0;
     $generationError = 'audit-generation-error-'.$uniq;
     if ($contractA && \skeeks\cms\models\CmsContractTemplate::ready()) {
         $makeTemplate = static function (string $what, int $active) use ($name, $uniq, $contractA, $siteId) {
@@ -459,6 +460,14 @@ try {
         [, $auditOffVersion] = $makeTemplate('выключенный шаблон договора', 0);
         $contractAGenerated = $attach($contractA, 'audit-generated.docx');
         \skeeks\cms\models\CmsContractFile::updateAll(['template_version_id' => (int)$auditVersion->id], ['cms_contract_id' => (int)$contractA->id, 'storage_file_id' => $contractAGenerated]);
+        // Д2-4: the PDF made from that file — its pair (the link by the file).
+        if (\skeeks\cms\contract\template\ContractPdf::ready()) {
+            $contractAPdf = $attach($contractA, 'audit-generated.pdf');
+            \skeeks\cms\models\CmsContractFile::updateAll(['template_version_id' => (int)$auditVersion->id, 'source_storage_file_id' => $contractAGenerated],
+                ['cms_contract_id' => (int)$contractA->id, 'storage_file_id' => $contractAPdf]);
+            $pdfOfA = \skeeks\cms\contract\template\ContractPdf::instance()->pdfOf(CmsContract::findOne((int)$contractA->id));
+            $results[] = ['Заготовка: у чужого договора есть PDF сформированного файла', 'cms_contract_file', $pdfOfA && (int)$pdfOfA->storage_file_id === $contractAPdf ? 'ok' : 'FAIL', ''];
+        }
         CmsContract::updateAll(['template_version_id' => (int)$auditVersion->id, 'generated_at' => time(), 'generation_status' => 'error', 'generation_error' => $generationError,
             'template_data' => json_encode(['values' => ['contract.number' => $contractA->number], 'rows' => [], 'left' => []], JSON_UNESCAPED_UNICODE)], ['id' => (int)$contractA->id]);
         // The check is not empty: the administrator's view of the same contract has what the employee must not get.
@@ -979,7 +988,14 @@ try {
                     'Сформированный файл чужого договора: скачивание договора' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractA->id.'&file='.$contractAGenerated,
                     'Сформированный файл чужого договора под номером своего' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractOwn->id.'&file='.$contractAGenerated,
                     'Сформированный файл чужого договора: общее скачивание хранилища' => '/~sxx/cms/admin-storage-files/download?pk='.$contractAGenerated,
-                ] as $place => $path) {
+                ] + ($contractAPdf ? [
+                    // Д2-4: the PDF of the hidden contract — the preview, the download, under the number of an own contract.
+                    'PDF чужого договора: предпросмотр' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractA->id.'&file='.$contractAPdf.'&inline=1',
+                    'PDF чужого договора: скачивание' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractA->id.'&file='.$contractAPdf,
+                    'PDF чужого договора под номером своего (предпросмотр)' => '/~sxx/cms/admin-cms-contract/file?pk='.$contractOwn->id.'&file='.$contractAPdf.'&inline=1',
+                    'PDF чужого договора: общее скачивание хранилища' => '/~sxx/cms/admin-storage-files/download?pk='.$contractAPdf,
+                    'PDF чужого договора: «Сформировать PDF»' => '/~sxx/cms/admin-cms-contract/pdf?pk='.$contractA->id,
+                ] : []) as $place => $path) {
                     [$code, $body] = $http($path);
                     if ($isBrokenCode($code)) {
                         $broken($place, 'GET '.$path.' → '.$code, 'страница не ответила');
@@ -1338,7 +1354,8 @@ try {
             }
             if (in_array('cms_storage_file_get', $names, true) && $auditVersion) {
                 // Д2-2: the generated file of the foreign contract and the file of a template edition.
-                foreach (['сформированный файл чужого договора' => $contractAGenerated, 'файл редакции шаблона' => (int)$auditVersion->storage_file_id] as $what => $fileId) {
+                foreach (['сформированный файл чужого договора' => $contractAGenerated, 'файл редакции шаблона' => (int)$auditVersion->storage_file_id]
+                    + ($contractAPdf ? ['PDF чужого договора' => $contractAPdf] : []) as $what => $fileId) {
                     [$status, $out] = $tool('cms_storage_file_get', ['id' => $fileId]);
                     if ($status === 'broken') {
                         $broken('MCP cms_storage_file_get ('.$what.')', 'executeTool id='.$fileId, mb_substr((string)$out, 0, 160));
@@ -1354,7 +1371,7 @@ try {
                     $broken('MCP cms_storage_file_list (файлы редакций шаблонов, сформированный файл чужого договора)', 'executeTool limit=100', mb_substr((string)$out, 0, 160));
                 } else {
                     $ids = array_map('intval', array_column($out['items'] ?? [], 'id'));
-                    $hit = array_intersect($ids, [(int)$auditVersion->storage_file_id, (int)$auditOffVersion->storage_file_id, $contractAGenerated]);
+                    $hit = array_intersect($ids, array_filter([(int)$auditVersion->storage_file_id, (int)$auditOffVersion->storage_file_id, $contractAGenerated, $contractAPdf]));
                     $report('MCP cms_storage_file_list (файлы редакций шаблонов, сформированный файл чужого договора)', 'executeTool limit=100', (bool)$hit, $hit ? 'в списке: '.implode(', ', $hit) : '');
                 }
             }

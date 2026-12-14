@@ -399,6 +399,45 @@ CSS
                 Данные <?= $isChild ? 'документа' : 'договора'; ?> или сторон изменились после того, как файл был сформирован: в файле прежние значения. Нажмите «Сформировать заново».
             </div>
         <?php endif; ?>
+        <?php
+        // Д2-4: the PDF of the generated file — the preview and the downloads, or one line why there is none.
+        $pdfService = \skeeks\cms\contract\template\ContractPdf::instance();
+        $pdfState = $templatesReady && $generation['status'] !== ContractGenerator::STATUS_QUEUED ? $pdfService->state($model)
+            : ['docx' => null, 'pdf' => null, 'available' => false, 'error' => null];
+        $pdfFileUrl = static fn($file, bool $inline = false) => \skeeks\cms\controllers\AdminCmsContractController::fileUrl($model, (int)$file->storage_file_id).($inline ? '&inline=1' : '');
+        $pdfMakeUrl = Url::to(['/cms/admin-cms-contract/pdf', 'pk' => $pk]);
+        $pdfMakeButton = static fn(string $label) => Html::a('<i class="fas fa-file-pdf" aria-hidden="true"></i> '.$label, $pdfMakeUrl, [
+            'class' => 'sx-button sx-button--secondary sx-button--sm', 'data-sx-contract-pdf-make' => 1, 'data-pjax' => 0,
+            'onclick' => 'new sx.classes.backend.widgets.Action('.Json::encode(['url' => $pdfMakeUrl, 'request' => 'ajax', 'method' => 'post']).').go(); return false;',
+        ]);
+        ?>
+        <?php if ($pdfState['docx'] && $pdfState['pdf'] && $pdfState['pdf']->storageFile) : ?>
+            <div class="sx-contract-pdf" data-sx-contract-pdf="ready" style="margin: 0 0 12px;">
+                <div style="display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px;">
+                    <?= Html::a('<i class="fas fa-file-pdf" aria-hidden="true"></i> Скачать PDF', $pdfFileUrl($pdfState['pdf']),
+                        ['class' => 'sx-button sx-button--secondary sx-button--sm', 'data-pjax' => 0, 'data-sx-contract-pdf-download' => 'pdf']); ?>
+                    <?= Html::a('<i class="fas fa-file-word" aria-hidden="true"></i> Скачать DOCX', $pdfFileUrl($pdfState['docx']),
+                        ['class' => 'sx-button sx-button--secondary sx-button--sm', 'data-pjax' => 0, 'data-sx-contract-pdf-download' => 'docx']); ?>
+                    <?= Html::a('<i class="fas fa-external-link-alt" aria-hidden="true"></i> Открыть PDF', $pdfFileUrl($pdfState['pdf'], true),
+                        ['class' => 'sx-button sx-button--secondary sx-button--sm', 'target' => '_blank', 'rel' => 'noopener', 'data-pjax' => 0, 'data-sx-contract-pdf-open' => 1]); ?>
+                </div>
+                <?php // The browser's own viewer; where a PDF cannot be embedded the buttons above remain. ?>
+                <iframe src="<?= Html::encode($pdfFileUrl($pdfState['pdf'], true)); ?>" title="Предпросмотр договора (PDF)" loading="lazy" data-sx-contract-pdf-preview
+                        style="width: 100%; height: 70vh; min-height: 420px; border: 1px solid var(--sx-color-border); border-radius: var(--sx-radius-md, 8px); background: var(--sx-color-surface);"></iframe>
+            </div>
+        <?php elseif ($pdfState['docx'] && $pdfState['error'] !== null && $pdfState['available']) : ?>
+            <div class="sx-contract-warning" role="status" data-sx-contract-pdf="error" style="margin: 0 0 12px;">
+                <i class="fas fa-exclamation-triangle" aria-hidden="true"></i>
+                PDF не сформирован: <?= Html::encode($pdfState['error']); ?>. Договор сформирован в DOCX.
+                <?= $pdfService->can($model) ? $pdfMakeButton('Сформировать PDF') : ''; ?>
+            </div>
+        <?php elseif ($pdfState['docx'] && $pdfState['available'] && $pdfService->can($model)) : ?>
+            <p class="sx-contract-muted" data-sx-contract-pdf="none" style="margin: 0 0 12px;">
+                PDF этого файла ещё не сформирован. <?= $pdfMakeButton('Сформировать PDF'); ?>
+            </p>
+        <?php elseif ($pdfState['docx'] && !$pdfState['available']) : ?>
+            <p class="sx-contract-muted" data-sx-contract-pdf="off" style="margin: 0 0 12px;"><?= Html::encode(\skeeks\cms\contract\template\PdfConverter::NOT_CONFIGURED); ?></p>
+        <?php endif; ?>
         <?php if ($filesByKind = $model->filesByKind) : ?>
             <div class="sx-contract-files">
                 <?php foreach ($filesByKind as $kindCaption => $files) : ?>
