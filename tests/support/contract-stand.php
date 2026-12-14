@@ -47,6 +47,36 @@ class ContractStandNumbering extends \skeeks\cms\contract\ContractNumbering
 }
 Yii::$container->set(\skeeks\cms\contract\ContractNumbering::class, ContractStandNumbering::class);
 
+/**
+ * DaData of the tests (step Д2-2в): no request leaves the stand. `Yii::$app->set('dadataClient', new
+ * ContractStandDadata([...]))` — the answers by INN (the `suggestions` of DaData: value, unrestricted_value, data);
+ * `$calls` — the INNs asked; `$fail` — the service is down.
+ */
+class ContractStandDadata
+{
+    /** @var self the client itself answers `->suggest->findByIdParty()` */
+    public $suggest;
+    public $answers = [];
+    public $calls = [];
+    public $fail = false;
+
+    public function __construct(array $answers = [])
+    {
+        $this->answers = $answers;
+        $this->suggest = $this;
+    }
+
+    public function findByIdParty($query, array $data = [])
+    {
+        $this->calls[] = (string)$query;
+        if ($this->fail) {
+            throw new \RuntimeException('DaData is down (a test)');
+        }
+
+        return isset($this->answers[(string)$query]) ? [$this->answers[(string)$query]] : [];
+    }
+}
+
 return new class {
     public int $checks = 0;
 

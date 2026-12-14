@@ -558,6 +558,15 @@ generation). Tests: `contract-numbering-stand.php` (two processes at once — th
 `tests/support/contract-stand.php` keeps the numbering of the CRM off for the other suites (`ContractStandNumbering::$auto`).
 Details — the skill, `references/crm-contracts.md`, «Numbers».
 
+Step Д2-2в (14.12.2026, the owner's remark). «Актуализировать данные» (`refresh-dadata`) — at the requisites of clients too,
+one code with our own ones: `contractor/DadataRefresh` (only the empty fields are filled from DaData by the INN, the signer by
+`fillSignerFromDadata()`; one save of the filled fields; the answer names them) and
+`controllers/traits/ContractorDadataRefreshAction` (the action, the button of the card header and the same button in the form
+opened without the header — the window «Исправить» of a contract). Offered only with `dadataClient`, to an organisation or a
+sole proprietor with an INN, to who may edit the contractor; POST only. Before this step the action of our requisites replaced
+the filled fields. Tests: `contractor-signer.php`, section 7 (DaData is replaced by `ContractStandDadata`). Details — the
+skill, `references/crm-requisites.md`. Checked in a browser.
+
 Step Д2-2б (14.12.2026, the owner's remark on the window «Сформировать по шаблону»). «Исправить» of a line of «чего не
 хватает» opens the standard action window of the backend over the window of the generation (`sx.classes.backend.widgets.Action`
 with `updateSuccessCallback`, plus `getWindow().on('model-update')` for a form that stays open) at the input to correct;

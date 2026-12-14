@@ -447,6 +447,20 @@ try {
     $db->createCommand()->update('{{%cms_contractor}}', ['signer_gender' => 'male'], ['id' => (int)$womanParty->id])->execute();
     $stand->check($generator->isOutdated($fresh($womanContract)), 'Д2-2а: род подписанта изменён после формирования — «данные изменились, сформируйте заново»');
 
+    // Д2-2в: «Актуализировать данные» of the contractor is an edit of the requisites like any other — the file of a
+    // draft made before it is «данные изменились». DaData is replaced: no request leaves the stand.
+    $dadataParty = $stand->contractor(['name' => 'ООО «До DaData»', 'full_name' => 'Общество с ограниченной ответственностью «До DaData»', 'inn' => '7700100007', 'ogrn' => '',
+        'signer_name' => 'Орлов Олег Олегович', 'signer_name_genitive' => 'Орлова Олега Олеговича', 'signer_position' => 'Директор',
+        'signer_position_genitive' => 'директора', 'signer_basis' => 'Устава', 'doc_emails' => 'docs@dadata.test'], $company);
+    $dadataContract = $newContract(['contractor_id' => $dadataParty->id]);
+    $generator->request($dadataContract, $v1, $admin);
+    $stand->check(!$generator->isOutdated($fresh($dadataContract)), 'Д2-2в: файл сформирован по текущим реквизитам контрагента');
+    Yii::$app->set('dadataClient', new ContractStandDadata(['7700100007' => ['value' => 'ООО «Из DaData»', 'unrestricted_value' => 'ООО «Из DaData»',
+        'data' => ['type' => 'LEGAL', 'inn' => '7700100007', 'ogrn' => '1027700100007']]]));
+    $filled = \skeeks\cms\contractor\DadataRefresh::run(\skeeks\cms\models\CmsContractor::findOne((int)$dadataParty->id));
+    $stand->check($filled === ['ogrn'] && $generator->isOutdated($fresh($dadataContract)),
+        'Д2-2в: реквизиты дозаполнены из DaData после формирования — «данные изменились, сформируйте заново» ('.implode(', ', $filled).')');
+
     // Д2-2а: sent, nobody has signed — «Вернуть в работу» recalls the sending, and the file is generated and sent anew.
     $recallContract = $newContract();
     $generator->request($recallContract, $v1, $admin);

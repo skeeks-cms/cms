@@ -295,6 +295,210 @@ try {
         echo "skip  skeeks/cms-mcp не установлен: инструменты контрагента не проверялись\n";
     }
 
+    // 7. Д2-2в: «Актуализировать данные» — the empty fields are filled from DaData by the INN; one action for the
+    // requisites of clients and for our own ones. DaData is replaced: no request leaves the stand.
+    $stand->actAs($stand->admin);
+    $answer = static fn(string $inn, string $type = 'LEGAL', array $data = []): array => ['value' => 'ООО «Ответ DaData»', 'unrestricted_value' => 'ООО «Ответ DaData»',
+        'data' => $data + ['type' => $type, 'inn' => $inn, 'kpp' => '779201001', 'ogrn' => '1027792000000', 'okpo' => '12345678', 'name' => ['full' => 'Сергеев Сергей Сергеевич'],
+            'address' => ['unrestricted_value' => 'г. Тверь, ул. Из DaData, д. 2', 'data' => ['postal_code' => '170000']],
+            'management' => ['name' => 'СИДОРОВ СИДОР СИДОРОВИЧ', 'post' => 'ГЕНЕРАЛЬНЫЙ ДИРЕКТОР']]];
+    $dadata = new ContractStandDadata();
+    Yii::$app->set('dadataClient', $dadata);
+    $refresh = static function (CmsContractor $contractor, string $controller = 'cms/admin-cms-contractor', bool $post = true) use ($request): array {
+        [$code, $body] = $request($controller.'/refresh-dadata', ['pk' => (int)$contractor->id], $post ? [] : null);
+        $data = json_decode($body, true);
+
+        return [$code, is_array($data) ? (bool)($data['success'] ?? false) : null, is_array($data) ? (string)($data['message'] ?? '') : $body, is_array($data) ? ($data['data'] ?? null) : null];
+    };
+    // The button: in the card header (the partial of both controllers) and in the form of the requisites itself.
+    $button = static function (CmsContractor $contractor, string $controller = 'cms/admin-cms-contractor') use ($request): ?bool {
+        // The form as «Исправить» of the window of a contract opens it: without the card header.
+        [$code, $form] = $request($controller.'/update', ['pk' => (int)$contractor->id, '_sxb' => ['el' => 1, 'noa' => 1, 'noma' => 1]]);
+        if ($code !== '200') {
+            return null;
+        }
+        [, $tab] = $request($controller.'/update', ['pk' => (int)$contractor->id]);
+        if (mb_strpos($tab, 'data-sx-contractor-dadata-block') !== false) {
+            throw new RuntimeException('FAIL: the form on the page with the card header repeats the button of the header');
+        }
+        $instance = Yii::$app->createController($controller)[0];
+        $instance->model = CmsContractor::findOne((int)$contractor->id);
+        $header = (string)$instance->modelHeader;
+        $inHeader = mb_strpos($header, 'Актуализировать данные') !== false && mb_strpos($header, 'refresh-dadata') !== false;
+        $inForm = mb_strpos($form, 'data-sx-contractor-dadata-block') !== false && mb_strpos($form, 'Актуализировать данные') !== false && mb_strpos($form, 'refresh-dadata') !== false;
+        if ($inHeader !== $inForm) {
+            throw new RuntimeException('FAIL: the header and the form disagree about «Актуализировать данные»: '.var_export([$inHeader, $inForm], true));
+        }
+
+        return $inHeader;
+    };
+    $row = static fn(CmsContractor $one): array => (array)$db->createCommand('SELECT * FROM {{%cms_contractor}} WHERE id = :id', [':id' => (int)$one->id])->queryOne();
+
+    // The owner's case: an organisation made before the signer fields — the signer is empty, the rest is typed.
+    $old = $stand->contractor(['name' => 'ООО «До подписанта»', 'full_name' => 'Общество «До подписанта»', 'inn' => '7792000031', 'kpp' => '', 'ogrn' => '',
+        'address' => 'г. Москва, ул. Своя, д. 5', 'mailing_address' => 'г. Москва, а/я 5', 'mailing_postcode' => '101000']);
+    $dadata->answers['7792000031'] = $answer('7792000031');
+    $stand->check($button($old) === true, 'Д2-2в: «Актуализировать данные» есть в шапке карточки реквизитов клиента и в форме, открытой без шапки (окно «Исправить»); на странице с шапкой форма кнопку не повторяет');
+    [$code, $success, $message, $answerData] = $refresh($old);
+    $got = $fresh($old);
+    $stand->check(($answerData['filled'] ?? null) === ['kpp' => '779201001', 'ogrn' => '1027792000000', 'okpo' => '12345678', 'signer_name' => 'Сидоров Сидор Сидорович',
+            'signer_position' => 'Генеральный директор', 'signer_basis' => 'Устава'],
+        'Д2-2в: ответ несёт заполненные значения — открытая форма реквизитов ставит их в свои поля ('.$json($answerData).')');
+    $stand->check($code === '200' && $success === true && $got->signer_name === 'Сидоров Сидор Сидорович' && $got->signer_position === 'Генеральный директор' && $got->signer_basis === 'Устава'
+        && $got->signer_name_genitive === null && $got->signer_position_genitive === null && $got->signer_gender === null,
+        'Д2-2в: пустой подписант клиентского контрагента заполнен руководителем из DaData; родительный падеж и род не заполняются ('.$code.': '.$message.')');
+    $stand->check($got->name === 'ООО «До подписанта»' && $got->full_name === 'Общество «До подписанта»' && $got->address === 'г. Москва, ул. Своя, д. 5'
+        && $got->mailing_address === 'г. Москва, а/я 5' && (string)$got->mailing_postcode === '101000' && $got->contractor_type === CmsContractor::TYPE_LEGAL,
+        'Д2-2в: заполненные человеком название, адреса и индекс не заменены значениями DaData');
+    $stand->check($got->kpp === '779201001' && $got->ogrn === '1027792000000' && $got->okpo === '12345678', 'Д2-2в: пустые КПП, ОГРН и ОКПО заполнены');
+    $named = true;
+    foreach (['Подписант (ФИО)', 'Должность подписанта', 'Действует на основании', 'КПП', 'ОГРН', 'ОКПО'] as $label) {
+        $named = $named && mb_strpos($message, $label) !== false;
+    }
+    $stand->check($named && mb_strpos($message, 'Заполнено из DaData') === 0 && mb_strpos($message, 'Название') === false && mb_strpos($message, 'Адрес') === false
+        && mb_strpos($message, 'падеже') === false, 'Д2-2в: ответ перечисляет заполненные поля по-человечески и не называет нетронутые ('.$message.')');
+    $before = $row($old);
+    [$code, $success, $message] = $refresh($old);
+    $stand->check($success === true && $message === \skeeks\cms\contractor\DadataRefresh::NOTHING && $row($old) === $before, 'Д2-2в: повтор — «Изменений нет: все поля уже заполнены», запись не тронута');
+
+    // A signer named by the manager (by a power of attorney): kept, without the position of the head and «Устава».
+    $proxy = $stand->contractor(['name' => 'ООО «По доверенности»', 'inn' => '7792000032', 'okpo' => '87654321', 'mailing_address' => 'г. Москва', 'registration_date' => '2001-02-03',
+        'signer_name' => 'Кузнецов Кузьма Кузьмич', 'signer_basis' => 'доверенности № 7 от 01.03.2026']);
+    $dadata->answers['7792000032'] = $answer('7792000032');
+    $before = $row($proxy);
+    [$code, $success, $message] = $refresh($proxy);
+    $stand->check($success === true && $row($proxy) === $before && $fresh($proxy)->signer_position === null && mb_strpos($message, 'Изменений нет') === 0
+        && mb_strpos($message, 'другого подписанта') !== false,
+        'Д2-2в: подписант по доверенности сохранён, должность руководителя и «Устава» к нему не подставлены; ответ объясняет почему ('.$message.')');
+
+    // A sole proprietor: his empty name parts are filled, no signer.
+    $soleInn = '779200003311';
+    $sole = $stand->contractor(['contractor_type' => CmsContractor::TYPE_INDIVIDUAL, 'name' => null, 'full_name' => null, 'last_name' => 'Сергеев', 'first_name' => 'Сергей', 'patronymic' => '',
+        'inn' => $soleInn, 'kpp' => '']);
+    $dadata->answers[$soleInn] = $answer($soleInn, 'INDIVIDUAL', ['kpp' => null]);
+    [$code, $success, $message] = $refresh($sole);
+    $got = $fresh($sole);
+    $stand->check($success === true && $got->patronymic === 'Сергеевич' && $got->last_name === 'Сергеев' && $got->signer_name === null && mb_strpos($message, 'Отчество') !== false,
+        'Д2-2в: ИП — пустое отчество заполнено, подписант не заполняется ('.$message.')');
+    $stand->check($got->name === null && mb_strpos($message, 'Название') === false, 'Д2-2в: ИП — «Название» (поле организации) не заполняется и в ответе не названо');
+
+    // An old record with a value the form would refuse today (nobody touches it here): the empty fields are still filled.
+    $oldPhone = $stand->contractor(['name' => 'ООО «Старый телефон»', 'inn' => '7792000040', 'kpp' => '', 'phone' => 'добавочный 12']);
+    $dadata->answers['7792000040'] = $answer('7792000040');
+    [, $success, $message] = $refresh($oldPhone);
+    $stand->check(!$fresh($oldPhone)->validate() && $success === true && $fresh($oldPhone)->kpp === '779201001' && $fresh($oldPhone)->phone === 'добавочный 12',
+        'Д2-2в: прежнее значение другого поля, которое форма сегодня не приняла бы, заполнению не мешает и не меняется ('.$message.')');
+
+    // A person and a record without an INN: no button, a direct request is refused, DaData is not asked.
+    $human = $stand->contractor(['contractor_type' => CmsContractor::TYPE_HUMAN, 'name' => null, 'full_name' => null, 'last_name' => 'Петров', 'first_name' => 'Пётр', 'inn' => '779200003412', 'kpp' => '']);
+    $noInn = $stand->contractor(['name' => 'ООО «Без ИНН»', 'inn' => '', 'kpp' => '']);
+    $dadata->answers['779200003412'] = $answer('779200003412', 'INDIVIDUAL');
+    $dadata->calls = [];
+    $beforeHuman = $row($human);
+    $beforeNoInn = $row($noInn);
+    [, $successHuman, $messageHuman] = $refresh($human);
+    [, $successNoInn, $messageNoInn] = $refresh($noInn);
+    $stand->check($button($human) === false && $successHuman === false && $messageHuman === \skeeks\cms\contractor\DadataRefresh::WRONG_TYPE && $row($human) === $beforeHuman,
+        'Д2-2в: физлицо — кнопки нет, прямой запрос отклонён словами, запись не изменена');
+    $stand->check($button($noInn) === false && $successNoInn === false && $messageNoInn === \skeeks\cms\contractor\DadataRefresh::NO_INN && $row($noInn) === $beforeNoInn,
+        'Д2-2в: запись без ИНН — кнопки нет, прямой запрос отклонён словами, запись не изменена');
+    $stand->check($dadata->calls === [], 'Д2-2в: для физлица и записи без ИНН DaData не запрашивается');
+
+    // GET: nothing is asked and nothing is changed.
+    $viaGet = $stand->contractor(['name' => 'ООО «Только POST»', 'inn' => '7792000035', 'kpp' => '']);
+    $dadata->answers['7792000035'] = $answer('7792000035');
+    $before = $row($viaGet);
+    [$code, $success, $message] = $refresh($viaGet, 'cms/admin-cms-contractor', false);
+    $stand->check($success !== true && $row($viaGet) === $before && $dadata->calls === [], 'Д2-2в: GET отклонён — DaData не запрошена, запись не изменена ('.$code.': '.mb_substr($message, 0, 80).')');
+
+    // DaData answers nothing, another type, an error, a value the model refuses: a refusal in words, the record as it was.
+    $dadata->answers['7792000035'] = null;
+    [, $success, $message] = $refresh($viaGet);
+    $stand->check($success === false && $message === \skeeks\cms\contractor\DadataRefresh::NOT_FOUND && $row($viaGet) === $before, 'Д2-2в: DaData не нашла ИНН — причина словами, запись не изменена');
+    $dadata->answers['7792000035'] = $answer('7792000035', 'INDIVIDUAL');
+    [, $success, $message] = $refresh($viaGet);
+    $stand->check($success === false && $message === \skeeks\cms\contractor\DadataRefresh::OTHER_TYPE && $row($viaGet) === $before,
+        'Д2-2в: по ИНН организации DaData вернула ИП — отказ, тип и поля записи не изменены');
+    $dadata->answers['7792000035'] = $answer('7792000035');
+    $dadata->fail = true;
+    [$code, $success, $message] = $refresh($viaGet);
+    $dadata->fail = false;
+    $stand->check($code === '200' && $success === false && $message === \skeeks\cms\contractor\DadataRefresh::SERVICE_FAILED && $row($viaGet) === $before,
+        'Д2-2в: ошибка DaData — понятный отказ без текста ошибки, запись не изменена');
+    $dadata->answers['7792000035'] = $answer('7792000035', 'LEGAL', ['kpp' => str_repeat('9', 300)]);
+    [, $success, $message] = $refresh($viaGet);
+    $stand->check($success === false && mb_strpos($message, 'КПП') !== false && $row($viaGet) === $before,
+        'Д2-2в: значение, которое модель не принимает, — запись не сохранена и наполовину (подписант тоже не записан): '.mb_substr($message, 0, 90));
+
+    // Without DaData on the site: no button and a refusal in words — at both controllers.
+    $oursEmpty = $stand->contractor(['is_our' => 1, 'name' => 'ООО «Наши без подписанта»', 'inn' => '7792000036', 'kpp' => '']);
+    $dadata->answers['7792000036'] = $answer('7792000036');
+    $dadata->answers['7792000035'] = $answer('7792000035');
+    $stand->check($button($viaGet) === true && $button($oursEmpty, 'cms/admin-cms-contractor-our') === true, 'Д2-2в: при подключённой DaData кнопка есть и у клиентских, и у наших реквизитов');
+    Yii::$app->clear('dadataClient');
+    $dadata->calls = [];
+    $beforeOurs = $row($oursEmpty);
+    [$codeClient, $successClient, $messageClient] = $refresh($viaGet);
+    [$codeOurs, $successOurs, $messageOurs] = $refresh($oursEmpty, 'cms/admin-cms-contractor-our');
+    $stand->check(!Yii::$app->has('dadataClient') && $button($viaGet) === false && $button($oursEmpty, 'cms/admin-cms-contractor-our') === false,
+        'Д2-2в: без DaData на сайте кнопки нет ни у клиентских, ни у наших реквизитов');
+    $stand->check($codeClient === '200' && $successClient === false && $messageClient === \skeeks\cms\contractor\DadataRefresh::NO_SERVICE && $row($viaGet) === $before
+        && $codeOurs === '200' && $successOurs === false && $messageOurs === \skeeks\cms\contractor\DadataRefresh::NO_SERVICE && $row($oursEmpty) === $beforeOurs && $dadata->calls === [],
+        'Д2-2в: без DaData прямой запрос у обоих контроллеров отвечает понятным отказом, а не ошибкой; записи не изменены');
+    Yii::$app->set('dadataClient', $dadata);
+
+    // Our requisites: the same code — only the empty fields (before this step the action replaced the filled ones).
+    [$code, $success, $message] = $refresh($oursEmpty, 'cms/admin-cms-contractor-our');
+    $got = $fresh($oursEmpty);
+    $stand->check($success === true && $got->name === 'ООО «Наши без подписанта»' && $got->address === 'г. Москва, ул. Проверочная, д. 1' && $got->kpp === '779201001'
+        && $got->signer_name === 'Сидоров Сидор Сидорович' && mb_strpos($message, 'Название') === false,
+        'Д2-2в: наши реквизиты — тем же действием заполнены только пустые поля, название и адрес не заменены ('.$message.')');
+
+    // The contracts: a fixed one keeps its snapshot; a draft follows its contractor as after a manual edit.
+    $snapCompany = $stand->company('снимок и DaData');
+    $snapParty = $stand->contractor(['name' => 'ООО «Снимок»', 'inn' => '7792000037', 'ogrn' => ''], $snapCompany);
+    $dadata->answers['7792000037'] = $answer('7792000037');
+    $fixed = $stand->contract(['cms_company_id' => (int)$snapCompany->id, 'contractor_id' => (int)$snapParty->id, 'worker_id' => (int)$stand->admin->id, 'number' => 'DADATA-1',
+        'status' => \skeeks\cms\models\CmsContract::STATUS_ACTIVE]);
+    $draft = $stand->contract(['cms_company_id' => (int)$snapCompany->id, 'contractor_id' => (int)$snapParty->id, 'worker_id' => (int)$stand->admin->id, 'number' => 'DADATA-2']);
+    $fixedBefore = \skeeks\cms\models\CmsContract::findOne((int)$fixed->id)->getPartyRequisites();
+    [, $success] = $refresh($snapParty);
+    $fixedAfter = \skeeks\cms\models\CmsContract::findOne((int)$fixed->id)->getPartyRequisites();
+    $draftAfter = \skeeks\cms\models\CmsContract::findOne((int)$draft->id)->getPartyRequisites();
+    $stand->check($success === true && $fresh($snapParty)->signer_name === 'Сидоров Сидор Сидорович' && $fixedAfter === $fixedBefore && trim((string)($fixedAfter['signer_name'] ?? '')) === ''
+        && ($draftAfter['signer_name'] ?? null) === 'Сидоров Сидор Сидорович' && ($draftAfter['ogrn'] ?? null) === '1027792000000',
+        'Д2-2в: снимок сторон закреплённого договора действием не меняется, черновик берёт заполненные реквизиты — как после ручной правки');
+
+    // The right: an employee who may not edit the contractor is refused, nothing is asked and nothing is changed.
+    $closedCompany = $stand->company('чужой клиент DaData');
+    $closed = $stand->contractor(['name' => 'ООО «Чужой»', 'inn' => '7792000038', 'kpp' => ''], $closedCompany);
+    $free = $stand->contractor(['name' => 'ООО «Ничей»', 'inn' => '7792000039', 'kpp' => '']);
+    $dadata->answers['7792000038'] = $answer('7792000038');
+    $dadata->answers['7792000039'] = $answer('7792000039');
+    $access = \skeeks\cms\crm\CrmAccess::instance();
+    $stand->actAs($stand->worker);
+    $section = Yii::$app->user->can('cms/admin-company');
+    $stand->check(!$access->canEditContractor((int)$stand->worker->id, $closed) && !Yii::$app->user->can(\skeeks\cms\rbac\CmsManager::PERMISSION_ROLE_ADMIN_ACCESS),
+        'Д2-2в (условие проверки): сотрудник не администратор и не может править реквизиты чужого клиента');
+    $dadata->calls = [];
+    $before = $row($closed);
+    $beforeOurs = $row($oursEmpty);
+    [$code, $success, $message] = $refresh($closed);
+    $stand->check($success !== true && $row($closed) === $before && $dadata->calls === [], 'Д2-2в: сотрудник без права на контрагента — отказ ('.$code.'), DaData не запрошена, запись не изменена');
+    $closedController = Yii::$app->createController('cms/admin-cms-contractor')[0];
+    $stand->check($button($closed) !== true && !$closedController->isRefreshDadataOffered($closed) && $closedController->isRefreshDadataOffered($free) === $section,
+        'Д2-2в: сотруднику без права на контрагента кнопка не предлагается (а на доступного ему — предлагается)');
+    [$code, $success] = $refresh($oursEmpty, 'cms/admin-cms-contractor-our');
+    $stand->check($success !== true && $row($oursEmpty) === $beforeOurs && $dadata->calls === [], 'Д2-2в: наши реквизиты не администратору — отказ ('.$code.'), запись не изменена');
+    if ($section) {
+        [$code, $success, $message] = $refresh($free);
+        $stand->check($success === true && $fresh($free)->signer_name === 'Сидоров Сидор Сидорович' && $button($free) === true,
+            'Д2-2в: сотрудник с правом раздела и правом на контрагента заполняет его из DaData ('.$message.')');
+    } else {
+        echo "skip  у сотрудника нет права раздела «Компании»: успешное действие сотрудника не проверялось\n";
+    }
+    $stand->actAs($stand->admin);
+
     echo 'OK contractor-signer: '.$stand->checks." checks\n";
 } catch (\Throwable $e) {
     echo get_class($e).': '.$e->getMessage().' ('.$e->getFile().':'.$e->getLine().")\n";

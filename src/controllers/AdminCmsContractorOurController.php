@@ -45,6 +45,8 @@ use yii\helpers\Url;
  */
 class AdminCmsContractorOurController extends BackendModelStandartController
 {
+    use \skeeks\cms\controllers\traits\ContractorDadataRefreshAction;
+
     public function init()
     {
         $this->name = \Yii::t('skeeks/cms', "Юр. Лица");
@@ -76,17 +78,7 @@ class AdminCmsContractorOurController extends BackendModelStandartController
                 'priority'    => 1,
                 'defaultView' => '@skeeks/cms/views/admin-cms-contractor/view',
             ],
-            'refresh-dadata' => [
-                'class'     => BackendModelAction::class,
-                'name'      => 'Актуализировать данные',
-                'icon'      => 'fa fa-sync-alt',
-                'priority'  => 15,
-                'callback'  => [$this, 'refreshDadata'],
-                'confirm'   => 'Получить актуальные данные по ИНН из DaData и обновить реквизиты?',
-                'method'    => 'post',
-                'request'   => 'ajax',
-                'isVisible' => false,
-            ],
+            'refresh-dadata' => $this->refreshDadataAction(),
             'index'  => [
 
                 'on beforeRender' => function (Event $e) {
@@ -276,7 +268,8 @@ HTML
                 ],
             ];
         } else {
-            $mainFieldSet = [
+            // Д2-2в: «Актуализировать данные» is in the form too — it is opened without the card header as well.
+            $mainFieldSet = $this->refreshDadataFormBlock($model) + [
                 [
                     'class'   => HtmlBlock::class,
                     'content' => '<div style="display: none;">',
@@ -585,60 +578,10 @@ JS
         return $rr;
     }
 
-    /**
-     * Updates the current contractor with fresh DaData values by INN.
-     * Empty values returned by the service do not overwrite stored details.
-     *
-     * @param BackendModelAction $action
-     * @return RequestResponse
-     */
-    public function refreshDadata(BackendModelAction $action)
+    /** Our requisites are kept by the administrator: the right of the section, which the action asks itself, is the whole rule. */
+    protected function canRefreshContractor(CmsContractor $contractor): bool
     {
-        $rr = new RequestResponse();
-
-        try {
-            if (!\Yii::$app->request->isPost) {
-                throw new Exception('Актуализация данных доступна только после подтверждения.');
-            }
-
-            /** @var CmsContractor $model */
-            $model = $action->model;
-            $inn = trim((string)$model->inn);
-            if ($inn === '') {
-                throw new Exception('Нельзя актуализировать данные: у контрагента не указан ИНН.');
-            }
-
-            $dadata = \Yii::$app->dadataClient->suggest->findByIdParty($inn);
-            if (!isset($dadata[0]) || !$dadata[0]) {
-                throw new Exception('По указанному ИНН DaData не нашла организацию или ИП.');
-            }
-
-            $model->setAttributesFromDadata(new PartyModel($dadata[0]), true);
-            $changedAttributes = array_keys($model->getDirtyAttributes());
-
-            if (!$model->save()) {
-                $errors = [];
-                foreach ($model->getFirstErrors() as $attribute => $error) {
-                    $errors[] = $model->getAttributeLabel($attribute).': '.$error;
-                }
-                throw new Exception(implode('; ', $errors));
-            }
-
-            $changedLabels = [];
-            foreach ($changedAttributes as $attribute) {
-                $changedLabels[] = $model->getAttributeLabel($attribute);
-            }
-
-            $rr->success = true;
-            $rr->message = $changedLabels
-                ? 'Данные актуализированы: '.implode(', ', $changedLabels)
-                : 'Данные уже актуальны';
-        } catch (\Throwable $e) {
-            $rr->success = false;
-            $rr->message = $e->getMessage();
-        }
-
-        return $rr;
+        return true;
     }
 
     public function bankData()

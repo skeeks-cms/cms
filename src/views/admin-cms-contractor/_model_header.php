@@ -21,7 +21,10 @@ $metaItems = [
 ];
 
 $toolbar = '';
-$refreshDadataAction = $controller->createAction('refresh-dadata');
+// Д2-2в: the button is offered only when DaData is connected, the requisites are of an organisation or a sole
+// proprietor with an INN, and the employee may edit them (controllers\traits\ContractorDadataRefreshAction).
+$refreshDadataAction = method_exists($controller, 'isRefreshDadataOffered') && $controller->isRefreshDadataOffered($model)
+    ? $controller->createAction('refresh-dadata') : null;
 if ($refreshDadataAction && $refreshDadataAction->isAllow) {
     $refreshActionData = Json::encode([
         'url'     => $refreshDadataAction->url,
@@ -36,7 +39,7 @@ if ($refreshDadataAction && $refreshDadataAction->isAllow) {
             'onclick'     => "new sx.classes.backend.widgets.Action({$refreshActionData}).go(); return false;",
             'class'       => 'btn btn-primary',
             'data-toggle' => 'tooltip',
-            'title'       => 'Обновить реквизиты по ИНН через DaData',
+            'title'       => 'Заполнить пустые поля реквизитов по ИНН через DaData',
         ]
     );
 }

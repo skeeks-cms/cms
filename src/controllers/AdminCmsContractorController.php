@@ -48,6 +48,8 @@ use yii\helpers\Url;
  */
 class AdminCmsContractorController extends BackendModelStandartController
 {
+    use \skeeks\cms\controllers\traits\ContractorDadataRefreshAction;
+
     public function init()
     {
         $this->name = \Yii::t('skeeks/cms', "Реквизиты");
@@ -79,6 +81,8 @@ class AdminCmsContractorController extends BackendModelStandartController
                 'priority'    => 1,
                 'defaultView' => '@skeeks/cms/views/admin-cms-contractor/view',
             ],
+            // Д2-2в: the empty fields are filled from DaData — the same action as at our requisites.
+            'refresh-dadata' => $this->refreshDadataAction(),
             'index'  => [
 
                 'on beforeRender' => function (Event $e) {
@@ -255,6 +259,12 @@ HTML
         return !$contractor || \skeeks\cms\crm\CrmAccess::instance()->canEditContractor((int)\Yii::$app->user->id, $contractor);
     }
 
+    /** «Актуализировать данные» — to who may edit these requisites (the right of the section is asked by the action). */
+    protected function canRefreshContractor(CmsContractor $contractor): bool
+    {
+        return $this->canEditContractor($contractor);
+    }
+
     public function updateFields($action)
     {
         /**
@@ -297,7 +307,8 @@ HTML
                 ],
             ];
         } else {
-            $mainFieldSet = [
+            // Д2-2в: «Актуализировать данные» is in the form too — it is opened without the card header as well.
+            $mainFieldSet = $this->refreshDadataFormBlock($model) + [
                 [
                     'class'   => HtmlBlock::class,
                     'content' => '<div style="display: none;">',

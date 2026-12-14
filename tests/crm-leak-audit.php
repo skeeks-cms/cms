@@ -173,6 +173,13 @@ $clean = static function (?string $uniq = null) use ($db) {
         $del('shop_bill_item', ['shop_bill_id' => $bills]);
         ShopBill::deleteAll(['id' => $bills]);
     }
+    // Д2-2в: the requisites of the audit (found by the name mark); their links to the companies go first.
+    $contractors = \skeeks\cms\models\CmsContractor::find()->select('id')->andWhere($like)->column();
+    if ($contractors) {
+        \skeeks\cms\models\CmsCompany2contractor::deleteAll(['cms_contractor_id' => $contractors]);
+        \skeeks\cms\models\CmsContractor::deleteAll(['id' => $contractors]);
+        CmsLog::deleteAll(['model_code' => \skeeks\cms\models\CmsContractor::class, 'model_id' => $contractors]);
+    }
     if ($deals) {
         CmsDeal::deleteAll(['id' => $deals]);
     }
@@ -316,6 +323,12 @@ try {
     $A = $company('Компания А', [[(int)$admin->id, CrmAccess::LEVEL_FULL, 1], [(int)$worker->id, CrmAccess::LEVEL_DEAL, 0]]);
     $pool = $company('Компания из пула', []);
     $protected = $company('Защищённая компания', [[(int)$admin->id, CrmAccess::LEVEL_FULL, 1]], 'always');
+    // Д2-2в: the requisites of the protected company (an invented INN): the employee may not edit them, so
+    // «Актуализировать данные» must refuse him before DaData is asked.
+    $protectedContractor = new \skeeks\cms\models\CmsContractor(['contractor_type' => \skeeks\cms\models\CmsContractor::TYPE_LEGAL, 'name' => $name('реквизиты защищённой'),
+        'inn' => '99'.random_int(10000000, 99999999), 'cms_site_id' => $siteId, 'is_our' => 0]);
+    $protectedContractor->save(false);
+    $db->createCommand()->insert('cms_company2contractor', ['cms_company_id' => (int)$protected->id, 'cms_contractor_id' => (int)$protectedContractor->id])->execute();
 
     // a contact person of A and a client person with his own main responsible
     $person = new CmsUser(['first_name' => $name('Клиент Б'), 'last_name' => 'Аудитов', 'cms_site_id' => $siteId,
@@ -1079,6 +1092,28 @@ try {
                 .http_build_query(['ContractQuickForm' => ['cms_company_id' => $A->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]));
             $page('Компания А: полная форма договора (подсказка номера)', '/~sxx/cms/admin-cms-contract/create?'
                 .http_build_query(['CmsContract' => ['cms_company_id' => $A->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]));
+        }
+
+        // Д2-2в: «Актуализировать данные» of the requisites of a company the employee may not edit — refused, the
+        // record is not changed (DaData is asked only after the right, so nothing leaves the stand here).
+        $refreshPath = '/~sxx/cms/admin-cms-contractor/refresh-dadata?pk='.(int)$protectedContractor->id;
+        $closed('Реквизиты защищённой компании: актуализировать из DaData', $refreshPath, '');
+        [, $tokenPage] = $http('/~sxx/cms/admin-cms-contract/index');
+        preg_match('~<meta name="csrf-param" content="([^"]+)">\s*<meta name="csrf-token" content="([^"]+)">~', $tokenPage, $csrf);
+        if (empty($csrf[2])) {
+            $broken('Реквизиты защищённой компании: актуализировать из DaData (POST)', 'GET /~sxx/cms/admin-cms-contract/index', 'нет токена формы: запрос POST не проверен');
+        } else {
+            $contractorRow = static fn() => md5(json_encode($db->createCommand('SELECT * FROM cms_contractor WHERE id = :id', [':id' => (int)$protectedContractor->id])->queryOne()));
+            $rowBefore = $contractorRow();
+            [$code, $body] = $http($refreshPath, [$csrf[1] => $csrf[2], 'x' => 1], true);
+            if ($isBrokenCode($code)) {
+                $broken('Реквизиты защищённой компании: актуализировать из DaData (POST)', 'POST '.$refreshPath.' → '.$code, 'запрос не ответил');
+            } else {
+                $changed = $contractorRow() !== $rowBefore;
+                $named = mb_strpos((string)$body, (string)$protectedContractor->name) !== false || mb_strpos((string)$body, (string)$protectedContractor->inn) !== false;
+                $report('Реквизиты защищённой компании: актуализировать из DaData (POST)', 'POST '.$refreshPath.' → '.$code, $code === 200 || $changed || $named,
+                    $code === 200 ? 'запрос принят' : ($changed ? 'запись изменена' : ($named ? 'реквизиты названы в ответе' : '')));
+            }
         }
 
         // --- the card of company A and its tabs (the company itself is allowed) ---
