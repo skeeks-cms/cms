@@ -1068,18 +1068,12 @@ try {
                 $report('Договор: присвоить номер (POST)', 'POST '.$assignPath.' → '.$code, $code === 200 || $numberAfter !== $numberBefore || (bool)$hits,
                     $code === 200 ? 'запрос принят' : ($numberAfter !== $numberBefore ? 'номер изменён' : ($hits ? 'видно: '.implode(', ', $hits) : '')));
             }
-            $quickHidden = '/~sxx/cms/admin-cms-contract/quick?'.http_build_query(['ContractQuickForm' => ['cms_user_id' => $person->id]]);
-            $page('Короткая форма «Новый договор» клиента Б', $quickHidden);
-            $contractsOfHidden = (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract WHERE cms_user_id = :id', [':id' => (int)$person->id])->queryScalar();
-            [$code, $body] = $http($quickHidden, $token + ['ContractQuickForm' => ['cms_user_id' => $person->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]);
-            if ($isBrokenCode($code) || $code === 400) {
-                $broken('Короткая форма «Новый договор» клиента Б (POST)', 'POST '.$quickHidden.' → '.$code, 'запрос не ответил');
-            } else {
-                $made = (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract WHERE cms_user_id = :id', [':id' => (int)$person->id])->queryScalar() - $contractsOfHidden;
-                $hits = $found($body);
-                $report('Короткая форма «Новый договор» клиента Б (POST)', 'POST '.$quickHidden.' → '.$code, $made > 0 || (bool)$hits,
-                    $made > 0 ? 'договор скрытого клиента создан' : ($hits ? 'видно: '.implode(', ', $hits) : ''));
-            }
+            // Client Б himself is seen by the employee (his card opens) — only his deals, bills and contract are hidden:
+            // the short form may be opened for him, and must name nothing of those. The audit only reads here: a POST
+            // of the form would create a contract and spend a number of a kind of the stand (a hidden client, for
+            // whom nothing is created, is checked by contract-numbering-stand.php on its own records).
+            $page('Короткая форма «Новый договор» клиента Б (его чужие записи не названы)',
+                '/~sxx/cms/admin-cms-contract/quick?'.http_build_query(['ContractQuickForm' => ['cms_user_id' => $person->id]]));
             // The allowed company: the short and the full form with the hint of the next number of the kind.
             $page('Компания А: короткая форма «Новый договор» (подсказка номера)', '/~sxx/cms/admin-cms-contract/quick?'
                 .http_build_query(['ContractQuickForm' => ['cms_company_id' => $A->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]));
