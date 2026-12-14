@@ -214,6 +214,21 @@ class ContractGenerator
                     && $uses([$side.'.intro', $side.'.acting'])) {
                     $add($whose.' не указан род подписанта: в тексте будет «действующего на основании…».', false, $target, $id, 'signer_gender');
                 }
+                // The genitive is a copy of the nominative (the form puts it as a draft): a warning — «в лице Генеральный директор …».
+                $same = [];
+                foreach ([
+                    'signer_name_genitive' => ['signer_name', 'ФИО', [$side.'.signer_genitive', $side.'.intro']],
+                    'signer_position_genitive' => ['signer_position', 'должность', [$side.'.position_genitive', $side.'.intro']],
+                ] as $field => [$nominative, $label, $tags]) {
+                    if (!$empty($field) && $uses($tags)
+                        && mb_strtolower(trim((string)$requisites[$field])) === mb_strtolower(trim((string)($requisites[$nominative] ?? '')))) {
+                        $same[$field] = $label;
+                    }
+                }
+                if ($same) {
+                    $add($whose.' родительный падеж подписанта совпадает с именительным ('.implode(', ', $same).'): проверьте падеж — иначе в тексте будет «в лице '
+                        .trim(($requisites['signer_position_genitive'] ?? '').' '.($requisites['signer_name_genitive'] ?? '')).'».', false, $target, $id, array_key_first($same));
+                }
             }
             if ($empty('doc_emails') && ($side === ContractTags::SIDE_PARTY || $uses([$side.'.emails']))) {
                 $add($whose.' не указана почта для обмена документами.', false, $target, $id, 'doc_emails');

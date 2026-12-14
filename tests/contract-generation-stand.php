@@ -301,6 +301,18 @@ try {
     $stand->check($texts($generator->missing($fresh($contract), $v2, $admin), true) === [],
         'та же организация, но шаблон не использует подписанта в родительном падеже — не блокирует');
     $db->createCommand()->update('{{%cms_contractor}}', ['signer_name_genitive' => 'Орлова Олега Олеговича', 'doc_emails' => 'docs@generation.test'], ['id' => (int)$party->id])->execute();
+    // The genitive left as a copy of the nominative (the draft of the form): a warning naming the fields, never a block.
+    $sameLines = static fn(array $items): array => array_values(array_filter($items, static fn($item) => mb_strpos($item['text'], 'совпадает с именительным') !== false));
+    $stand->check($sameLines($generator->missing($fresh($contract), $v1, $admin)) === [], 'родительный падеж заполнен по-настоящему — предупреждения о совпадении нет');
+    $genitiveBefore = (new \yii\db\Query())->select(['signer_name_genitive', 'signer_position_genitive'])->from('{{%cms_contractor}}')->where(['id' => (int)$party->id])->one();
+    $db->createCommand()->update('{{%cms_contractor}}', ['signer_name_genitive' => new \yii\db\Expression('[[signer_name]]'), 'signer_position_genitive' => new \yii\db\Expression('[[signer_position]]')], ['id' => (int)$party->id])->execute();
+    $lines = $sameLines($generator->missing($fresh($contract), $v1, $admin));
+    $stand->check(count($lines) === 1 && !$lines[0]['blocking'] && mb_strpos($lines[0]['text'], 'ФИО, должность') !== false && mb_strpos($lines[0]['text'], 'ООО «Генерация»') !== false
+        && $lines[0]['target'] === ContractGenerator::TARGET_CONTRACTOR && (int)$lines[0]['id'] === (int)$party->id && $lines[0]['field'] === 'signer_name_genitive'
+        && $generator->blockingError($fresh($contract), $v1, $admin) === null,
+        'родительный падеж — копия именительного: предупреждение с полями и ссылкой на реквизиты контрагента, не блокирует');
+    $stand->check($sameLines($generator->missing($fresh($contract), $v2, $admin)) === [], 'шаблон без родительного падежа и фразы преамбулы — о совпадении не спрашивает');
+    $db->createCommand()->update('{{%cms_contractor}}', $genitiveBefore, ['id' => (int)$party->id])->execute();
 
     $ipContract = $stand->contract(['cms_company_id' => $ipCompany->id, 'contractor_id' => $ip->id, 'our_contractor_id' => $our->id, 'cms_contract_type_id' => $type->id,
         'number' => 'ИП-7', 'contract_date' => '2026-12-10', 'text_file' => false]);
