@@ -1050,8 +1050,16 @@ try {
         if ($contractA && \skeeks\cms\contract\ContractNumbering::ready()) {
             $closed('Договор: присвоить номер', '/~sxx/cms/admin-cms-contract/assign-number?pk='.$contractA->id, '');
             $assignPath = '/~sxx/cms/admin-cms-contract/assign-number?pk='.$contractA->id;
+            // The POST requests carry the token of the employee's own page: a refusal must be the one of the rule, not
+            // «Bad Request» of the form protection.
+            [, $tokenPage] = $http('/~sxx/cms/admin-cms-contract/index');
+            preg_match('~<meta name="csrf-param" content="([^"]+)">\s*<meta name="csrf-token" content="([^"]+)">~', $tokenPage, $csrf);
+            $token = [($csrf[1] ?? '_csrf') => ($csrf[2] ?? '')];
+            if (empty($csrf[2])) {
+                $broken('Договор: присвоить номер (POST)', 'GET /~sxx/cms/admin-cms-contract/index', 'нет токена формы: запросы POST не проверены');
+            }
             $numberBefore = (string)$db->createCommand('SELECT number FROM cms_contract WHERE id = :id', [':id' => (int)$contractA->id])->queryScalar();
-            [$code, $body] = $http($assignPath, ['x' => 1]);
+            [$code, $body] = $http($assignPath, $token + ['x' => 1]);
             if ($isBrokenCode($code)) {
                 $broken('Договор: присвоить номер (POST)', 'POST '.$assignPath.' → '.$code, 'запрос не ответил');
             } else {
@@ -1063,8 +1071,8 @@ try {
             $quickHidden = '/~sxx/cms/admin-cms-contract/quick?'.http_build_query(['ContractQuickForm' => ['cms_user_id' => $person->id]]);
             $page('Короткая форма «Новый договор» клиента Б', $quickHidden);
             $contractsOfHidden = (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract WHERE cms_user_id = :id', [':id' => (int)$person->id])->queryScalar();
-            [$code, $body] = $http($quickHidden, ['ContractQuickForm' => ['cms_user_id' => $person->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]);
-            if ($isBrokenCode($code)) {
+            [$code, $body] = $http($quickHidden, $token + ['ContractQuickForm' => ['cms_user_id' => $person->id, 'cms_contract_type_id' => (int)$contractA->cms_contract_type_id]]);
+            if ($isBrokenCode($code) || $code === 400) {
                 $broken('Короткая форма «Новый договор» клиента Б (POST)', 'POST '.$quickHidden.' → '.$code, 'запрос не ответил');
             } else {
                 $made = (int)$db->createCommand('SELECT COUNT(*) FROM cms_contract WHERE cms_user_id = :id', [':id' => (int)$person->id])->queryScalar() - $contractsOfHidden;
