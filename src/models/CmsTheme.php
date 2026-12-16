@@ -14,6 +14,7 @@ use skeeks\cms\models\behaviors\HasStorageFile;
 use skeeks\cms\models\behaviors\Serialize;
 use skeeks\modules\cms\user\models\User;
 use Yii;
+use yii\base\Exception;
 use yii\helpers\ArrayHelper;
 
 /**
@@ -194,6 +195,133 @@ class CmsTheme extends ActiveRecord
         return $this->cmsImage ? $this->cmsImage->src : $this->objectTheme->descriptor->image;
     }
 
+
+    /**
+     * Тема описана в конфигурации приложения (view->themes) и разрешена для сайта этой записи (site_ids).
+     * @return bool
+     */
+    public function isAvailableForSite()
+    {
+        $view = \Yii::$app->has('view') ? \Yii::$app->view : null;
+        if (!$view || !$view->hasProperty('themes')) {
+            return false;
+        }
+        $themeData = ArrayHelper::getValue((array)$view->themes, $this->code);
+        if (!$themeData) {
+            return false;
+        }
+        $siteIds = array_map('intval', (array)ArrayHelper::getValue($themeData, 'site_ids'));
+        return !$siteIds || in_array((int)$this->cms_site_id, $siteIds, true);
+    }
+
+    /**
+     * Активная тема сайта.
+     * @param int $cmsSiteId
+     * @return static|null
+     */
+    public static function findActiveForSite($cmsSiteId)
+    {
+        return static::find()
+            ->andWhere(['cms_site_id' => (int)$cmsSiteId, 'is_active' => 1])
+            ->orderBy(['id' => SORT_ASC])
+            ->one();
+    }
+
+    /**
+     * Делает тему единственной активной темой её сайта (то же, что «Включить» в разделе «Дизайн сайта»).
+     *
+     * Настройки (config) хранятся у каждой темы отдельно и при смене темы сами не переносятся.
+     * $copyConfig переносит сохранённые настройки прежней активной темы в эту:
+     * false — не переносить; true — все ключи, которые принимает форма настроек этой темы; array — только эти ключи.
+     * Переносимые значения проверяются формой настроек этой темы; при ошибке ничего не сохраняется.
+     *
+     * @param bool|string[] $copyConfig
+     * @param bool          $dryRun только посчитать результат, ничего не сохраняя
+     * @return array previous (CmsTheme|null), changed (bool), copied (ключи), skipped (ключ => причина: not_set|not_supported)
+     * @throws Exception
+     */
+    public function activate($copyConfig = false, $dryRun = false)
+    {
+        if ($this->isNewRecord) {
+            throw new Exception('Тема ещё не сохранена.');
+        }
+        if (!$this->isAvailableForSite()) {
+            throw new Exception("Тема «{$this->code}» недоступна для сайта #{$this->cms_site_id}.");
+        }
+
+        $previous = static::findActiveForSite($this->cms_site_id);
+        $otherActive = (int)static::find()
+            ->andWhere(['cms_site_id' => $this->cms_site_id, 'is_active' => 1])
+            ->andWhere(['!=', 'id', $this->id])
+            ->count();
+        $alreadyActive = (int)$this->is_active === 1 && $otherActive === 0;
+
+        $copied = [];
+        $skipped = [];
+        $values = [];
+        $source = $previous && (int)$previous->id !== (int)$this->id ? $previous : null;
+        if ($copyConfig && $source) {
+            $sourceConfig = (array)$source->config;
+            $keys = is_array($copyConfig) ? array_values(array_unique(array_map('strval', $copyConfig))) : array_keys($sourceConfig);
+
+            $object = $this->objectTheme;
+            $model = $object ? $object->configFormModel : null;
+            if (!$model) {
+                throw new Exception("Тема «{$this->code}» не принимает настройки.");
+            }
+            $allowed = $model->safeAttributes();
+            foreach ($keys as $key) {
+                if (!array_key_exists($key, $sourceConfig)) {
+                    $skipped[$key] = 'not_set';
+                } elseif (!in_array($key, $allowed, true)) {
+                    $skipped[$key] = 'not_supported';
+                } else {
+                    $values[$key] = $sourceConfig[$key];
+                }
+            }
+            if ($values) {
+                $model->setAttributes($values);
+                if (!$model->validate(array_keys($values))) {
+                    $errors = [];
+                    foreach ($model->getFirstErrors() as $attribute => $error) {
+                        $errors[] = $attribute.': '.$error;
+                    }
+                    throw new Exception('Настройки прежней темы не подходят этой теме: '.implode('; ', $errors));
+                }
+                $values = $model->getAttributes(array_keys($values));
+                $copied = array_keys($values);
+            }
+        }
+
+        $result = [
+            'previous' => $previous,
+            'changed'  => !$alreadyActive || (bool)$copied,
+            'copied'   => $copied,
+            'skipped'  => $skipped,
+        ];
+        if ($dryRun || !$result['changed']) {
+            return $result;
+        }
+
+        $transaction = static::getDb()->beginTransaction();
+        try {
+            static::updateAll(['is_active' => null], ['and', ['cms_site_id' => $this->cms_site_id], ['!=', 'id', $this->id]]);
+            if ($values) {
+                $this->config = array_merge((array)$this->config, $values);
+            }
+            $this->is_active = 1;
+            // save() сбрасывает кеш таблицы (HasTableCache), по нему View выбирает тему сайта.
+            if (!$this->save()) {
+                throw new Exception('Не удалось включить тему: '.print_r($this->errors, true));
+            }
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            throw $e;
+        }
+
+        return $result;
+    }
 
     /**
      * @param Theme $theme
