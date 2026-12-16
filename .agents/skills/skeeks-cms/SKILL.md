@@ -94,7 +94,8 @@ Stable fast operations:
   `form.submissions`, optionally with `-FormId` and `-Status`;
 - `product.resolve`, with an exact `-Id`, `-Code`, `-BrandSku` or `-Barcode`;
 - `store-product.resolve`, with `-Id` or a store plus product/external id;
-- `tool.call -ToolName <name> -ArgumentsBase64 <json-base64>`.
+- `tool.call -ToolName <name> -ArgumentsBase64 <json-base64>` (small
+  arguments only; for large ones use `skeeks-rest.ps1 -ArgumentsPath`, below).
 
 These operations execute the known tool immediately. Do not preflight `/tools`.
 If the direct call fails because the tool is unknown or its arguments changed,
@@ -171,8 +172,11 @@ to offer what and prepare personal letters with a КП or Презентация
 first. In short: overview and history (`cms_crm_*`), letters and "may we
 write" (`cms_comm_*`), offers (`cms_proposal_*`); then
 `cms_comm_draft_create` or a draft campaign — a dry run without `confirm`,
-the person agrees, then `confirm=true`. AI never sends letters or launches
-campaigns: employees do it in the CRM.
+the person agrees, then `confirm=true`. Sending one letter through the API
+is a separate step that needs the person's explicit order for that letter:
+`cms_comm_draft_check` → show → `cms_comm_draft_send` with the
+`check_token`, a new `idempotency_key` and `confirm=true` →
+`cms_comm_send_status`. Campaigns are launched only by employees.
 
 For an unfamiliar tool, use the lower-level client:
 
@@ -182,6 +186,21 @@ $rest = '<cms-mcp-dir>\scripts\skeeks-rest.ps1'
 $json = '{"group_by":"status"}'
 $arguments = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
 & $powershell -NoProfile -ExecutionPolicy Bypass -File $rest -Site 'example.com' -Action execute -ToolName 'cms_company_stats' -ArgumentsBase64 $arguments
+```
+
+For large arguments — HTML pages (`description_full`), theme settings
+(`css_code`, `header_custom_html`), base64 file uploads — write the JSON to a
+UTF-8 file and pass `-ArgumentsPath <file>` instead. Windows limits a command
+line to about 32 KB, so a long `-ArgumentsBase64` or `-ArgumentsJson` fails
+("Argument list too long" or a truncated call). Pass exactly one of the three
+argument options. Only `skeeks-rest.ps1` accepts `-ArgumentsPath`; the fast
+`skeeks-api.ps1 tool.call` takes only `-ArgumentsBase64`. Keep the file outside
+the project (scratch or task materials) and never put credentials in it.
+
+```powershell
+$argsFile = Join-Path $env:TEMP 'tree-update.json'
+[IO.File]::WriteAllText($argsFile, '{"id":1,"attributes":{"description_full":"<section>…</section>"}}', (New-Object Text.UTF8Encoding($false)))
+& $powershell -NoProfile -ExecutionPolicy Bypass -File $rest -Site 'example.com' -Action execute -ToolName 'cms_tree_update' -ArgumentsPath $argsFile
 ```
 
 The REST client handles DPAPI, access-token refresh, refresh-token rotation,
@@ -228,8 +247,13 @@ for diagnostics. Common expanded families include:
   `cms.site.read` / `cms.site.write`;
 - `cms_crm_history_get`: `cms.activity.read`; `cms_crm_client_overview_*`:
   `cms.company.read`;
-- `cms_comm_*` and `cms_proposal_*` reads: `cms.communication.read`;
-  `cms_comm_draft_create` and `cms_comm_campaign_*`: `cms.communication.send`.
+- `cms_comm_*` and `cms_proposal_*` reads and `cms_comm_send_status`:
+  `cms.communication.read`; `cms_comm_draft_create`, `cms_comm_draft_check`,
+  `cms_comm_campaign_*`, `cms_comm_topic_create/update`:
+  `cms.communication.write`; `cms_comm_draft_send`:
+  `cms.communication.mail_send` (granted separately, never implied by
+  preparing); `cms_proposal_presentation_create/update`: `cms.proposal.write`.
+  `cms.communication.send` is SMS and calls only.
 
 Do not repeat forced authorization when the required methods are already in the
 authorized catalog. A schema change with the same scopes only requires the

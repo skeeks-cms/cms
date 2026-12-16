@@ -51,12 +51,23 @@ or claim the root cause is known without investigating it.
   `cms_comm_mailing_check`, `cms_comm_contact_state_get`: mailbox access,
   mailing topics and subscription checks (`cms.communication.read`).
 - `cms_proposal_list`, `cms_proposal_get`, `cms_proposal_library_get`: offers,
-  ready presentations and templates (`cms.communication.read`).
-- `cms_comm_draft_create`, `cms_comm_campaign_create`,
-  `cms_comm_campaign_recipient_add`: prepare drafts (`cms.communication.send`).
-  This scope does not provide a campaign launch tool. Follow
+  ready presentations and templates (`cms.communication.read`);
+  `cms_proposal_presentation_create`, `cms_proposal_presentation_update`:
+  presentations (`cms.proposal.write`).
+- `cms_comm_draft_create`, `cms_comm_draft_get`, `cms_comm_draft_update`,
+  `cms_comm_draft_attachment_add`, `cms_comm_draft_attachment_remove`,
+  `cms_comm_draft_check`, `cms_comm_campaign_create`,
+  `cms_comm_campaign_recipient_add`, `cms_comm_topic_create`,
+  `cms_comm_topic_update`: prepare (`cms.communication.write`; topics need the
+  administrator role). `cms_comm_draft_send`: send a checked draft
+  (`cms.communication.mail_send`, a separate grant); `cms_comm_send_status`:
+  the result (`cms.communication.read`). No tool launches a campaign. Follow
   [crm-clients-and-offers.md](crm-clients-and-offers.md) for dry runs,
-  confirmations, per-recipient refusals and employee sending.
+  confirmations, per-recipient refusals, sending and unknown results.
+- Tokens issued before 24.10.2026 lack `cms.communication.write`,
+  `cms.communication.mail_send` and `cms.proposal.write`: the tools are absent
+  from the catalog until the user logs in again (`-ForceAuthorization`).
+  Request that only when the person wants those actions.
 - `cms_theme_update`: `cms.theme.write`;
   `cms_component_settings_update`: `cms.settings.write`.
 
