@@ -76,7 +76,7 @@ class WidgetRenderable extends Widget
     public function rules()
     {
         return ArrayHelper::merge(parent::rules(), [
-            [['viewFile'], 'string'],
+            [['viewFile'], \skeeks\cms\validators\ViewNameValidator::class],
 
             [['is_cache'], 'boolean'],
             [['cache_duration'], 'integer'],
@@ -178,7 +178,8 @@ class WidgetRenderable extends Widget
 
             if ($this->viewFile) {
                 try {
-                    $result = $this->render($this->viewFile, ArrayHelper::merge($this->params, [
+                    $template = \skeeks\cms\validators\ViewNameValidator::forRender($this->viewFile);
+                    $result = $this->render($template, ArrayHelper::merge($this->params, [
                         'widget' => $this,
                     ]));
                 } catch (\Throwable $e) {

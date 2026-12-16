@@ -112,6 +112,7 @@ class CmsTreeType extends Core
             ], 'default', 'value' => null],
             [['description'], 'string'],
             [['name', 'view_file'], 'string', 'max' => 255],
+            ['view_file', \skeeks\cms\validators\ViewNameValidator::class],
             [['code'], 'string', 'max' => 50],
             [['name_meny', 'name_one'], 'string', 'max' => 100],
             [['code'], 'unique'],

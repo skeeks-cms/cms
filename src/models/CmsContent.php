@@ -234,6 +234,7 @@ class CmsContent extends Core
             [['meta_description_template'], 'string'],
             [['meta_keywords_template'], 'string'],
             [['name', 'view_file'], 'string', 'max' => 255],
+            ['view_file', \skeeks\cms\validators\ViewNameValidator::class],
             [['code'], 'string', 'max' => 50],
             [['code'], 'unique'],
 

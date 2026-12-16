@@ -114,7 +114,7 @@ class TreeController extends Controller
 
         $this->_initStandartMetaData();
 
-        return $this->render($viewFile, [
+        return $this->render(\skeeks\cms\validators\ViewNameValidator::forRender($viewFile), [
             'model' => $this->model
         ]);
     }

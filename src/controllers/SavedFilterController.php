@@ -110,7 +110,10 @@ class SavedFilterController extends Controller
             }
         }
 
-        $viewFile = "@app/views/modules/cms/tree/" . $viewFile;
+        $viewFile = \skeeks\cms\validators\ViewNameValidator::forRender($viewFile);
+        if ($viewFile[0] !== '@') {
+            $viewFile = '@app/views/modules/cms/tree/' . $viewFile;
+        }
 
         $this->_initStandartMetaData();
 

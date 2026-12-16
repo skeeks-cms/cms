@@ -534,6 +534,7 @@ class Tree extends ActiveRecord
             ['description_short_type', 'default', 'value' => "text"],
             ['description_full_type', 'default', 'value' => "text"],
             ['view_file', 'string', 'max' => 128],
+            ['view_file', \skeeks\cms\validators\ViewNameValidator::class],
 
             [['image_id', 'image_full_id'], 'safe'],
             [
