@@ -25,7 +25,7 @@
     "minimum-stability": "dev",
     "prefer-stable": true,
     "require": {
-        "php": "^7.4|^8.0",
+        "php": "^8.1",
 
         "yiisoft/yii2": "^2.0.52 || dev-master@dev",
         "yiisoft/yii2-jui": "^2.0.7",
@@ -70,7 +70,7 @@
         "kartik-v/yii2-widget-colorinput": "^1.0.5",
         "kartik-v/yii2-widget-select2": "^2.2",
 
-        "giggsey/libphonenumber-for-php": "^8.10.8",
+        "giggsey/libphonenumber-for-php": "^9.0.46",
 
         "paulzi/yii2-auto-tree": "^1.1.0",
         "paulzi/yii2-adjacency-list": "^2.2.0",
