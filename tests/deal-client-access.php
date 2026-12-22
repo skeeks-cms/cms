@@ -214,5 +214,35 @@ namespace {
     $check('type 2 without settings', $da->typeOpenLevels(2), null);
     $agree('restored');
 
-    echo "OK: levels as grant ∩ deal/type openness, company-wide and deal grants, owner of a personal deal, contacts without grants, package areas, lists without duplicates, recipients, client task visibility (internal and company-only tasks hidden, comment level), explain() = levels() with origins, openInfo, saving type and deal openness\n";
+    // Resources: one that belongs to its deal for good is not moved, the provider is not asked; others move as before.
+    $provider = new class implements \skeeks\cms\deal\DealResourceProviderInterface {
+        public $links = [1 => 10, 2 => 10];
+        public function label(): string { return 'Ресурс'; }
+        public function findByDeal(\skeeks\cms\models\CmsDeal $deal): array { return array_map([$this, 'findOne'], array_keys($this->links, (int)$deal->id)); }
+        public function findOne(int $id): ?\skeeks\cms\deal\DealResource
+        {
+            // An older provider says nothing: its resource moves.
+            return isset($this->links[$id]) ? new \skeeks\cms\deal\DealResource(['id' => $id, 'title' => 'р'.$id, 'dealId' => $this->links[$id]] + ($id === 2 ? ['isMovable' => false] : [])) : null;
+        }
+        public function move(int $id, \skeeks\cms\models\CmsDeal $toDeal): void { $this->links[$id] = (int)$toDeal->id; }
+    };
+    $da->resourceProviders = ['thing' => static function () use ($provider) { return $provider; }];
+    $check('resources say whether they move', array_map(function ($r) { return $r->isMovable; }, $da->resources($deal(10))), [true, false]);
+    $refused = '';
+    try {
+        $da->moveResource('thing', 2, $deal(11));
+    } catch (\yii\base\UserException $e) {
+        $refused = $e->getMessage();
+    }
+    $check('a resource that does not move', [$refused, $provider->links[2]], ['Ресурс «р2» не переносится в другую услугу.', 10]);
+    $db->createCommand('CREATE TABLE cms_deal_item (id INTEGER PRIMARY KEY, cms_deal_id INTEGER, resource_type TEXT, resource_id INTEGER)')->execute();
+    foreach (['cms_task' => ['deal_resource_type TEXT', 'deal_resource_id INTEGER'], 'cms_company' => ['name TEXT']] as $table => $columns) {
+        foreach ($columns as $column) {
+            $db->createCommand("ALTER TABLE $table ADD COLUMN $column")->execute();
+        }
+    }
+    $db->getSchema()->refresh();
+    $check('an ordinary resource moves', [(int)$da->moveResource('thing', 1, $deal(11))->dealId, $provider->links[1]], [11, 11]);
+
+    echo "OK: levels as grant ∩ deal/type openness, company-wide and deal grants, owner of a personal deal, contacts without grants, package areas, lists without duplicates, recipients, client task visibility (internal and company-only tasks hidden, comment level), explain() = levels() with origins, openInfo, saving type and deal openness, resources that move and that do not\n";
 }

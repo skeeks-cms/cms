@@ -236,7 +236,7 @@ $levelText = static function (string $area, int $level) use ($dealAccess): strin
                             <?php endif; ?>
                         </div>
                     </div>
-                    <?php if ($canEdit) : ?>
+                    <?php if ($canEdit && $resource->isMovable) : ?>
                         <?= $button('Перенести в другую услугу', ['/cms/admin-cms-deal/move-resource', 'pk' => $model->id, 'type' => $resource->type, 'id' => $resource->id], 'forward'); ?>
                     <?php endif; ?>
                 </div>

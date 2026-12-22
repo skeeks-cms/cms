@@ -121,6 +121,10 @@ JS
             ],
         ];
 
+        if (CmsDealType::hasCodeColumn()) {
+            $fields[] = 'code';
+        }
+
         //"Сделка как услуга": the areas a deal of this type may open to the client.
         if (\Yii::$app->has('dealAccess') && \skeeks\cms\models\queries\CmsDealQuery::dealAccessReady()) {
             /** @var CmsDealType $model */

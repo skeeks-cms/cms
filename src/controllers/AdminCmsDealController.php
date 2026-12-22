@@ -713,7 +713,7 @@ class AdminCmsDealController extends BackendModelStandartController
     }
 
     /**
-     * The resource of this deal named by ?type=&id= (move-resource).
+     * The resource of this deal named by ?type=&id= (move-resource); null for one that does not move.
      */
     public function movedResource(): ?\skeeks\cms\deal\DealResource
     {
@@ -723,7 +723,7 @@ class AdminCmsDealController extends BackendModelStandartController
             return null;
         }
         $resource = \Yii::$app->get('dealAccess')->resource($type, $id);
-        return $resource && (int)$resource->dealId === (int)$this->model->id ? $resource : null;
+        return $resource && $resource->isMovable && (int)$resource->dealId === (int)$this->model->id ? $resource : null;
     }
 
     /**

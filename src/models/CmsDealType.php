@@ -11,6 +11,7 @@ use yii\helpers\ArrayHelper;
  * @property int       $created_at
  * @property int       $updated_at
  * @property string    $name
+ * @property string|null $code        the constant code a package finds its type by ({@see findByCode()})
  * @property string    $description
  * @property string    $period
  * @property int       $is_periodic Конечная или периодичная услуга?
@@ -47,6 +48,25 @@ class CmsDealType extends ActiveRecord
     public function getPeriodAsText()
     {
         return (string)ArrayHelper::getValue(self::optionsForPeriod(), $this->period);
+    }
+
+    /**
+     * The table has the column `code` (shared code may run before its migration).
+     */
+    public static function hasCodeColumn(): bool
+    {
+        $schema = static::getTableSchema();
+
+        return $schema !== null && $schema->getColumn('code') !== null;
+    }
+
+    /**
+     * The type with this code: a package finds the type of its service by the
+     * code, the name belongs to the people of the site and may be changed.
+     */
+    public static function findByCode(string $code): ?self
+    {
+        return $code !== '' && static::hasCodeColumn() ? static::findOne(['code' => $code]) : null;
     }
 
     static public function optionsForPeriod()
@@ -95,7 +115,13 @@ class CmsDealType extends ActiveRecord
                 },
             ],
 
-        ]);
+        ], static::hasCodeColumn() ? [
+            [['code'], 'trim'],
+            [['code'], 'default', 'value' => null],
+            [['code'], 'string', 'max' => 64],
+            [['code'], 'match', 'pattern' => '/^[a-z][a-z0-9_-]*$/D', 'message' => 'Код — латинские строчные буквы, цифры, «-» и «_», начинается с буквы.'],
+            [['code'], 'unique', 'message' => 'Тип услуги с таким кодом уже есть.'],
+        ] : []);
     }
     /**
      * {@inheritdoc}
@@ -106,6 +132,7 @@ class CmsDealType extends ActiveRecord
             'is_periodic' => 'Периодическая услуга?',
             'period'      => 'Период',
             'name'        => 'Название',
+            'code'        => 'Код',
             'description' => 'Комментарий',
             'clientAreasCustom' => 'Настроить, что можно открыть клиенту',
         ]);
@@ -118,6 +145,7 @@ class CmsDealType extends ActiveRecord
         return ArrayHelper::merge(parent::attributeHints(), [
             'is_periodic' => 'Услуги бывают разовые или постоянные',
             'period'      => 'Период действия услуги',
+            'code'        => 'Необязательно. По коду свой тип услуги находят модули CMS: название можно менять, код — нет. У обычных типов оставьте пустым.',
             'clientAreasCustom' => 'Без настройки клиенту можно открыть задачи, отчёты, документы, счета и управление услугой, а возможности дополнительных модулей закрыты. Услуга может только сузить то, что разрешено здесь.',
         ]);
     }

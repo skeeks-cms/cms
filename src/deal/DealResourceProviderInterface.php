@@ -34,7 +34,8 @@ interface DealResourceProviderInterface
 
     /**
      * Moves the resource into the deal. Called inside a transaction by
-     * DealAccess::moveResource(), which writes the history.
+     * DealAccess::moveResource(), which writes the history. Never called for
+     * a resource answered with DealResource::$isMovable = false.
      *
      * @throws \yii\base\UserException when the package refuses the move
      */

@@ -35,6 +35,12 @@ class DealResource extends BaseObject
      */
     public $clientUrl;
 
+    /**
+     * @var bool the resource may move to another deal. A provider whose resource belongs to its deal for good
+     * (a balance, a journal of this deal) answers false: the card offers no move and DealAccess::moveResource() refuses
+     */
+    public $isMovable = true;
+
     /** @var string|null optional state for the card: «Работает», «Истекает 12.11» */
     public $status;
 }

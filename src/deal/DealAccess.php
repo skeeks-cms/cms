@@ -722,6 +722,9 @@ class DealAccess extends Component
         if ((int)$resource->dealId === (int)$toDeal->id) {
             return $resource;
         }
+        if (!$resource->isMovable) {
+            throw new \yii\base\UserException($provider->label().' «'.$resource->title.'» не переносится в другую услугу.');
+        }
 
         $fromDeal = $resource->dealId ? CmsDeal::findOne((int)$resource->dealId) : null;
         $transaction = CmsDeal::getDb()->beginTransaction();
