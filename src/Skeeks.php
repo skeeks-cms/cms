@@ -190,7 +190,7 @@ class Skeeks extends Component implements BootstrapInterface
                         unset($data['w']);
                         $wClass = str_replace("-", '\\', $wClass);
                         if (class_exists($wClass)) {
-                            return $wClass::widget($data);
+                            return self::textWidget($wClass, $data);
                         } else {
                             return $wClass;
                         }
@@ -717,6 +717,26 @@ class Skeeks extends Component implements BootstrapInterface
     {
         $this->_site = $cmsSite;
         return $this;
+    }
+
+    /**
+     * Widget from [sx]...[/sx] markup. Its parameters are page text, not code,
+     * so a template name is limited in the same way as a stored setting.
+     *
+     * @param string $class
+     * @param array  $config
+     * @return string
+     */
+    public static function textWidget($class, array $config)
+    {
+        if (isset($config['viewFile'])
+            && is_a($class, \skeeks\cms\base\WidgetRenderable::class, true)
+            && !\skeeks\cms\validators\ViewNameValidator::isSettingsName($config['viewFile'])) {
+            \Yii::warning('Template is not allowed in page markup: '.$class, __METHOD__);
+            return \Yii::t('skeeks/cms', 'Не удалось загрузить блок. Попробуйте обновить страницу позже.');
+        }
+
+        return $class::widget($config);
     }
 
     /**

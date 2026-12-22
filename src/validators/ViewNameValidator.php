@@ -21,6 +21,11 @@ final class ViewNameValidator extends Validator
             && preg_match('~\A(?:@app/views/)?[\p{L}\p{N}_-]+(?:/[\p{L}\p{N}_-]+)*(?:\.php)?\z~u', $value) === 1;
     }
 
+    public static function isSettingsName($value): bool
+    {
+        return self::accepts($value);
+    }
+
     protected function validateValue($value)
     {
         return self::accepts($value) ? null : [self::MESSAGE, []];
@@ -34,5 +39,19 @@ final class ViewNameValidator extends Validator
         }
 
         return substr($value, -4) === '.php' ? $value : $value . '.php';
+    }
+
+    /**
+     * Template assigned by PHP code: additionally allows another alias, e.g. a package's own views.
+     * Paths under @app keep the settings rule, because themes append setting values to them.
+     */
+    public static function forCode($value): string
+    {
+        if (is_string($value)
+            && preg_match('~\A@(?!app/)[\p{L}\p{N}_-]+(?:/[\p{L}\p{N}_-]+)+(?:\.php)?\z~u', $value) === 1) {
+            return substr($value, -4) === '.php' ? $value : $value . '.php';
+        }
+
+        return self::forRender($value);
     }
 }

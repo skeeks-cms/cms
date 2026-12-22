@@ -53,6 +53,25 @@ class WidgetRenderable extends Widget
      */
     public $params = [];
 
+    /**
+     * @var mixed Template received by mass assignment (stored settings, forms, API), not from code
+     */
+    private $_settingsViewFile = null;
+
+    /**
+     * Stored settings and forms arrive here; configuration and property assignment in code do not.
+     * A value equal to the one already chosen by code stays trusted.
+     */
+    public function setAttributes($values, $safeOnly = true)
+    {
+        $before = $this->viewFile;
+        parent::setAttributes($values, $safeOnly);
+
+        if ($this->viewFile !== $before) {
+            $this->_settingsViewFile = $this->viewFile;
+        }
+    }
+
 
     public function attributeLabels()
     {
@@ -178,7 +197,9 @@ class WidgetRenderable extends Widget
 
             if ($this->viewFile) {
                 try {
-                    $template = \skeeks\cms\validators\ViewNameValidator::forRender($this->viewFile);
+                    $template = $this->viewFile === $this->_settingsViewFile
+                        ? \skeeks\cms\validators\ViewNameValidator::forRender($this->viewFile)
+                        : \skeeks\cms\validators\ViewNameValidator::forCode($this->viewFile);
                     $result = $this->render($template, ArrayHelper::merge($this->params, [
                         'widget' => $this,
                     ]));
