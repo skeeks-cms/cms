@@ -9,6 +9,7 @@
 namespace skeeks\cms;
 
 use skeeks\cms\backend\BackendComponent;
+use skeeks\cms\helpers\TextWidgetMarkup;
 use skeeks\cms\log\CmsLogRendererInterface;
 use skeeks\cms\models\CmsCompany;
 use skeeks\cms\models\CmsCompanyAddress;
@@ -85,6 +86,27 @@ class Skeeks extends Component implements BootstrapInterface
         CmsLog::LOG_TYPE_INSERT => 'Создание',
     ];
 
+    /**
+     * Widgets available in page markup [sx]w=<code>&<param>=<value>[/sx].
+     * Visitors can type the markup too: list only a widget that is safe for everyone to see, and only
+     * parameters that are safe with any value of the given format (a regular expression with \A and \z).
+     *
+     * @var array [code => ['class' => ..., 'params' => [name => regular expression]]]
+     */
+    public $textWidgets = [
+        'form' => [
+            'class'  => FormWidget::class,
+            'params' => [
+                'form_id'        => '~\A\d{1,10}\z~',
+                'form_code'      => '~\A[\w-]{1,255}\z~',
+                'viewFile'       => '~\A[\w-]{1,100}\z~',
+                'btnSubmit'      => '~\A[\p{L}\p{N} .,!?-]{1,100}\z~u',
+                'btnSubmitClass' => '~\A[\w -]{1,255}\z~',
+                'namespace'      => '~\A[\w.-]{1,100}\z~',
+            ],
+        ],
+    ];
+
     public function bootstrap($application)
     {
         // "Создание из источника" (?source=<type>:<id>) in every standard create window.
@@ -147,64 +169,12 @@ class Skeeks extends Component implements BootstrapInterface
 
         Event::on(View::class, View::EVENT_AFTER_RENDER, function (Event $event) {
 
-            /*<!--форма обратная связь-->
-            [sx]w=skeeks-modules-cms-form2-cmsWidgets-form2-FormWidget&form_id=2[/sx]*/
-
             if (BackendComponent::getCurrent()) {
-                return false;
+                return;
             }
 
-            $content = $event->output;
-
-            if (strpos($content, "[sx]") !== false) {
-
-                $search = array(
-                        '/\[sx\](.*?)\[\/sx\]/is',
-                        );
-
-                $replace = array(
-                        '<strong>$1</strong>',
-                        );
-
-                /*$content = preg_replace ($search, $replace, $content);*/
-
-                $content = preg_replace_callback ($search, function ($matches) {
-                    $string = $matches[0];
-                    $string = str_replace("[sx]", "", $string);
-                    $string = str_replace("[/sx]", "", $string);
-                    $string = html_entity_decode($string);
-                    $data = [];
-                    parse_str($string, $data);
-                    
-                    $wClass = ArrayHelper::getValue($data, "w");
-                    if ($wClass == 'form') {
-                        $wClass = FormWidget::class;
-                    }
-                    
-                    if (!isset($data['namespace'])) {
-                        $data['namespace'] = md5($string);
-                    }
-                    
-                    if ($wClass) {
-                        $wClass = "\\" . $wClass;
-                        unset($data['w']);
-                        $wClass = str_replace("-", '\\', $wClass);
-                        if (class_exists($wClass)) {
-                            return self::textWidget($wClass, $data);
-                        } else {
-                            return $wClass;
-                        }
-
-                    }
-                    return "";
-
-                }, $content);
-
-                $event->output = $content;
-
-            }
-
-
+            // [sx]w=form&form_id=2[/sx]
+            $event->output = TextWidgetMarkup::render((string)$event->output, $this->textWidgets);
         });
         // П2д: a presentation or a КП sent from a deal of «Исходящие продажи» and its first view move the deal.
         \skeeks\cms\crm\OutboundSales::subscribe();
