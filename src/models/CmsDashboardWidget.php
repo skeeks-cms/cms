@@ -104,7 +104,7 @@ class CmsDashboardWidget extends \skeeks\cms\models\Core
         if ($this->component) {
             if (class_exists($this->component)) {
                 /**
-                 * @var $component AdminDashboardWidget
+                 * @var AdminDashboardWidget $component
                  */
                 $component = \Yii::createObject($this->component);
                 $component->load($this->component_settings, "");

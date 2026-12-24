@@ -99,7 +99,7 @@ class UpdateController extends Controller
         $this->stdout("Content elements found: {$count}\n", Console::BOLD);
 
         /**
-         * @var $element CmsContentElement
+         * @var CmsContentElement $element
          */
         foreach (CmsContentElement::find()
                      //->orderBy(['id' => SORT_ASC])

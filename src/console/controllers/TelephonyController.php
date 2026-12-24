@@ -50,7 +50,7 @@ class TelephonyController extends Controller
         $this->stdout("Записей: {$count}\n");
 
         /**
-         * @var $call CmsTelephonyCall
+         * @var CmsTelephonyCall $call
          */
         foreach ($q->each(100) as $call)
         {

@@ -73,7 +73,7 @@ class PasswordResetRequestFormEmailOrLogin extends Model
      */
     public function sendEmail()
     {
-        /* @var $user \common\models\User */
+        /** @var \common\models\User $user */
         $identityClassName = \Yii::$app->user->identityClass;
 
         $user = $identityClassName::findByUsernameOrEmail($this->identifier);

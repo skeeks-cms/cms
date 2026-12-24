@@ -161,7 +161,7 @@ class GridView extends \yii\grid\GridView
                                     //'multiple'        => true,
                                     'on beforeRender' => function ($e) {
                                         /**
-                                         * @var $widgetField WidgetField
+                                         * @var WidgetField $widgetField
                                          */
                                         $widgetField = $e->sender;
 
@@ -344,13 +344,13 @@ class GridView extends \yii\grid\GridView
                 $provider = $this->dataProvider;
 
                 if ($provider instanceof ActiveDataProvider && $provider->query instanceof ActiveQueryInterface) {
-                    /* @var $model Model */
+                    /** @var Model $model */
                     $model = new $provider->query->modelClass;
                     $label = $model->getAttributeLabel($attribute);
                 } else {
                     $models = $provider->getModels();
                     if (($model = reset($models)) instanceof Model) {
-                        /* @var $model Model */
+                        /** @var Model $model */
                         $label = $model->getAttributeLabel($attribute);
                     } else {
                         $label = Inflector::camel2words($attribute);
@@ -490,7 +490,7 @@ class GridView extends \yii\grid\GridView
             $out = fopen('php://output', 'w');
 
             foreach ($this->columns as $column) {
-                /* @var $column DataColumn */
+                /** @var DataColumn $column */
                 $cells[] = iconv("UTF-8", "windows-1251//IGNORE", (string)strip_tags((string)$column->renderHeaderCell()));
             }
 
@@ -679,7 +679,7 @@ JS
         $models = $dataProvider->getModels();
 
         /**
-         * @var $model ActiveQuery
+         * @var ActiveQuery $model
          */
         $model = reset($models);
 

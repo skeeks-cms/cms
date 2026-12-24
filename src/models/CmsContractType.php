@@ -24,6 +24,7 @@ use yii\helpers\ArrayHelper;
  * @property int|null    $prolong_months
  * @property int|null    $notice_days     a refusal of prolongation is declared this many days before the end
  * @property int|null    $remind_days     remind this many days before the refusal deadline
+ * @property int|null    $default_template_id
  *
  * @property CmsContract[] $contracts
  */

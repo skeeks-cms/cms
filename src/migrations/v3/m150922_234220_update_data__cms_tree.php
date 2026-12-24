@@ -15,7 +15,7 @@ class m150922_234220_update_data__cms_tree extends Migration
         if ($models = \skeeks\cms\models\Tree::find()->all())
         {
             /**
-             * @var $model \skeeks\cms\models\Tree
+             * @var \skeeks\cms\models\Tree $model
              */
             foreach ($models as $model)
             {

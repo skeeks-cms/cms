@@ -69,8 +69,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
 
@@ -123,7 +123,7 @@ HTML
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -145,7 +145,7 @@ HTML
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;

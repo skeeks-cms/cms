@@ -157,7 +157,7 @@ JS
                                     ],
                                     'on apply'       => function (QueryFiltersEvent $e) {
                                         /**
-                                         * @var $query ActiveQuery
+                                         * @var ActiveQuery $query
                                          */
                                         $query = $e->dataProvider->query;
 
@@ -188,8 +188,8 @@ JS
 
 
                             /**
-                             * @var $dataProvider ActiveDataProvider
-                             * @var $query ActiveQuery
+                             * @var ActiveDataProvider $dataProvider
+                             * @var ActiveQuery $query
                              */
                             $query = $event->sender->dataProvider->query;
 
@@ -359,8 +359,8 @@ JS
                         'on afterRun' => function (WidgetEvent $event) {
 
                             /**
-                             * @var $grid GridView
-                             * @var $query ActiveQuery
+                             * @var GridView $grid
+                             * @var ActiveQuery $query
                              */
                             $grid = $event->sender;
                             $query = clone $grid->dataProvider->query;
@@ -628,7 +628,7 @@ JS
 
                 $className = \Yii::$app->request->post('modelClassName');
                 /**
-                 * @var $model ActiveRecord
+                 * @var ActiveRecord $model
                  */
                 $model = $className::findOne(\Yii::$app->request->post('modelId'));
                 if (!$model) {
@@ -642,8 +642,8 @@ JS
                 //Удаление старого файла
                 if ($oldFileId = $model->{\Yii::$app->request->post('modelAttribute')}) {
                     /**
-                     * @var $oldFile CmsStorageFile
-                     * @var $file CmsStorageFile
+                     * @var CmsStorageFile $oldFile
+                     * @var CmsStorageFile $file
                      */
                     $oldFile = CmsStorageFile::findOne($oldFileId);
                     $oldFile->delete();
@@ -696,7 +696,7 @@ JS
 
                 $className = \Yii::$app->request->post('modelClassName');
                 /**
-                 * @var $model ActiveRecord
+                 * @var ActiveRecord $model
                  */
                 $model = $className::findOne(\Yii::$app->request->post('modelId'));
                 if (!$model) {

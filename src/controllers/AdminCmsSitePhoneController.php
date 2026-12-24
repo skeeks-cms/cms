@@ -66,8 +66,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
 
@@ -131,7 +131,7 @@ HTML
                 ],
                 'on beforeRender' => function (Event $e) {
                     /**
-                     * @var $field Field
+                     * @var Field $field
                      */
                     $field = $e->sender;
                     \skeeks\cms\admin\assets\JqueryMaskInputAsset::register(\Yii::$app->view);

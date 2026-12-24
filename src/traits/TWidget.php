@@ -54,7 +54,7 @@ trait TWidget
     public static function begin($config = [])
     {
         $config['class'] = get_called_class();
-        /* @var $widget Widget */
+        /** @var Widget $widget */
         $widget = Yii::createObject($config);
         self::$stack[] = $widget;
 
@@ -73,7 +73,7 @@ trait TWidget
         if (!empty(self::$stack)) {
             $widget = array_pop(self::$stack);
             if (get_class($widget) === get_called_class()) {
-                /* @var $widget Widget */
+                /** @var Widget $widget */
                 if ($widget->beforeRun()) {
                     $result = $widget->run();
                     $result = $widget->afterRun($result);
@@ -101,7 +101,7 @@ trait TWidget
         ob_start();
         ob_implicit_flush(false);
         try {
-            /* @var $widget Widget */
+            /** @var Widget $widget */
             $config['class'] = get_called_class();
             $widget = Yii::createObject($config);
             $out = '';
@@ -174,7 +174,7 @@ trait TWidget
 
     /**
      * Executes the widget.
-     * @return string the result of widget execution to be outputted.
+     * @return string|void the result of widget execution to be outputted.
      */
     public function run()
     {

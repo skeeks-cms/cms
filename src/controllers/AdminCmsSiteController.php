@@ -110,7 +110,7 @@ class AdminCmsSiteController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -133,8 +133,8 @@ class AdminCmsSiteController extends BackendModelStandartController
                 "grid" => [
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         $dataProvider = $e->sender->dataProvider;
@@ -279,7 +279,7 @@ class AdminCmsSiteController extends BackendModelStandartController
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -301,7 +301,7 @@ class AdminCmsSiteController extends BackendModelStandartController
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -323,7 +323,7 @@ class AdminCmsSiteController extends BackendModelStandartController
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -346,7 +346,7 @@ class AdminCmsSiteController extends BackendModelStandartController
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;

@@ -328,7 +328,7 @@ class CmsContent extends Core
 
         if ($cmsContentTypes = CmsContentType::find()->orderBy("priority ASC")->all()) {
             /**
-             * @var $cmsContentType CmsContentType
+             * @var CmsContentType $cmsContentType
              */
             foreach ($cmsContentTypes as $cmsContentType) {
                 $query = $cmsContentType->getCmsContents();

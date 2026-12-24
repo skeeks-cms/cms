@@ -117,7 +117,7 @@ class ContentElementsCmsWidget extends WidgetRenderable
         $this->initDataProvider();
 
         /**
-         * @var $query CmsContentElementActiveQuery
+         * @var CmsContentElementActiveQuery $query
          */
         $query = $this->dataProvider->query;
 
@@ -170,7 +170,7 @@ class ContentElementsCmsWidget extends WidgetRenderable
 
             if ($treeIds) {
                 /**
-                 * @var $query ActiveQuery
+                 * @var ActiveQuery $query
                  */
                 $query = $this->dataProvider->query;
 

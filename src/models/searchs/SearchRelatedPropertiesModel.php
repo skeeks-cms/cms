@@ -50,7 +50,7 @@ class SearchRelatedPropertiesModel extends DynamicModel
         $this->cmsContent = $cmsContent;
 
         /**
-         * @var $prop CmsContentProperty
+         * @var CmsContentProperty $prop
          */
         if ($props = $this->cmsContent->cmsContentProperties) {
             $this->initProperties($props);
@@ -152,7 +152,7 @@ class SearchRelatedPropertiesModel extends DynamicModel
         $classSearch = $this->propertyElementClassName;
 
         /**
-         * @var $activeQuery ActiveQuery
+         * @var ActiveQuery $activeQuery
          */
         $activeQuery = $activeDataProvider->query;
         $elementIdsGlobal = [];
@@ -278,7 +278,7 @@ class SearchRelatedPropertiesModel extends DynamicModel
         if ($applyFilters) {
             if ($unionQueries) {
                 /**
-                 * @var $unionQuery ActiveQuery
+                 * @var ActiveQuery $unionQuery
                  */
                 $lastQuery = null;
                 $unionQuery = null;

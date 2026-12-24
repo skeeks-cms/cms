@@ -43,7 +43,7 @@ class UtilsController extends Controller
     public function actionAllCmd()
     {
         /**
-         * @var $controllerHelp HelpController
+         * @var HelpController $controllerHelp
          */
         $controllerHelp = \Yii::$app->createController('help')[0];
         $commands = $controllerHelp->getCommands();
@@ -68,13 +68,13 @@ class UtilsController extends Controller
     public function actionClearAllThumbnails()
     {
         /**
-         * @var $files StorageFile[]
+         * @var StorageFile[] $files
          */
         ini_set('memory_limit', '2048M');
 
         if ($files = StorageFile::find()->count()) {
             /**
-             * @var $file CmsStorageFile
+             * @var CmsStorageFile $file
              */
             foreach (StorageFile::find()->orderBy(['id' => SORT_ASC])->each(100) as $file) {
                 $this->stdout("{$file->id}");

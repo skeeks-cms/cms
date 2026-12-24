@@ -169,7 +169,7 @@ class AdminCmsTaskScheduleController extends BackendModelStandartController
     public function updateFields($action)
     {
         /**
-         * @var $model CmsTask
+         * @var CmsTask $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());

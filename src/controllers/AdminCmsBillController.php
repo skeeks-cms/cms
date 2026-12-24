@@ -151,7 +151,7 @@ class AdminCmsBillController extends BackendModelStandartController
                 'callback'       => [$this, 'closeBillAction'],
                 'accessCallback' => function (BackendModelAction $action) {
                     /**
-                     * @var $model ShopBill
+                     * @var ShopBill $model
                      */
                     $model = $action->model;
 
@@ -260,7 +260,7 @@ class AdminCmsBillController extends BackendModelStandartController
                                 ],*/
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ShopBillQuery
+                                     * @var ShopBillQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -289,7 +289,7 @@ class AdminCmsBillController extends BackendModelStandartController
                                 ],*/
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ShopBillQuery
+                                     * @var ShopBillQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -316,7 +316,7 @@ class AdminCmsBillController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -404,7 +404,7 @@ class AdminCmsBillController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ShopBillQuery
+                                     * @var ShopBillQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -479,8 +479,8 @@ class AdminCmsBillController extends BackendModelStandartController
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
 
@@ -852,8 +852,8 @@ JS
                     'on afterRun' => function (WidgetEvent $event) {
 
                         /**
-                         * @var $grid GridView
-                         * @var $query ActiveQuery
+                         * @var GridView $grid
+                         * @var ActiveQuery $query
                          */
                         $grid = $event->sender;
                         $query = clone $grid->dataProvider->query;
@@ -896,7 +896,7 @@ HTML
                 'accessCallback' => function (BackendModelAction $action) {
 
                     /**
-                     * @var $model ShopBill
+                     * @var ShopBill $model
                      */
                     $model = $action->model;
     
@@ -940,8 +940,8 @@ HTML
     {
         if ($controller = \Yii::$app->createController('/shop/admin-payment')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -1019,8 +1019,8 @@ HTML
     {
         if ($controller = \Yii::$app->createController('/cms/admin-cms-document')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -1256,7 +1256,7 @@ HTML
     public function closeBillAction(BackendModelAction $action)
     {
         /**
-         * @var $model ShopBill
+         * @var ShopBill $model
          */
         $model = $action->model;
 
@@ -2845,8 +2845,8 @@ HTML;
         }
 
         /**
-         * @var $model ShopBill
-         * @var $mainContractor CrmContractor
+         * @var ShopBill $model
+         * @var CrmContractor $mainContractor
          */
         $model = $action->model;
         if ($model->isNewRecord && !\Yii::$app->request->post()) {
@@ -3252,7 +3252,7 @@ HTML
         $bankData = [];
         if ($model->shopPaySystem && $model->shopPaySystem->handler instanceof BankTransferPaysystemHandler) {
             /**
-             * @var $handler BankTransferPaysystemHandler
+             * @var BankTransferPaysystemHandler $handler
              */
             $handler = $model->shopPaySystem->handler;
             if (!$model->receiver_contractor_id && $handler->receiver_contractor_id) {

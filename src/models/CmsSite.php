@@ -29,7 +29,7 @@ use yii\helpers\ArrayHelper;
  * @property integer                $created_at
  * @property integer                $updated_at
  * @property integer                $is_active
- * @property integer                $is_default
+ * @property integer|null           $is_default
  * @property integer                $priority
  * @property string                 $name
  * @property string                 $internal_name

@@ -74,7 +74,7 @@ class AdminCmsUserUniversalPropertyEnumController extends BackendModelStandartCo
     public function updateFields($action)
     {
         /**
-         * @var $model CmsTreeTypeProperty
+         * @var CmsTreeTypeProperty $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());

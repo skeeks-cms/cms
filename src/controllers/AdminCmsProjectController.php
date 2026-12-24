@@ -131,7 +131,7 @@ HTML
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query CmsCompanyQuery
+                                     * @var CmsCompanyQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -175,8 +175,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query CmsCompanyQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var CmsCompanyQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         $query
@@ -363,7 +363,7 @@ HTML
                 'relation'        => ['cms_project_id' => 'id'],
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -392,7 +392,7 @@ HTML
     public function updateFields($action)
     {
         /**
-         * @var $model CmsProject
+         * @var CmsProject $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());

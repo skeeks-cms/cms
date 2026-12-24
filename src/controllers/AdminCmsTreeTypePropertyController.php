@@ -79,7 +79,7 @@ class AdminCmsTreeTypePropertyController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -102,8 +102,8 @@ class AdminCmsTreeTypePropertyController extends BackendModelStandartController
                 "grid" => [
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         $dataProvider = $e->sender->dataProvider;
@@ -240,7 +240,7 @@ class AdminCmsTreeTypePropertyController extends BackendModelStandartController
 
                 'on gridInit'        => function($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -254,7 +254,7 @@ class AdminCmsTreeTypePropertyController extends BackendModelStandartController
                 'accessCallback' => function (BackendModelAction $action) {
 
                     /**
-                     * @var $model CmsContentProperty
+                     * @var CmsContentProperty $model
                      */
                     $model = $action->model;
 
@@ -284,7 +284,7 @@ class AdminCmsTreeTypePropertyController extends BackendModelStandartController
     public function updateFields($action)
     {
         /**
-         * @var $model CmsTreeTypeProperty
+         * @var CmsTreeTypeProperty $model
          */
         $model = $action->model;
         //$model->load(\Yii::$app->request->get());
@@ -334,7 +334,7 @@ class AdminCmsTreeTypePropertyController extends BackendModelStandartController
                         'class'           => HtmlBlock::class,
                         'on beforeRender' => function (Event $e) use ($model) {
                             /**
-                             * @var $formElement Element
+                             * @var Element $formElement
                              */
                             $formElement = $e->sender;
                             $formElement->activeForm;

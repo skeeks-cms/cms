@@ -139,7 +139,7 @@ class View extends \yii\web\View
         if ($cmsTheme) {
             //Бурется настройки из конфига
             /**
-             * @var $cmsTheme CmsTheme
+             * @var CmsTheme $cmsTheme
              */
             $themeData = (array)ArrayHelper::getValue($this->availableThemes, $cmsTheme->code);
             //$themeData = ArrayHelper::merge($themeData, (array) $cmsTheme->config);

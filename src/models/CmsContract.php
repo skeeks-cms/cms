@@ -62,6 +62,11 @@ use yii\helpers\ArrayHelper;
  * @property int|null              $signed_party_at
  * @property int|null              $sent_at
  * @property string|null           $send_method
+ * @property int|null              $template_version_id
+ * @property string|null           $template_data
+ * @property string                $generation_status
+ * @property string|null           $generation_error
+ * @property string|null           $pdf_error
  *
  * @property string                $state                STATE_*
  * @property string                $signState            SIGN_*

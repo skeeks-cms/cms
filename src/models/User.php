@@ -70,6 +70,7 @@ use yii\web\IdentityInterface;
  * @property string                      $gender
  * @property string                      $alias
  * @property integer                     $is_active
+ * @property integer                     $crm_new_always
  * @property integer                     $updated_by
  * @property integer                     $created_by
  * @property integer                     $logged_at

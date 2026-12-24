@@ -131,7 +131,7 @@ class UrlRuleContentElement
             }
         } else {
             /**
-             * @var $contentElement CmsContentElement
+             * @var CmsContentElement $contentElement
              */
             if (!$contentElement = ArrayHelper::getValue(self::$models, $id)) {
                 $contentElement = CmsContentElement::findOne(['id' => $id]);

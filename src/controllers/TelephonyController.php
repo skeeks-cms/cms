@@ -132,7 +132,7 @@ class TelephonyController extends Controller
         }
 
         /**
-         * @var $call CmsTelephonyCall
+         * @var CmsTelephonyCall $call
          */
         /** @var CmsTelephonyCall|null $call */
         $call = $this->scopeCallsForTelephonyUser(CmsTelephonyCall::find(), $telephonyUser)

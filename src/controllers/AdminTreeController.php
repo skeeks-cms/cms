@@ -51,7 +51,7 @@ class AdminTreeController extends BackendModelStandartController
         $this->modelShowAttribute = "name";
         $this->modelHeader = function () {
             /**
-             * @var $model CmsContentElement
+             * @var CmsContentElement $model
              */
             $model = $this->model;
             return $this->renderPartial("@skeeks/cms/views/admin-tree/_model_header", [
@@ -116,7 +116,7 @@ class AdminTreeController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -285,8 +285,8 @@ class AdminTreeController extends BackendModelStandartController
 
                 'on beforeSave' => function (Event $e) {
                     /**
-                     * @var $action BackendModelUpdateAction;
-                     * @var $model CmsTree;
+                     * @var BackendModelUpdateAction $action
+                     * @var CmsTree $model
                      */
                     $action = $e->sender;
                     $action->isSaveFormModels = false;
@@ -315,8 +315,8 @@ class AdminTreeController extends BackendModelStandartController
 
                 'fields' => function ($action) {
                     /**
-                     * @var $action BackendModelUpdateAction;
-                     * @var $model CmsTree;
+                     * @var BackendModelUpdateAction $action
+                     * @var CmsTree $model
                      */
                     $model = $action->model;
                     $childrents = $model->children;
@@ -412,7 +412,7 @@ class AdminTreeController extends BackendModelStandartController
             try {
                 $dm->load(\Yii::$app->request->post());
                 /**
-                 * @var $currentTree CmsTree
+                 * @var CmsTree $currentTree
                  */
                 $currentTree = $this->model;
 
@@ -461,7 +461,7 @@ class AdminTreeController extends BackendModelStandartController
         $redirect = "";
 
         /**
-         * @var $model CmsTree
+         * @var CmsTree $model
          */
         $model = $this->model;
         if ($post = \Yii::$app->request->post()) {

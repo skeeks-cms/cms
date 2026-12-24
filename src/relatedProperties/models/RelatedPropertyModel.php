@@ -260,7 +260,7 @@ abstract class RelatedPropertyModel extends ActiveRecord
         if ($this->component) {
             try {
                 /**
-                 * @var $component PropertyType
+                 * @var PropertyType $component
                  */
                 $foundComponent = \Yii::$app->cms->getRelatedHandler($this->component);
                 //TODO:: Подумать! Нужно чтобы создавался новый экземляр класса потому что в него передается property объект. В то же время хотелось бы чтобы объект handler собирался согласно настройкам конфига.

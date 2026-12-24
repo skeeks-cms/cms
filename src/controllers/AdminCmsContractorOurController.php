@@ -105,8 +105,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
 
@@ -229,7 +229,7 @@ HTML
     public function updateFields($action)
     {
         /**
-         * @var $model CmsContractor
+         * @var CmsContractor $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());
@@ -588,8 +588,8 @@ JS
     {
         if ($controller = \Yii::$app->createController('/cms/admin-cms-contractor-bank')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -615,7 +615,7 @@ JS
                 $indexAction->on('beforeRender', function (Event $event) use ($controller) {
                     if ($createAction = ArrayHelper::getValue($controller->actions, 'create')) {
                         /**
-                         * @var $createAction BackendModelCreateAction
+                         * @var BackendModelCreateAction $createAction
                          */
                         $createAction->name = "Добавить реквизиты";
                         $createAction->url = ArrayHelper::merge($createAction->urlData, ['cms_contractor_id' => $this->model->id]);
