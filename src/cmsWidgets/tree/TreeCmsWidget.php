@@ -142,7 +142,7 @@ class TreeCmsWidget extends WidgetRenderable
             $this->_activeQuery = $class::find();
 
             /**
-             * @var $query CmsActiveQuery
+             * @var CmsActiveQuery $query
              */
             $query = $this->_activeQuery;
             $query->cmsSite();

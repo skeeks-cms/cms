@@ -31,7 +31,7 @@ class CmsContentElementColumn extends DataColumn
     protected function renderDataCellContent($model, $key, $index)
     {
         /**
-         * @var $element CmsContentElement
+         * @var CmsContentElement $element
          */
         if ($this->relation) {
             $element = $model->{$this->relation};

@@ -39,7 +39,7 @@ class ContentElementBackendGridView extends GridViewWidget
 
                 $propertyId = (int) str_replace("property", "", $code);
                 /**
-                 * @var $property CmsContentProperty
+                 * @var CmsContentProperty $property
                  */
                 $property = CmsContentProperty::findOne($propertyId);
 
@@ -64,7 +64,7 @@ class ContentElementBackendGridView extends GridViewWidget
                             return '';
                         }
                         /**
-                         * @var $model \skeeks\cms\models\CmsContentElement
+                         * @var \skeeks\cms\models\CmsContentElement $model
                          */
                         return $model->relatedPropertiesModel->getAttributeAsHtml($property->code);
                     },

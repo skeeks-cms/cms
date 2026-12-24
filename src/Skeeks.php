@@ -182,14 +182,14 @@ class Skeeks extends Component implements BootstrapInterface
         //Уведомления для пользователей
         Event::on(CmsLog::class, BaseActiveRecord::EVENT_AFTER_INSERT, function (Event $event) {
             /**
-             * @var $sender CmsLog
+             * @var CmsLog $sender
              */
             $sender = $event->sender;
             if ($sender->model_code != CmsTask::class) {
                 return;
             }
             /**
-             * @var $model CmsTask
+             * @var CmsTask $model
              */
             $model = $sender->model;
             if (!$model) {

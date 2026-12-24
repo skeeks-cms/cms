@@ -228,7 +228,7 @@ class SignupForm extends Model
      */
     public function sendEmail()
     {
-        /* @var $user User */
+        /** @var User $user */
 
         if ($user = User::findByEmail($this->email)) {
             if (!User::isPasswordResetTokenValid($user->password_reset_token)) {

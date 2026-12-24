@@ -30,7 +30,7 @@ use Yii;
  *
  * @property string                     $name_meny
  * @property string                     $name_one
- * @property string                     $viewFile
+ * @property string                     $view_file
  * @property integer                    $default_children_tree_type
  *
  * ***

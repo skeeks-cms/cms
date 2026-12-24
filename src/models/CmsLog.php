@@ -45,7 +45,7 @@ use yii\helpers\Inflector;
  * @property CmsUser          $cmsUser
  *
  * @property CmsStorageFile[] $files
- * @property CmsStorageFile[] $logTypeAsText
+ * @property string           $logTypeAsText
  *
  *
  * @property ActiveRecord     $model

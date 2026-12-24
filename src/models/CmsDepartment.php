@@ -16,6 +16,7 @@ use yii\helpers\ArrayHelper;
  * @property string          $name Название
  * @property int|null        $worker_id Руководитель отдела
  * @property int             $sort
+ * @property int|null        $pid
  *
  * @property CmsUser         $supervisor Руководитель отдела
  * @property CmsUser[]       $workers Сотрудники отдела

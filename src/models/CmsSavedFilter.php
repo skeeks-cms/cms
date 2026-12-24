@@ -602,7 +602,7 @@ class CmsSavedFilter extends ActiveRecord
 
         foreach ($savedFilters as $sf) {
             /**
-             * @var $sf \skeeks\cms\models\CmsSavedFilter
+             * @var \skeeks\cms\models\CmsSavedFilter $sf
              */
             $pr_id = "";
             $n = "";

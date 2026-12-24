@@ -15,7 +15,7 @@ class m150922_223220_update_data__cms_user extends Migration
         if ($users = \skeeks\cms\models\User::find()->all())
         {
             /**
-             * @var $user \skeeks\cms\models\User
+             * @var \skeeks\cms\models\User $user
              */
             foreach ($users as $user)
             {

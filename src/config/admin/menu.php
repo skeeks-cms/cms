@@ -16,7 +16,7 @@ function contentMenu()
 
     if ($contentTypes = \skeeks\cms\models\CmsContentType::find()->orderBy("priority ASC")->all()) {
         /**
-         * @var $contentType \skeeks\cms\models\CmsContentType
+         * @var \skeeks\cms\models\CmsContentType $contentType
          */
         foreach ($contentTypes as $contentType) {
             $itemData = [
@@ -105,7 +105,7 @@ function dashboardsMenu()
     $dashboards = \skeeks\cms\models\CmsDashboard::find()->orderBy("priority ASC")->all();
     if (count($dashboards) > 1) {
         /**
-         * @var $dashboard \skeeks\cms\models\CmsDashboard
+         * @var \skeeks\cms\models\CmsDashboard $dashboard
          */
         foreach ($dashboards as $dashboard) {
             $itemData = [
@@ -171,7 +171,7 @@ function contentEditMenu()
 
     if ($contentTypes = \skeeks\cms\models\CmsContentType::find()->orderBy("priority ASC")->all()) {
         /**
-         * @var $contentType \skeeks\cms\models\CmsContentType
+         * @var \skeeks\cms\models\CmsContentType $contentType
          */
         foreach ($contentTypes as $contentType) {
             $itemData = [

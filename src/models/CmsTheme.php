@@ -160,7 +160,7 @@ class CmsTheme extends ActiveRecord
             $theme = false;
             if ($themeData) {
                 /**
-                 * @var $theme \skeeks\cms\base\Theme
+                 * @var \skeeks\cms\base\Theme $theme
                  */
                 $theme = \Yii::createObject($themeData);
                 $this->loadConfigToTheme($theme);

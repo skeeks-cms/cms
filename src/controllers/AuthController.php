@@ -365,7 +365,7 @@ class AuthController extends Controller
 
         if ($token) {
             /**
-             * @var $cmsUserEmail CmsUserEmail
+             * @var CmsUserEmail $cmsUserEmail
              */
             $cmsUserEmail = CmsUserEmail::find()->cmsSite()->where(['approved_key' => $token])->one();
 
@@ -540,7 +540,7 @@ class AuthController extends Controller
                 $rr->message = '';
 
                 /**
-                 * @var $user CmsUser
+                 * @var CmsUser $user
                  */
                 if ($user = CmsUser::find()->cmsSite()->phone($model->phone)->one()) {
                     //Если пользователь существует
@@ -639,7 +639,7 @@ class AuthController extends Controller
                 $rr->message = '';
 
                 /**
-                 * @var $user CmsUser
+                 * @var CmsUser $user
                  */
                 if (!$user = CmsUser::find()->cmsSite()->phone($model->phone)->one()) {
                     throw new Exception("Некорректные данные для входа");
@@ -694,7 +694,7 @@ class AuthController extends Controller
                 $rr->message = '';
 
                 /**
-                 * @var $user CmsUser
+                 * @var CmsUser $user
                  */
                 if (!$user = CmsUser::find()->cmsSite()->phone($model->phone)->one()) {
                     throw new Exception("Некорректные данные для входа");
@@ -804,7 +804,7 @@ class AuthController extends Controller
         if ($rr->isRequestAjaxPost()) {
             if (\Yii::$app->request->post('email_code') == $this->getSessionAuthEmailCode() && $this->getSessionAuthEmail()) {
                 /**
-                 * @var $userEmail CmsUserEmail
+                 * @var CmsUserEmail $userEmail
                  */
                 $userEmail = CmsUserEmail::find()->cmsSite()->andWhere(['value' => $this->getSessionAuthEmail()])->one();
 
@@ -974,7 +974,7 @@ class AuthController extends Controller
                 $rr->message = '';
 
                 /**
-                 * @var $user CmsUser
+                 * @var CmsUser $user
                  */
                 if ($user = CmsUser::find()->cmsSite()->email($model->email)->one()) {
                     //Если пользователь существует
@@ -1008,7 +1008,7 @@ class AuthController extends Controller
                     try {
 
                         /**
-                         * @var $user CmsUser
+                         * @var CmsUser $user
                          */
                         /*$class = \Yii::$app->user->identityClass;
                         $user = new $class();*/
@@ -1079,7 +1079,7 @@ class AuthController extends Controller
                 $rr->message = '';
 
                 /**
-                 * @var $user CmsUser
+                 * @var CmsUser $user
                  */
                 if (!$user = CmsUser::find()->cmsSite()->email($model->email)->one()) {
                     throw new Exception("Некорректные данные для входа");

@@ -97,7 +97,7 @@ class ModelPropertiesController extends Controller
                 $modelValue = \Yii::$app->request->post('sx-model-value');
 
                 /**
-                 * @var $modelForm Form
+                 * @var Form $modelForm
                  */
                 $modelForm = $modelClass::find()->where(['id' => $modelValue])->one();
 

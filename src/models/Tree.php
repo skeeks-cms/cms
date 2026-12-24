@@ -60,7 +60,7 @@ use yii\helpers\Url;
  * @property string                    $meta_title
  * @property string                    $meta_description
  * @property string                    $meta_keywords
- * @property string                    $cms_site_id
+ * @property integer                   $cms_site_id
  * @property string                    $description_short_type
  * @property string                    $description_full_type
  * @property integer                   $image_full_id
@@ -1242,7 +1242,7 @@ class Tree extends ActiveRecord
             if ($newModel->appendTo($parent)->save()) {
 
                 /**
-                 * @var $newModel CmsContentElement
+                 * @var CmsContentElement $newModel
                  */
                 if ($this->image) {
                     $newImage = $this->image->copy();
@@ -1278,7 +1278,7 @@ class Tree extends ActiveRecord
 
             //Скопировать элементы
             /**
-             * @var $element CmsContentElement
+             * @var CmsContentElement $element
              */
             if ($is_copy_elements) {
                 $elements = CmsContentElement::find()->cmsTree($this, false, false);
