@@ -1,0 +1,148 @@
+includes:
+	- vendor/mspirkov/yii2-phpstan/extension.neon
+
+parameters:
+	level: 0
+	paths:
+		- src
+	excludePaths:
+		analyse:
+			# TODO: fix the @var of the views and bring them back to the analysis. Most of them are not valid PHPDoc
+			# (`/* @var $model Type */` instead of `/** @var Type $model */`), so PHPStan ignores them and reports
+			# more than a thousand undefined variables.
+			- src/views
+			- src/*/views/*
+			- src/mail-templates
+			- src/cmsWidgets/filters/_form.php
+			# PHPStan does not let the errors of the files below into the baseline.
+			# TODO: fix the fatal error on loading, the parent class skeeks\cms\Exception does not exist
+			- src/components/storage/Exception.php
+			# TODO: fix the fatal error on loading, renderForActiveForm() is not compatible with the parent method
+			- src/relatedProperties/propertyTypes/PropertyTypeRange.php
+	bootstrapFiles:
+		- tools/phpstan/bootstrap.php
+	mspirkovYii2:
+		enableAllRules: false
+		enableValidationRules: true
+		applicationConfigs:
+			-
+				paths:
+					- src
+					- src/actions
+					- src/assets
+					- src/controllers
+					- src/views
+					- src/web
+				files:
+					- vendor/skeeks/yii2-measure-classifier/src/config/common.php
+					- vendor/skeeks/yii2-measure-classifier/src/config/web.php
+					- vendor/skeeks/cms-agent/src/config/common.php
+					- vendor/skeeks/cms-agent/src/config/web.php
+					- vendor/skeeks/cms-backend/src/config/common.php
+					- vendor/skeeks/cms-backend/src/config/web.php
+					- vendor/skeeks/cms-backend-admin/src/config/common.php
+					- vendor/skeeks/cms-backend-admin/src/config/web.php
+					- vendor/skeeks/cms-marketplace/src/config/common.php
+					- vendor/skeeks/cms-marketplace/src/config/web.php
+					- vendor/skeeks/cms-measure/src/config/common.php
+					- vendor/skeeks/cms-measure/src/config/web.php
+					- vendor/skeeks/cms-rbac/src/config/common.php
+					- vendor/skeeks/cms-rbac/src/config/web.php
+					- vendor/skeeks/cms-toolbar/src/config/common.php
+					- vendor/skeeks/cms-toolbar/src/config/web.php
+					- vendor/skeeks/cms-ya-map/src/config/common.php
+					- vendor/skeeks/cms-ya-map/src/config/web.php
+					- vendor/skeeks/cms-authclient/src/config/common.php
+					- vendor/skeeks/cms-authclient/src/config/web.php
+					- vendor/skeeks/cms-job/src/config/common.php
+					- vendor/skeeks/cms-job/src/config/web.php
+					- vendor/skeeks/cms-money/src/config/common.php
+					- vendor/skeeks/cms-money/src/config/web.php
+					- tools/phpstan/config/cms-shop-common.php
+					- vendor/skeeks/cms-shop/src/config/web.php
+					- src/config/common.php
+					- src/config/web.php
+			-
+				paths:
+					- src
+					- src/console
+					- src/migrations
+				files:
+					- vendor/skeeks/yii2-measure-classifier/src/config/common.php
+					- vendor/skeeks/yii2-measure-classifier/src/config/console.php
+					- vendor/skeeks/cms-agent/src/config/common.php
+					- vendor/skeeks/cms-agent/src/config/console.php
+					- vendor/skeeks/cms-backend/src/config/common.php
+					- vendor/skeeks/cms-backend/src/config/console.php
+					- vendor/skeeks/cms-backend-admin/src/config/common.php
+					- vendor/skeeks/cms-backend-admin/src/config/console.php
+					- vendor/skeeks/cms-admin/src/config/console.php
+					- vendor/skeeks/cms-marketplace/src/config/common.php
+					- vendor/skeeks/cms-measure/src/config/common.php
+					- vendor/skeeks/cms-measure/src/config/console.php
+					- vendor/skeeks/cms-rbac/src/config/common.php
+					- vendor/skeeks/cms-rbac/src/config/console.php
+					- vendor/skeeks/cms-toolbar/src/config/common.php
+					- vendor/skeeks/cms-ya-map/src/config/common.php
+					- vendor/skeeks/cms-ya-map/src/config/console.php
+					- vendor/skeeks/cms-authclient/src/config/common.php
+					- vendor/skeeks/cms-authclient/src/config/console.php
+					- vendor/skeeks/cms-job/src/config/common.php
+					- vendor/skeeks/cms-job/src/config/console.php
+					- vendor/skeeks/cms-money/src/config/common.php
+					- vendor/skeeks/cms-money/src/config/console.php
+					- tools/phpstan/config/cms-shop-common.php
+					- vendor/skeeks/cms-shop/src/config/console.php
+					- src/config/common.php
+					- src/config/console.php
+		yiiAppTypes:
+			-
+				paths:
+					- src
+				type: yii\console\Application|yii\web\Application<skeeks\cms\models\CmsUser>
+				nullable: false
+			-
+				paths:
+					- src/actions
+					- src/assets
+					- src/controllers
+					- src/views
+					- src/web
+				type: yii\web\Application<skeeks\cms\models\CmsUser>
+				nullable: false
+			-
+				paths:
+					- src/console
+					- src/migrations
+				type: yii\console\Application
+				nullable: false
+		aliases:
+			'@skeeks/cms': src
+			'@skeeks/cms/modules/admin': vendor/skeeks/cms-admin/src
+			'@skeeks/cms/agent': vendor/skeeks/cms-agent/src
+			'@skeeks/cms/composer': vendor/skeeks/cms-composer/src
+			'@skeeks/cms/backend': vendor/skeeks/cms-backend/src
+			'@skeeks/cms/admin': vendor/skeeks/cms-backend-admin/src
+			'@skeeks/cms/marketplace': vendor/skeeks/cms-marketplace/src
+			'@skeeks/cms/queryfilters': vendor/skeeks/cms-query-filters/src
+			'@skeeks/cms/measure': vendor/skeeks/cms-measure/src
+			'@skeeks/cms/rbac': vendor/skeeks/cms-rbac/src
+			'@skeeks/cms/toolbar': vendor/skeeks/cms-toolbar/src
+			'@skeeks/cms/ya/map': vendor/skeeks/cms-ya-map/src
+			'@skeeks/cms/shop': vendor/skeeks/cms-shop/src
+			'@skeeks/cms/job': vendor/skeeks/cms-job/src
+			'@skeeks/cms/money': vendor/skeeks/cms-money/src
+			'@skeeks/cms/authclient': vendor/skeeks/cms-authclient/src
+			'@skeeks/yii2/ajaxfileupload': vendor/skeeks/yii2-ajax-file-upload/src
+	ignoreErrors:
+		# `new static()` is a convention of Yii2, e.g. in instance() and instantiate()
+		-
+			identifier: new.static
+		# TODO: create the missing views or remove the actions that render them. The errors are not in the baseline,
+		# because the message has the absolute path of the project, so it differs on every machine.
+		-
+			identifier: mspirkovYii2.controllerViewExistenceValidation
+			paths:
+				- src/controllers/AdminCacheController.php
+				- src/controllers/AdminUserController.php
+				- src/controllers/AdminWorkerController.php

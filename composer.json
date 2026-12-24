@@ -113,5 +113,28 @@
                 "src/config/console.php"
             ]
         }
+    },
+    "require-dev": {
+        "mihaildev/yii2-elfinder": "^1.4",
+        "mspirkov/yii2-phpstan": "^1.0",
+        "phpoffice/phpspreadsheet": "^3.10",
+        "phpoffice/phpword": "^1.4",
+        "phpstan/phpstan": "^2.4",
+        "skeeks/cms-authclient": "^2.1",
+        "skeeks/cms-job": "^1.0.6",
+        "skeeks/cms-money": "^2.0",
+        "skeeks/cms-shop": "^3.2.7.41",
+        "skeeks/yii2-dadata-client": "^1.0"
+    },
+    "scripts": {
+        "phpstan": "@php -d short_open_tag=On vendor/bin/phpstan analyse --memory-limit=2G",
+        "phpstan-baseline": "@phpstan --generate-baseline=phpstan-baseline.neon"
+    },
+    "config": {
+        "allow-plugins": {
+            "yiisoft/yii2-composer": true,
+            "skeeks/cms-composer-update-plugin": true,
+            "yiisoft/config": true
+        }
     }
 }
