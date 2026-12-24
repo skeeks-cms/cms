@@ -1,5 +1,6 @@
 includes:
 	- vendor/mspirkov/yii2-phpstan/extension.neon
+	- phpstan-baseline.neon
 
 parameters:
 	level: 0
