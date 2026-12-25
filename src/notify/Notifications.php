@@ -158,6 +158,8 @@ class Notifications extends Component
             'lead.merged' => ['name' => 'В вашу сделку добавлено обращение', 'category' => self::CATEGORY_CLIENTS, 'audience' => self::AUDIENCE_WORKER],
             'crm.access_request' => ['name' => 'Запрос доступа к клиенту', 'category' => self::CATEGORY_CLIENTS, 'importance' => self::IMPORTANCE_IMPORTANT, 'audience' => self::AUDIENCE_WORKER],
             'crm.access_decided' => ['name' => 'Решение по вашему запросу доступа', 'category' => self::CATEGORY_CLIENTS, 'audience' => self::AUDIENCE_WORKER],
+            // auth\AuthCodeGuard: the limit of login codes of the whole site is reached, once a day.
+            'auth.code_limit' => ['name' => 'Сработал общий лимит кодов входа', 'category' => self::CATEGORY_SYSTEM, 'importance' => self::IMPORTANCE_IMPORTANT, 'audience' => self::AUDIENCE_WORKER],
             'crm.duplicate_mark' => ['name' => 'Возможный дубль клиента', 'category' => self::CATEGORY_CLIENTS, 'audience' => self::AUDIENCE_WORKER],
             'crm.client_call' => ['name' => 'Звонок вашего клиента', 'category' => self::CATEGORY_CLIENTS, 'audience' => self::AUDIENCE_WORKER],
             // crm\CrmInbound: the client wrote or called and has several open deals.

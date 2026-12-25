@@ -10,7 +10,7 @@
  * @since 1.0.0
  */
 $config = [
-    'bootstrap' => ['cms', 'upaBackend', 'localFonts', 'impersonation'],
+    'bootstrap' => ['cms', 'upaBackend', 'localFonts', 'impersonation', 'authCodeGuard'],
 
     'components' => [
 
@@ -86,6 +86,11 @@ $config = [
 
         'breadcrumbs' => [
             'class' => '\skeeks\cms\components\Breadcrumbs',
+        ],
+
+        // Protection of login codes (SMS, calls, email): the browser check, limits, attempts.
+        'authCodeGuard' => [
+            'class' => \skeeks\cms\auth\AuthCodeGuard::class,
         ],
 
         // Link preview card (og:image 1200x630) for pages without their own picture; the site sets its style here.

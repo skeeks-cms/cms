@@ -703,6 +703,12 @@ return array_merge(dashboardsMenu(), [
                 ],
 
                 [
+                    'url'   => ["/cms/admin-auth-protection"],
+                    'label' => "Защита входа",
+                    "img"   => ['\skeeks\cms\assets\CmsAsset', 'images/icons/admin-menu/call-auth.svg'],
+                ],
+
+                [
                     "label" => \Yii::t('skeeks/cms', "Авторизация по звонку"),
                     //"url"   => ["cms/admin-cms-content-type"],
                     "img"   => ['\skeeks\cms\assets\CmsAsset', 'images/icons/admin-menu/call-auth.svg'],

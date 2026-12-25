@@ -13,6 +13,7 @@ namespace skeeks\cms\controllers;
 
 
 use skeeks\cms\actions\LogoutAction;
+use skeeks\cms\auth\AuthCodeGuard;
 use skeeks\cms\base\Controller;
 use skeeks\cms\helpers\AjaxRequestResponse;
 use skeeks\cms\helpers\RequestResponse;
@@ -435,6 +436,9 @@ class AuthController extends Controller
                     throw new Exception("Некорректный номер телефона");
                 }
 
+                $proofKey = $this->getAuthCodeGuard()->requireProof(AuthCodeGuard::CHANNEL_SMS, \Yii::$app->request);
+                $this->getAuthCodeGuard()->start(AuthCodeGuard::CHANNEL_SMS, $model->phone);
+
                 $rr->success = true;
                 $rr->message = '';
 
@@ -455,6 +459,7 @@ class AuthController extends Controller
                             'type'  => "password",
                         ];
                     } else {
+                        $this->_reserveCode(AuthCodeGuard::CHANNEL_SMS, $model->phone, $proofKey);
                         //Генерация, отправка и сохранение sms кода
                         $this->_generateAndSaveSmsCode($model->phone);
 
@@ -469,6 +474,9 @@ class AuthController extends Controller
                     
 
                 } else {
+                    //Место в лимитах занимаем до транзакции: откат регистрации не должен его освобождать
+                    $this->_reserveCode(AuthCodeGuard::CHANNEL_SMS, $model->phone, $proofKey);
+
                     //Если пользователь не существует нужно создать
                     $t = \Yii::$app->db->beginTransaction();
                     try {
@@ -536,6 +544,9 @@ class AuthController extends Controller
                     throw new Exception("Некорректный номер телефона");
                 }
 
+                $proofKey = $this->getAuthCodeGuard()->requireProof(AuthCodeGuard::CHANNEL_CALL, \Yii::$app->request);
+                $this->getAuthCodeGuard()->start(AuthCodeGuard::CHANNEL_CALL, $model->phone);
+
                 $rr->success = true;
                 $rr->message = '';
 
@@ -553,6 +564,7 @@ class AuthController extends Controller
                             'type'  => "password",
                         ];
                     } else {
+                        $this->_reserveCode(AuthCodeGuard::CHANNEL_CALL, $model->phone, $proofKey);
                         //Генерация, отправка и сохранение sms кода
                         $this->_generateAndSaveCallcheckCode($model->phone);
 
@@ -568,6 +580,9 @@ class AuthController extends Controller
 
 
                 } else {
+                    //Место в лимитах занимаем до транзакции: откат регистрации не должен его освобождать
+                    $this->_reserveCode(AuthCodeGuard::CHANNEL_CALL, $model->phone, $proofKey);
+
                     //Если пользователь не существует нужно создать
                     $t = \Yii::$app->db->beginTransaction();
                     try {
@@ -733,8 +748,14 @@ class AuthController extends Controller
         $rr = new RequestResponse();
 
         if ($rr->isRequestAjaxPost()) {
-            if (\Yii::$app->request->post('phone_code') == $this->getSessionAuthPhoneCode() && $this->getSessionAuthPhone()) {
-                $userPhone = CmsUserPhone::find()->cmsSite()->andWhere(['value' => $this->getSessionAuthPhone()])->one();
+            if ($phone = $this->_checkCode(self::SESSION_AUTH_SMS_DATA, \Yii::$app->request->post('phone_code'))) {
+                $userPhone = CmsUserPhone::find()->cmsSite()->andWhere(['value' => $phone])->one();
+
+                if (!$userPhone) {
+                    $rr->success = false;
+                    $rr->message = 'Телефон не найден в базе';
+                    return $rr;
+                }
 
                 if (!$userPhone->is_approved) {
                     $userPhone->is_approved = 1;
@@ -754,7 +775,7 @@ class AuthController extends Controller
                 }
             } else {
                 $rr->success = false;
-                $rr->message = 'Код некорректный или устарел';
+                $rr->message = 'Код некорректный или устарел. Проверьте его или запросите новый.';
             }
         }
 
@@ -765,8 +786,14 @@ class AuthController extends Controller
         $rr = new RequestResponse();
 
         if ($rr->isRequestAjaxPost()) {
-            if (\Yii::$app->request->post('phone_code') == $this->getSessionCallcheckAuthPhoneCode() && $this->getSessionCallcheckAuthPhone()) {
-                $userPhone = CmsUserPhone::find()->cmsSite()->andWhere(['value' => $this->getSessionCallcheckAuthPhone()])->one();
+            if ($phone = $this->_checkCode(self::SESSION_AUTH_CALLCHECK_DATA, \Yii::$app->request->post('phone_code'))) {
+                $userPhone = CmsUserPhone::find()->cmsSite()->andWhere(['value' => $phone])->one();
+
+                if (!$userPhone) {
+                    $rr->success = false;
+                    $rr->message = 'Телефон не найден в базе';
+                    return $rr;
+                }
 
                 if (!$userPhone->is_approved) {
                     $userPhone->is_approved = 1;
@@ -786,7 +813,7 @@ class AuthController extends Controller
                 }
             } else {
                 $rr->success = false;
-                $rr->message = 'Код некорректный или устарел';
+                $rr->message = 'Код некорректный или устарел. Проверьте его или запросите новый.';
             }
         }
 
@@ -802,11 +829,11 @@ class AuthController extends Controller
         $rr = new RequestResponse();
 
         if ($rr->isRequestAjaxPost()) {
-            if (\Yii::$app->request->post('email_code') == $this->getSessionAuthEmailCode() && $this->getSessionAuthEmail()) {
+            if ($email = $this->_checkCode(self::SESSION_AUTH_EMAIL_DATA, \Yii::$app->request->post('email_code'))) {
                 /**
                  * @var $userEmail CmsUserEmail
                  */
-                $userEmail = CmsUserEmail::find()->cmsSite()->andWhere(['value' => $this->getSessionAuthEmail()])->one();
+                $userEmail = CmsUserEmail::find()->cmsSite()->andWhere(['value' => $email])->one();
 
                 if (!$userEmail) {
                     $rr->success = false;
@@ -831,7 +858,7 @@ class AuthController extends Controller
                 }
             } else {
                 $rr->success = false;
-                $rr->message = 'Код некорректный или устарел';
+                $rr->message = 'Код некорректный или устарел. Проверьте его или запросите новый.';
             }
         }
 
@@ -853,9 +880,10 @@ class AuthController extends Controller
                     throw new Exception("Некорректный запрос");
                 }
 
-                if (!$phone = \Yii::$app->request->post('phone')) {
-                    throw new Exception("Некорректный запрос");
-                }
+                $phone = $this->_postedRecipient('phone');
+                $proofKey = $this->getAuthCodeGuard()->requireProof(AuthCodeGuard::CHANNEL_SMS, \Yii::$app->request);
+                $this->getAuthCodeGuard()->requireStarted(AuthCodeGuard::CHANNEL_SMS, $phone);
+                $this->_reserveCode(AuthCodeGuard::CHANNEL_SMS, $phone, $proofKey);
 
                 $this->_generateAndSaveSmsCode($phone);
                 $rr->data = [
@@ -888,9 +916,10 @@ class AuthController extends Controller
                     throw new Exception("Некорректный запрос");
                 }
 
-                if (!$phone = \Yii::$app->request->post('phone')) {
-                    throw new Exception("Некорректный запрос");
-                }
+                $phone = $this->_postedRecipient('phone');
+                $proofKey = $this->getAuthCodeGuard()->requireProof(AuthCodeGuard::CHANNEL_CALL, \Yii::$app->request);
+                $this->getAuthCodeGuard()->requireStarted(AuthCodeGuard::CHANNEL_CALL, $phone);
+                $this->_reserveCode(AuthCodeGuard::CHANNEL_CALL, $phone, $proofKey);
 
                 $this->_generateAndSaveCallcheckCode($phone);
                 $rr->data = [
@@ -924,9 +953,10 @@ class AuthController extends Controller
                     throw new Exception("Некорректный запрос");
                 }
 
-                if (!$email = \Yii::$app->request->post('email')) {
-                    throw new Exception("Некорректный запрос");
-                }
+                $email = $this->_postedRecipient('email');
+                $proofKey = $this->getAuthCodeGuard()->requireProof(AuthCodeGuard::CHANNEL_EMAIL, \Yii::$app->request);
+                $this->getAuthCodeGuard()->requireStarted(AuthCodeGuard::CHANNEL_EMAIL, $email);
+                $this->_reserveCode(AuthCodeGuard::CHANNEL_EMAIL, $email, $proofKey);
 
                 $this->_generateAndSaveEmailCode($email);
                 $rr->data = [
@@ -970,6 +1000,9 @@ class AuthController extends Controller
                     throw new Exception("Некорректный email");
                 }
 
+                $proofKey = $this->getAuthCodeGuard()->requireProof(AuthCodeGuard::CHANNEL_EMAIL, \Yii::$app->request);
+                $this->getAuthCodeGuard()->start(AuthCodeGuard::CHANNEL_EMAIL, $model->email);
+
                 $rr->success = true;
                 $rr->message = '';
 
@@ -987,6 +1020,7 @@ class AuthController extends Controller
                             'type'  => "password",
                         ];
                     } else {
+                        $this->_reserveCode(AuthCodeGuard::CHANNEL_EMAIL, $model->email, $proofKey);
                         //Генерация, отправка и сохранение sms кода
                         $this->_generateAndSaveEmailCode($model->email);
                         
@@ -1003,6 +1037,9 @@ class AuthController extends Controller
 
 
                 } else {
+                    //Место в лимитах занимаем до транзакции: откат регистрации не должен его освобождать
+                    $this->_reserveCode(AuthCodeGuard::CHANNEL_EMAIL, $model->email, $proofKey);
+
                     //Если пользователь не существует нужно создать
                     $t = \Yii::$app->db->beginTransaction();
                     try {
@@ -1121,10 +1158,12 @@ class AuthController extends Controller
 
         } else {
 
+            $sendId = $this->_takeReserved(AuthCodeGuard::CHANNEL_CALL, $phone);
             $message = \Yii::$app->cms->callcheckProvider->callcheck($phone);
             $code = $message->code;
 
             if ($message->isError) {
+                $this->getAuthCodeGuard()->markError($sendId);
                 throw new Exception("Звонок не удалось совершить: {$message->error_message}");
             }
 
@@ -1132,6 +1171,8 @@ class AuthController extends Controller
                 'phone'      => $phone,
                 'created_at' => time(),
                 'phone_code' => $code,
+                'send_id'    => $sendId,
+                'attempts'   => 0,
             ]);
         }
     }
@@ -1148,12 +1189,14 @@ class AuthController extends Controller
         if ($this->getSessionAuthPhone() == $phone && $this->getSessionAuthPhoneIsActual()) {
 
         } else {
-            $code = rand(1000, 9999);
+            $code = random_int(1000, 9999);
 
             $text = "Ваш код подтверждения: {$code}. Наберите его в поле ввода.";
+            $sendId = $this->_takeReserved(AuthCodeGuard::CHANNEL_SMS, $phone);
             $cmsSmsMessage = \Yii::$app->cms->smsProvider->send($phone, $text);
 
             if ($cmsSmsMessage->isError) {
+                $this->getAuthCodeGuard()->markError($sendId);
                 throw new Exception("Отправка sms не удалась: {$cmsSmsMessage->error_message}");
             }
 
@@ -1161,6 +1204,8 @@ class AuthController extends Controller
                 'phone'      => $phone,
                 'created_at' => time(),
                 'phone_code' => $code,
+                'send_id'    => $sendId,
+                'attempts'   => 0,
             ]);
         }
     }
@@ -1171,8 +1216,8 @@ class AuthController extends Controller
         if ($this->getSessionAuthEmail() == $email && $this->getSessionAuthEmailIsActual()) {
 
         } else {
-            $code = rand(1000, 9999);
-
+            $code = random_int(1000, 9999);
+            $sendId = $this->_takeReserved(AuthCodeGuard::CHANNEL_EMAIL, $email);
 
             \Yii::$app->mailer->view->theme->pathMap = ArrayHelper::merge(\Yii::$app->mailer->view->theme->pathMap, [
                 '@app/mail' => [
@@ -1190,6 +1235,7 @@ class AuthController extends Controller
 
 
             if (!$result) {
+                $this->getAuthCodeGuard()->markError($sendId);
                 throw new Exception("Отправка email не удалась");
             }
 
@@ -1197,8 +1243,114 @@ class AuthController extends Controller
                 'phone'      => $email,
                 'created_at' => time(),
                 'phone_code' => $code,
+                'send_id'    => $sendId,
+                'attempts'   => 0,
             ]);
         }
+    }
+
+    /** @var array канал => ['recipient' => ..., 'id' => ...] — занятое место в лимитах до отправки */
+    private $_reservedCodes = [];
+
+    /**
+     * @return AuthCodeGuard
+     */
+    public function getAuthCodeGuard()
+    {
+        return \Yii::$app->authCodeGuard;
+    }
+
+    /**
+     * Задание невидимой проверки браузера, см. AuthCodeGuard
+     *
+     * @return Response
+     */
+    public function actionChallenge()
+    {
+        \Yii::$app->response->headers->set('Cache-Control', 'no-store, private');
+        return $this->asJson($this->getAuthCodeGuard()->proof()->issue());
+    }
+
+    /**
+     * Занимает место в лимитах, если код действительно будет отправлен (прежний ещё не «остыл» — отправки нет).
+     */
+    protected function _reserveCode($channel, $recipient, $proofKey = null)
+    {
+        $isActual = [
+            AuthCodeGuard::CHANNEL_SMS   => $this->getSessionAuthPhone() == $recipient && $this->getSessionAuthPhoneIsActual(),
+            AuthCodeGuard::CHANNEL_CALL  => $this->getSessionCallcheckAuthPhone() == $recipient && $this->getSessionCallcheckAuthPhoneIsActual(),
+            AuthCodeGuard::CHANNEL_EMAIL => $this->getSessionAuthEmail() == $recipient && $this->getSessionAuthEmailIsActual(),
+        ];
+        if (!$isActual[$channel]) {
+            $this->_reservedCodes[$channel] = [
+                'recipient' => $recipient,
+                'id'        => $this->getAuthCodeGuard()->reserve($channel, $recipient, $proofKey),
+            ];
+        }
+    }
+
+    /**
+     * Место, занятое _reserveCode(); отправка в обход него (контроллер проекта) занимает место сама.
+     */
+    protected function _takeReserved($channel, $recipient)
+    {
+        $reserved = $this->_reservedCodes[$channel] ?? null;
+        unset($this->_reservedCodes[$channel]);
+        if ($reserved && $reserved['recipient'] === $recipient) {
+            return $reserved['id'];
+        }
+
+        return $this->getAuthCodeGuard()->reserve($channel, $recipient);
+    }
+
+    /**
+     * Телефон или email повторной отправки в том же виде, что и на первом шаге
+     */
+    protected function _postedRecipient($attribute)
+    {
+        $model = new DynamicModel();
+        $model->defineAttribute($attribute, \Yii::$app->request->post($attribute));
+        $model->addRule($attribute, "required");
+        $model->addRule($attribute, "string");
+        $model->addRule($attribute, $attribute == 'phone' ? PhoneValidator::class : "email");
+        if (!$model->validate()) {
+            throw new Exception("Некорректный запрос");
+        }
+
+        return $model->{$attribute};
+    }
+
+    /**
+     * Проверка введённого кода: срок действия и число попыток. Верный код срабатывает один раз.
+     *
+     * @return string|null телефон или email, которому отправлен код
+     */
+    protected function _checkCode($sessionKey, $input)
+    {
+        $data = (array)\Yii::$app->session->get($sessionKey);
+        $code = (string)ArrayHelper::getValue($data, 'phone_code');
+        $recipient = ArrayHelper::getValue($data, 'phone');
+        $lifetime = (int)$this->getAuthCodeGuard()->settings()->codeMinutes * 60;
+
+        if (!is_string($input) || trim($input) === '' || $code === '' || !$recipient
+            || time() - (int)ArrayHelper::getValue($data, 'created_at') > $lifetime
+        ) {
+            return null;
+        }
+
+        $isAllowed = $this->getAuthCodeGuard()->useAttempt($data);
+        $isCorrect = $isAllowed && hash_equals($code, trim($input));
+        if ($isCorrect) {
+            \Yii::$app->session->remove($sessionKey);
+            return $recipient;
+        }
+        if (!$isAllowed) {
+            // Исчерпанный код больше не подходит, время отправки остаётся для паузы перед следующим.
+            $data['phone_code'] = '';
+        }
+        \Yii::$app->session->set($sessionKey, $data);
+
+        return null;
     }
 
     const SESSION_AUTH_CALLCHECK_DATA = "auth_callcheck_data";

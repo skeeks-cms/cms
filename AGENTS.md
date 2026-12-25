@@ -226,6 +226,15 @@ Do not repeat this backfill at runtime or reset a user's later choice. Import
 writers in cms-shop must honor the flag before preparing media or modifying data.
 The migration intentionally refuses automatic rollback to avoid removing protection.
 `tests/tree-gpd-sync-migration.php` verifies old/new and prefixed-table behavior.
+## Protection of login codes
+
+`auth\AuthCodeGuard` (`authCodeGuard`, bootstrapped in `config/web.php`) is the
+only way to send a login code by SMS, call or email. Contract: skill
+`references/login-code-protection.md`. Settings and the summary by day:
+`AdminAuthProtectionController` («Настройки → Защита входа»). Test:
+tests/auth-code-guard-stand.php (AUTH_CODE_GUARD_TEST=local, stand application
+and database after the migration, no real sending).
+
 ## Upload limits of sections and elements
 
 The `Cms` component settings «Загрузка фото и файлов» (MB and pieces:

@@ -39,6 +39,8 @@ class CmsSmsMessage extends \skeeks\cms\base\ActiveRecord
 {
     const STATUS_ERROR = "error";
     const STATUS_NEW = "new";
+    /** Accepted by the provider; the delivery itself is not known. */
+    const STATUS_SENT = "sent";
     const STATUS_DELIVERED = "delivered";
 
     /**
@@ -53,6 +55,7 @@ class CmsSmsMessage extends \skeeks\cms\base\ActiveRecord
     {
         return [
             self::STATUS_NEW       => "Новое",
+            self::STATUS_SENT      => "Отправлено",
             self::STATUS_DELIVERED => "Доставлено",
             self::STATUS_ERROR     => "Ошибка",
         ];
