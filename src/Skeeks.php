@@ -107,6 +107,43 @@ class Skeeks extends Component implements BootstrapInterface
         ],
     ];
 
+    /**
+     * What packages do with the trusted HTML of the site before it is shown (trustedHtml()).
+     *
+     * @var array [package code => callable(string $html): string], null switches one off
+     */
+    public $trustedHtmlFilters = [];
+
+    /**
+     * The only place where the HTML written by those who may edit the site is prepared for output: the text of a section or a
+     * record on its own page, the own header and footer. Never pass here a finished page or anything a visitor could type:
+     * packages run live blocks in this HTML.
+     *
+     * Without filters the text is returned as it is, byte for byte.
+     *
+     * @param string|null $html
+     */
+    public function trustedHtml($html): string
+    {
+        $html = (string)$html;
+        if ($html === '') {
+            return $html;
+        }
+        foreach ($this->trustedHtmlFilters as $code => $filter) {
+            if (!$filter) {
+                continue;
+            }
+            try {
+                $html = (string)call_user_func($filter, $html);
+            } catch (\Throwable $e) {
+                // A broken package does not take the page away.
+                \Yii::error("Trusted HTML filter {$code}: ".$e, __METHOD__);
+            }
+        }
+
+        return $html;
+    }
+
     public function bootstrap($application)
     {
         // "Создание из источника" (?source=<type>:<id>) in every standard create window.

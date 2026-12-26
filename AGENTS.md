@@ -251,6 +251,19 @@ keeps `maxSize`/`minSize` in bytes; its form edits virtual `maxSizeMb`/
 count limits of a field». Test: tests/upload-limits-stand.php
 (UPLOAD_LIMITS_TEST=local, stand application, no database writes).
 
+## Trusted HTML before output (`Skeeks::trustedHtml()`)
+
+One place prepares the HTML written by those who may edit the site: the text of a section or a record on its own page, the own
+header and footer. Templates print `\Yii::$app->skeeks->trustedHtml($model->description_full)`. Packages add a filter by a code
+to `components.skeeks.trustedHtmlFilters` (`callable(string $html): string`; `skeeks/cms-site-blocks` runs `<sx-block>` there).
+Without filters the text is returned byte for byte; a filter that throws is logged and skipped.
+
+Never pass a finished page, a list of records or anything a visitor could type: packages run live blocks in this HTML. The older
+markup `[sx]w=…[/sx]` (`TextWidgetMarkup`) is a different thing: it is searched in every rendered view and so allows only a short
+list of widgets.
+
+Test: `php tests/trusted-html.php`.
+
 ## History of site texts (`siteRevisions`)
 
 `revision\Revisions` keeps every value of `description_short` / `description_full` of `cms_tree` and `cms_content_element` and of
