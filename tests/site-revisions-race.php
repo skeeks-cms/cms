@@ -19,13 +19,22 @@ use skeeks\cms\revision\Revisions;
 
 $users = CmsUser::find()->andWhere(['is_active' => 1])->orderBy('id')->limit(2)->all();
 if (($argv[1] ?? '') === 'worker') {
-    [, , $id, $at, $user, $old, $new, $revision] = $argv;
+    [, , $id, $user, $old, $new, $revision] = $argv;
     Yii::$app->user->setIdentity($users[(int)$user]);
     $r = Revisions::instance();
     $page = CmsTree::findOne((int)$id);
-    time_sleep_until((float)$at);
+    // Everything is loaded: wait for the others and start together.
+    echo "ready\n";
+    time_sleep_until((float)fgets(STDIN));
     try {
-        if ($old === 'SAVE') {
+        if ($old === 'SAVE_IN_TRANSACTION') {
+            $transaction = Yii::$app->db->beginTransaction();
+            $page->description_full = $new;
+            $page->save();
+            usleep(100000);
+            $transaction->commit();
+            echo 'saved';
+        } elseif ($old === 'SAVE') {
             $page->description_full = $new;
             echo $page->save() ? 'saved' : 'failed';
         } else {
@@ -46,10 +55,17 @@ $check = static function ($ok, string $what) use (&$checks) {
     $checks++;
 };
 $run = static function (int $id, array $calls): array {
-    $at = microtime(true) + 6;
     $processes = [];
     foreach ($calls as $i => [$user, $old, $new, $revision]) {
-        $processes[$i] = proc_open([PHP_BINARY, __FILE__, 'worker', (string)$id, sprintf('%.3F', $at), (string)$user, $old, $new, (string)$revision], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes[$i]);
+        $processes[$i] = proc_open([PHP_BINARY, __FILE__, 'worker', (string)$id, (string)$user, $old, $new, (string)$revision], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes[$i]);
+    }
+    foreach ($pipes as $pipe) {
+        fgets($pipe[1]);
+    }
+    $at = sprintf("%.3F\n", microtime(true) + 0.2);
+    foreach ($pipes as $pipe) {
+        fwrite($pipe[0], $at);
+        fclose($pipe[0]);
     }
     $said = [];
     foreach ($processes as $i => $process) {
@@ -89,6 +105,35 @@ try {
     $check($said === ['saved', 'changed'], 'both are saved: '.implode(', ', $said));
     $kept = $chain();
     $check(in_array('<p>целиком готово6.</p>', $kept, true) && preg_grep('/кусок6/', $kept) && in_array($text(), $kept, true), 'nothing is lost');
+
+    // Ordinary saves at one moment: each is told as a change of its author, none is taken for one past the history.
+    $kinds = static fn(): array => CmsSiteRevision::find()->select('kind')->andWhere(['object_type' => 'cms_tree', 'object_id' => $page->id])->orderBy('id')->column();
+    foreach (['SAVE', 'SAVE_IN_TRANSACTION'] as $how) {
+        for ($round = 1; $round <= 3; $round++) {
+            $was = count($chain());
+            $wanted = array_map(static fn($i) => "<p>{$how} {$round}.{$i}</p>", range(1, 6));
+            $said = $run($page->id, array_map(static fn($i) => [$i % 2, $how, $wanted[$i - 1], ''], range(1, 6)));
+            $check($said === array_fill(0, 6, 'saved'), $how.': '.implode(', ', $said));
+            $new = array_slice($chain(), $was);
+            $check(!array_diff($wanted, $new) && count($new) === 6, "$how: each text once: ".implode(' ', $new));
+            $check(!in_array('outside', array_slice($kinds(), $was), true), "$how: no false change past the history");
+            $check(end($new) === $text(), "$how: the latest revision is the present text");
+        }
+    }
+
+    // A page shown between the save and the commit has cached the former text: it must be dropped after the commit.
+    $cache = new yii\caching\ArrayCache();
+    Yii::$app->set('cache', $cache);
+    $fresh = CmsTree::findOne($page->id);
+    $committed = false;
+    $seen = static function () use ($cache, $fresh, &$committed) {
+        $committed = true;
+        $cache->set('page', 'former text', 0, new yii\caching\TagDependency(['tags' => [$fresh->getTableCacheTag()]]));
+    };
+    Yii::$app->db->on(yii\db\Connection::EVENT_COMMIT_TRANSACTION, $seen);
+    $r->replace($fresh, 'description_full', [['old' => '<p>', 'new' => '<p>кеш ']]);
+    Yii::$app->db->off(yii\db\Connection::EVENT_COMMIT_TRANSACTION, $seen);
+    $check($committed && $cache->get('page') === false, 'the cache is dropped after the commit too');
     echo "OK, $checks checks\n";
 } finally {
     CmsSiteRevision::deleteAll(['object_type' => 'cms_tree', 'object_id' => $page->id]);

@@ -22,6 +22,8 @@ use yii\helpers\ArrayHelper;
  *
  * - The latest revision is the present value. The value before the first known change is kept as `initial`; a value put past the
  *   models (updateAll, SQL) is found at the next change and kept as `outside`. So whatever is replaced can be returned.
+ * - Changes of the texts of one record go one after another (hold()): otherwise of two simultaneous saves nobody could tell which text
+ *   each has replaced.
  * - An ordinary save never fails because of its history: the failure goes to the log. A change made here (replace, restore) is the
  *   other way round: without its history it is not made.
  * - Nothing is read when a page is shown; a save that does not touch these texts makes no query.
@@ -51,6 +53,8 @@ class Revisions extends Component
 
     /** The fingerprint of a value that is not set. */
     private const UNSET = '0000000000000000';
+    /** Seconds a save waits for another one of the same record. */
+    private const LOCK_SECONDS = 3;
     private const RECORD_FIELDS = ['description_short', 'description_full'];
 
     /** @var array|null [source, client] of the change being made, when it is not told by the application itself */
@@ -132,28 +136,87 @@ class Revisions extends Component
 
     // ---------- every save ----------
 
-    /** Before an update: the texts about to change as they are in the database now, not as the record was loaded once. */
+    /**
+     * Before an update: the texts about to change as they are in the database now, not as the record was loaded once.
+     *
+     * @return array|null [field => ['value' => …, 'last' => the number of the latest revision at this moment]]
+     */
     public function former(ActiveRecord $model): ?array
     {
         $type = $this->typeOf($model);
-        if (!$type) {
-            return null;
-        }
-        $fields = $type === self::THEME
-            ? ($model->isAttributeChanged('config') ? $this->fields($type) : [])
-            : array_values(array_filter($this->fields($type), static function ($field) use ($model) { return $model->isAttributeChanged($field); }));
-        if (!$fields || !$this->isReady() || $this->isSkipped($model)) {
+        $fields = $this->changing($model);
+        if (!$type || !$fields) {
             return null;
         }
         try {
+            // The numbers first: a save finished between the two queries is then seen as a newer revision, not as a change past the history.
+            $last = $this->lastOnes($type, (int)$model->id);
             $stored = $this->stored($model);
+            if ($stored === null) {
+                return null;
+            }
+            $result = [];
+            foreach ($fields as $field) {
+                $result[$field] = ['value' => $stored[$field], 'last' => (int)($last[$field]['id'] ?? 0)];
+            }
 
-            return $stored === null ? null : array_intersect_key($stored, array_flip($fields));
+            return $result;
         } catch (\Throwable $e) {
             $this->failed($e);
 
             return null;
         }
+    }
+
+    /**
+     * Makes others who change the texts of this record wait until release(). A named lock of the database and not a transaction: what
+     * other packages do after a save goes on outside of one, as before. When it cannot be got, the save goes on without it.
+     *
+     * @return string|null the name, to be released
+     */
+    public function hold(ActiveRecord $model): ?string
+    {
+        return $this->changing($model) ? $this->lock((string)$this->typeOf($model), (int)$model->id) : null;
+    }
+
+    public function release(string $name): void
+    {
+        try {
+            $this->db()->createCommand('SELECT RELEASE_LOCK(:name)', [':name' => $name])->queryScalar();
+        } catch (\Throwable $e) {
+            // The connection is gone and the lock with it.
+            Yii::warning($e->getMessage(), self::class);
+        }
+    }
+
+    private function lock(string $type, int $id): ?string
+    {
+        if ($this->db()->driverName !== 'mysql') {
+            return null;
+        }
+        // Names are common to the whole server and at most 64 characters long.
+        $name = 'sx-rev-'.md5($this->db()->dsn.'|'.$this->db()->tablePrefix.'|'.$type.'|'.$id);
+        try {
+            return (int)$this->db()->createCommand('SELECT GET_LOCK(:name, :seconds)', [':name' => $name, ':seconds' => self::LOCK_SECONDS])->queryScalar() === 1 ? $name : null;
+        } catch (\Throwable $e) {
+            $this->failed($e);
+
+            return null;
+        }
+    }
+
+    /** @return string[] the texts this save changes and the history keeps */
+    private function changing(ActiveRecord $model): array
+    {
+        $type = $this->typeOf($model);
+        if (!$type) {
+            return [];
+        }
+        $fields = $type === self::THEME
+            ? ($model->isAttributeChanged('config') ? $this->fields($type) : [])
+            : array_values(array_filter($this->fields($type), static function ($field) use ($model) { return $model->isAttributeChanged($field); }));
+
+        return $fields && $this->isReady() && !$this->isSkipped($model) ? $fields : [];
     }
 
     /**
@@ -166,12 +229,12 @@ class Revisions extends Component
     {
         $type = $this->typeOf($model);
         try {
-            foreach ($former as $field => $before) {
+            foreach ($former as $field => ['value' => $before, 'last' => $last]) {
                 $now = $this->value($model, $field);
                 if (!in_array($type === self::THEME ? 'config' : $field, $changed, true) || $this->hash($before) === $this->hash($now)) {
                     continue;
                 }
-                $this->keepFormer($model, $type, $field, $before);
+                $this->keepFormer($model, $type, $field, $before, $last);
                 $writing = $this->_writing && [$this->_writing['type'], $this->_writing['id'], $this->_writing['field']] === [$type, (int)$model->id, $field] ? $this->_writing : null;
                 $this->insert($model, $type, $field, $now, $writing['kind'] ?? CmsSiteRevision::KIND_CHANGE, $writing['restored_id'] ?? null);
                 $this->prune($type, (int)$model->id, $field);
@@ -181,14 +244,23 @@ class Revisions extends Component
         }
     }
 
-    /** The value being replaced, unless the history has it already. */
-    private function keepFormer(ActiveRecord $model, string $type, string $field, ?string $value): void
+    /**
+     * The value being replaced must stand right before the new one. It is the latest revision; when it is not, it was put past the
+     * history — even if the history had the same text long ago.
+     *
+     * @param int $seen the latest revision at the moment the value was read
+     */
+    private function keepFormer(ActiveRecord $model, string $type, string $field, ?string $value, int $seen): void
     {
-        $where = ['object_type' => $type, 'object_id' => (int)$model->id, 'field' => $field];
         $last = $this->lastOnes($type, (int)$model->id, $field)[$field] ?? null;
         if (!$last) {
             $this->insert($model, $type, $field, $value, CmsSiteRevision::KIND_INITIAL);
-        } elseif ($last['hash'] !== $this->hash($value) && !(new Query())->from(CmsSiteRevision::tableName())->where($where + ['hash' => $this->hash($value)])->exists($this->db())) {
+        } elseif ($last['hash'] === $this->hash($value)) {
+            return;
+        } elseif ((int)$last['id'] === $seen || !(new Query())->from(CmsSiteRevision::tableName())
+                ->where(['object_type' => $type, 'object_id' => (int)$model->id, 'field' => $field, 'hash' => $this->hash($value)])->exists($this->db())) {
+            // A newer revision than the one seen means a save that went by without the lock (hold() had not waited long enough): it has
+            // replaced this value itself, and only a value that is nowhere in the history is added then.
             $this->insert($model, $type, $field, $value, CmsSiteRevision::KIND_OUTSIDE);
         }
     }
@@ -215,6 +287,7 @@ class Revisions extends Component
         ])->execute();
     }
 
+    /** The latest two — the present value and the one it has replaced — stay whatever the limits are. */
     private function prune(string $type, int $id, string $field): void
     {
         $rows = (new Query())->select(['id', 'bytes' => 'LENGTH([[content]])'])->from(CmsSiteRevision::tableName())
@@ -406,8 +479,11 @@ class Revisions extends Component
             throw new RevisionException('not_ready', 'История текстов на этом сайте ещё не готова: примените миграции.');
         }
         $class = $this->classes()[$type];
-        $transaction = $this->db()->beginTransaction();
+        // Before the row, as an ordinary save does: in the other order the two would wait for each other.
+        $held = $this->lock($type, $id);
+        $transaction = null;
         try {
+            $transaction = $this->db()->beginTransaction();
             // The first query of the transaction: whatever is read after it is not older than the lock.
             $model = $class::findBySql('SELECT * FROM '.$class::tableName().' WHERE [[id]] = :id FOR UPDATE', [':id' => $id])->one();
             if (!$model) {
@@ -416,10 +492,14 @@ class Revisions extends Component
             $result = $change($model);
             $transaction->commit();
         } catch (\Throwable $e) {
-            if ($transaction->isActive) {
+            if ($transaction && $transaction->isActive) {
                 $transaction->rollBack();
             }
             throw $this->explained($e);
+        } finally {
+            if ($held) {
+                $this->release($held);
+            }
         }
         if (!empty($result['changed'])) {
             // Saving has dropped the caches before the commit: a page shown meanwhile could have put the former text there.
@@ -434,6 +514,7 @@ class Revisions extends Component
         if (strlen((string)$value) > $this->maxTextBytes) {
             throw new RevisionException('too_long', 'Текст получится слишком большим: '.$this->kb(strlen($value)).', можно не больше '.$this->kb($this->maxTextBytes).'. Ничего не изменено.');
         }
+        $replaced = $this->hash($this->value($model, $field));
         $attribute = $type === self::THEME ? 'config' : $field;
         if ($type === self::THEME) {
             $value = $this->setTheme($model, $field, $value);
@@ -462,11 +543,11 @@ class Revisions extends Component
             throw new RevisionException('not_stored', 'База сохранила текст не полностью (не поместился или в нём есть знаки, которых база не принимает, например эмодзи). Правка отменена.');
         }
         $after = $this->last($type, (int)$model->id, $field);
-        if (!$after || $after->hash !== $this->hash($this->value($model, $field))) {
+        // By the text itself: the answer promises that this revision brings back what was on the site.
+        $before = $after ? $this->query($type, (int)$model->id, $field)->andWhere(['<', 'id', $after->id])->andWhere(['hash' => $replaced])->limit(1)->one() : null;
+        if (!$before || $after->hash !== $this->hash($this->value($model, $field))) {
             throw new RevisionException('no_history', 'Не удалось записать историю текста, поэтому правка отменена.');
         }
-        // The one replaced: the latest until now, or the baseline written by this very save.
-        $before = $this->query($type, (int)$model->id, $field)->andWhere(['<', 'id', $after->id])->limit(1)->one();
 
         return ['model' => $model, 'before' => $before, 'after' => $after];
     }

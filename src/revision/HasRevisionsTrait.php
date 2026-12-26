@@ -8,8 +8,22 @@ namespace skeeks\cms\revision;
  */
 trait HasRevisionsTrait
 {
-    /** @var array|null texts about to change, as they are in the database: [field => value] */
+    /** @var array|null what Revisions::former() gave for the texts about to change */
     private $_revisionFormer;
+
+    /** The whole update — before, the query, after — one at a time for a record whose texts change (Revisions::hold()). */
+    protected function updateInternal($attributes = null)
+    {
+        $revisions = Revisions::instance();
+        $held = $revisions ? $revisions->hold($this) : null;
+        try {
+            return parent::updateInternal($attributes);
+        } finally {
+            if ($held) {
+                $revisions->release($held);
+            }
+        }
+    }
 
     public function beforeSave($insert)
     {

@@ -269,6 +269,11 @@ override and not a behavior, so lists of records shown on the site pay nothing. 
 | `productsFromConsole` | false | changes of products by console programs (imports) are not kept |
 | `orphanDays` | 30 | the history of a deleted record |
 
+The replaced value always stands right before the new one and is not removed by the same change. It is compared with the latest
+revision only, never searched for in the whole history: the same text may have been there long ago. To tell this from a
+simultaneous save, `updateInternal()` of the trait holds a named lock of the database (`GET_LOCK`, 3 seconds, then goes on without
+it) while these texts are saved; `replace()` and `restore()` take it before the row.
+
 Limits are applied on every write; the job `cms.revision-cleanup` (daily agent `cms/revision/cleanup`) removes the history of
 deleted records and applies a limit that was made smaller. There is no screen in the administration yet and no removal in the API.
 

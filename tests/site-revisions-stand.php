@@ -38,6 +38,19 @@ $refused = static function (string $reason, callable $call, string $what) use ($
     throw new RuntimeException('FAIL, not refused: '.$what);
 };
 
+/** The database refuses the rows of the history and nothing else. */
+class NoHistoryCommand extends yii\db\Command
+{
+    public function execute()
+    {
+        if (preg_match('/^INSERT INTO `?\w*cms_site_revision/', $this->getRawSql())) {
+            throw new yii\db\Exception('The history is refused by the test.');
+        }
+
+        return parent::execute();
+    }
+}
+
 $db = Yii::$app->db;
 $transaction = $db->beginTransaction();
 try {
@@ -171,6 +184,72 @@ try {
     $warned = $r->restore($previous);
     $check($warned['later'][0]['revision'] === null && !$warned['changed'], 'a change past the history warns too');
     $check($r->restore($previous, $warned['state']['revision'], true)['changed'] && in_array('<p>SQL 2</p>', $texts($page, 'description_full'), true), 'and it is kept as well');
+
+    // ---------- a text the history had long ago is on the site again, past the models ----------
+    $again = static function () use ($site): CmsTree {
+        $page = new CmsTree(['name' => 'Прежний текст', 'description_full' => 'A']);
+        $page->appendTo($site->rootCmsTree)->save();
+
+        return CmsTree::findOne($page->id);
+    };
+    $sql = static function (CmsTree $page, string $text): void { CmsTree::updateAll(['description_full' => $text], ['id' => $page->id]); };
+    $page = $again();
+    $r->replace($page, 'description_full', [['old' => 'A', 'new' => 'B']]);
+    $sql($page, 'A');
+    $done = $r->replace($page, 'description_full', [['old' => 'A', 'new' => 'C']]);
+    $check($done['before']->getText() === 'A', 'before is the text that was on the site, not the one of the history: '.$done['before']->getText());
+    $check($texts($page, 'description_full') === ['A', 'B', 'A', 'C'] && $kinds($page, 'description_full') === ['initial', 'change', 'outside', 'change'], 'it stands right before the new one');
+    $sql($page, 'B');
+    $first = $r->query('cms_tree', $page->id)->orderBy(['id' => SORT_ASC])->limit(1)->one();
+    $warned = $r->restore($first);
+    $done = $r->restore($first, $warned['state']['revision'], true);
+    $check($done['changed'] && $done['before']->getText() === 'B' && array_slice($texts($page, 'description_full'), -3) === ['C', 'B', 'A'], 'the same for a return');
+    $page = $again();
+    foreach (['B', 'C'] as $text) { $page->description_full = $text; $page->save(); }
+    $sql($page, 'A');
+    $page->description_full = 'D';
+    $page->save();
+    $check(array_slice($texts($page, 'description_full'), -2) === ['A', 'D'], 'the same for an ordinary save');
+    $r->limit = 3;
+    $page = $again();
+    foreach (['B', 'C'] as $text) { $page->description_full = $text; $page->save(); }
+    $sql($page, 'A');
+    $done = $r->replace($page, 'description_full', [['old' => 'A', 'new' => 'D']]);
+    $check($texts($page, 'description_full') === ['C', 'A', 'D'] && $done['before']->getText() === 'A', 'the replaced text is not removed by the same change: '.implode($texts($page, 'description_full')));
+    $r->limit = 50;
+
+    // The lock is free after a save, and after one that was stopped.
+    $free = static fn(string $name): bool => (int)$db->createCommand('SELECT IS_FREE_LOCK(:n)', [':n' => $name])->queryScalar() === 1;
+    $page = $again();
+    $page->description_full = 'B';
+    $name = $r->hold($page);
+    $check($name && !$free($name), 'a save holds the record');
+    $r->release($name);
+    $check($page->save() && $free($name), 'and lets it go');
+    $page->description_full = 'C';
+    $stop = static function ($event) { throw new RuntimeException('stopped'); };
+    $page->on(CmsTree::EVENT_BEFORE_UPDATE, $stop);
+    try { $page->save(); $check(false, 'the save is stopped'); } catch (RuntimeException $e) { $check($e->getMessage() === 'stopped' && $free($name), 'a stopped one lets it go too'); }
+    $page->off(CmsTree::EVENT_BEFORE_UPDATE, $stop);
+    $page->name = 'Без текста';
+    $page->refresh();
+    $page->name = 'Без текста';
+    $check($r->hold($page) === null, 'a save without these texts holds nothing');
+
+    // ---------- a change without its history is not made ----------
+    $page = $again();
+    $r->replace($page, 'description_full', [['old' => 'A', 'new' => 'B']]);
+    $command = $db->commandClass;
+    $db->commandClass = NoHistoryCommand::class;
+    try {
+        $refused('no_history', static fn() => $r->replace($page, 'description_full', [['old' => 'B', 'new' => 'C']]), 'the history cannot be written');
+        $check($stored($page, 'description_full') === 'B', 'the change is taken back');
+        $page = CmsTree::findOne($page->id);
+        $page->description_full = 'D';
+        $check($page->save() && $stored($page, 'description_full') === 'D', 'an ordinary save goes on');
+    } finally {
+        $db->commandClass = $command;
+    }
 
     // ---------- a record ----------
     $content = CmsContent::find()->andWhere(['base_role' => null])->one();
