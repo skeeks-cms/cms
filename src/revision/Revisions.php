@@ -1,0 +1,677 @@
+<?php
+
+namespace skeeks\cms\revision;
+
+use skeeks\cms\backend\BackendComponent;
+use skeeks\cms\models\CmsContentElement;
+use skeeks\cms\models\CmsSiteRevision;
+use skeeks\cms\models\CmsTheme;
+use skeeks\cms\models\CmsTree;
+use skeeks\cms\models\Tree;
+use skeeks\cms\web\SessionUser;
+use Yii;
+use yii\base\Component;
+use yii\db\ActiveRecord;
+use yii\db\PdoValue;
+use yii\db\Query;
+use yii\helpers\ArrayHelper;
+
+/**
+ * History of the texts a site is made of (`Yii::$app->siteRevisions`): the text of a section and of a record, the own header,
+ * footer and CSS of a theme. Written on every save of these models, whoever saves them (HasRevisionsTrait).
+ *
+ * - The latest revision is the present value. The value before the first known change is kept as `initial`; a value put past the
+ *   models (updateAll, SQL) is found at the next change and kept as `outside`. So whatever is replaced can be returned.
+ * - An ordinary save never fails because of its history: the failure goes to the log. A change made here (replace, restore) is the
+ *   other way round: without its history it is not made.
+ * - Nothing is read when a page is shown; a save that does not touch these texts makes no query.
+ *
+ * Settings are properties of the application component. Test: tests/site-revisions-stand.php.
+ */
+class Revisions extends Component
+{
+    public const TREE = 'cms_tree';
+    public const ELEMENT = 'cms_content_element';
+    public const THEME = 'cms_theme';
+
+    /** @var bool */
+    public $enabled = true;
+    /** @var int revisions of one text that are kept, the latest ones; at least 2 */
+    public $limit = 50;
+    /** @var int packed bytes of the history of one text: over it the oldest go earlier than by $limit, the latest two always stay */
+    public $maxBytes = 3145728;
+    /** @var int the longest text replace() and restore() write */
+    public $maxTextBytes = 2097152;
+    /** @var string[] settings of a theme that are texts */
+    public $themeFields = ['header_custom_html', 'footer_custom_html', 'css_code'];
+    /** @var bool keep changes of products made by console programs (imports, synchronization): they rewrite whole catalogs */
+    public $productsFromConsole = false;
+    /** @var int days the history of a deleted record stays */
+    public $orphanDays = 30;
+
+    /** The fingerprint of a value that is not set. */
+    private const UNSET = '0000000000000000';
+    private const RECORD_FIELDS = ['description_short', 'description_full'];
+
+    /** @var array|null [source, client] of the change being made, when it is not told by the application itself */
+    private $_context;
+    /** @var array|null what replace()/restore() writes now: [type, id, field, kind, restored_id] */
+    private $_writing;
+    /** @var bool|null */
+    private $_ready;
+
+    /** The component, or null when the site has no history. */
+    public static function instance(): ?self
+    {
+        $revisions = Yii::$app && Yii::$app->has('siteRevisions') ? Yii::$app->get('siteRevisions') : null;
+
+        return $revisions instanceof self && $revisions->enabled ? $revisions : null;
+    }
+
+    // ---------- what has a history ----------
+
+    /** @return string[] table => class */
+    public function classes(): array
+    {
+        return [self::TREE => CmsTree::class, self::ELEMENT => CmsContentElement::class, self::THEME => CmsTheme::class];
+    }
+
+    public function typeOf(ActiveRecord $model): ?string
+    {
+        return $model instanceof Tree ? self::TREE : ($model instanceof CmsContentElement ? self::ELEMENT : ($model instanceof CmsTheme ? self::THEME : null));
+    }
+
+    /** @return string[] */
+    public function fields(string $type): array
+    {
+        return $type === self::THEME ? array_values($this->themeFields) : self::RECORD_FIELDS;
+    }
+
+    /** The value of the record as it is loaded; null — a setting the theme has its own value of. */
+    public function value(ActiveRecord $model, string $field): ?string
+    {
+        if ($model instanceof CmsTheme) {
+            return $this->ofConfig($model->config, $field);
+        }
+
+        return (string)$model->getAttribute($field);
+    }
+
+    /** The same, with the theme's own value in place of one that is not set: what the site shows. */
+    public function shown(ActiveRecord $model, string $field): string
+    {
+        $value = $this->value($model, $field);
+        if ($value === null) {
+            $form = $this->themeForm($model);
+            $value = $form && $form->canGetProperty($field) && is_string($form->{$field}) ? $form->{$field} : '';
+        }
+
+        return $value;
+    }
+
+    /**
+     * The state of the texts, to be passed back with a change: [field => ['revision' => '12-9f8e7d6c5b4a3210', 'number' => 12]].
+     * Before the first change the number is 0. The second half is a fingerprint of the text itself, so a change made past the
+     * history is noticed as well.
+     */
+    public function state(ActiveRecord $model): array
+    {
+        $type = $this->typeOf($model);
+        $result = [];
+        if (!$type || $model->isNewRecord) {
+            return $result;
+        }
+        $last = $this->isReady() ? $this->lastOnes($type, (int)$model->id) : [];
+        foreach ($this->fields($type) as $field) {
+            $number = isset($last[$field]) ? (int)$last[$field]['id'] : 0;
+            $result[$field] = ['revision' => $number.'-'.$this->hash($this->value($model, $field)), 'number' => $number];
+        }
+
+        return $result;
+    }
+
+    // ---------- every save ----------
+
+    /** Before an update: the texts about to change as they are in the database now, not as the record was loaded once. */
+    public function former(ActiveRecord $model): ?array
+    {
+        $type = $this->typeOf($model);
+        if (!$type) {
+            return null;
+        }
+        $fields = $type === self::THEME
+            ? ($model->isAttributeChanged('config') ? $this->fields($type) : [])
+            : array_values(array_filter($this->fields($type), static function ($field) use ($model) { return $model->isAttributeChanged($field); }));
+        if (!$fields || !$this->isReady() || $this->isSkipped($model)) {
+            return null;
+        }
+        try {
+            $stored = $this->stored($model);
+
+            return $stored === null ? null : array_intersect_key($stored, array_flip($fields));
+        } catch (\Throwable $e) {
+            $this->failed($e);
+
+            return null;
+        }
+    }
+
+    /**
+     * After an update.
+     *
+     * @param array    $former  what former() gave
+     * @param string[] $changed the attributes that were saved
+     */
+    public function keep(ActiveRecord $model, array $former, array $changed): void
+    {
+        $type = $this->typeOf($model);
+        try {
+            foreach ($former as $field => $before) {
+                $now = $this->value($model, $field);
+                if (!in_array($type === self::THEME ? 'config' : $field, $changed, true) || $this->hash($before) === $this->hash($now)) {
+                    continue;
+                }
+                $this->keepFormer($model, $type, $field, $before);
+                $writing = $this->_writing && [$this->_writing['type'], $this->_writing['id'], $this->_writing['field']] === [$type, (int)$model->id, $field] ? $this->_writing : null;
+                $this->insert($model, $type, $field, $now, $writing['kind'] ?? CmsSiteRevision::KIND_CHANGE, $writing['restored_id'] ?? null);
+                $this->prune($type, (int)$model->id, $field);
+            }
+        } catch (\Throwable $e) {
+            $this->failed($e);
+        }
+    }
+
+    /** The value being replaced, unless the history has it already. */
+    private function keepFormer(ActiveRecord $model, string $type, string $field, ?string $value): void
+    {
+        $where = ['object_type' => $type, 'object_id' => (int)$model->id, 'field' => $field];
+        $last = $this->lastOnes($type, (int)$model->id, $field)[$field] ?? null;
+        if (!$last) {
+            $this->insert($model, $type, $field, $value, CmsSiteRevision::KIND_INITIAL);
+        } elseif ($last['hash'] !== $this->hash($value) && !(new Query())->from(CmsSiteRevision::tableName())->where($where + ['hash' => $this->hash($value)])->exists($this->db())) {
+            $this->insert($model, $type, $field, $value, CmsSiteRevision::KIND_OUTSIDE);
+        }
+    }
+
+    private function insert(ActiveRecord $model, string $type, string $field, ?string $value, string $kind, ?int $restored = null): void
+    {
+        $authored = in_array($kind, [CmsSiteRevision::KIND_CHANGE, CmsSiteRevision::KIND_RESTORE], true);
+        [$source, $client] = $this->source();
+        $this->db()->createCommand()->insert(CmsSiteRevision::tableName(), [
+            'created_at' => time(),
+            'created_by' => $authored ? $this->userId() : null,
+            'impersonated_by' => $authored ? $this->impersonator() : null,
+            'cms_site_id' => $model->getAttribute('cms_site_id') ?: null,
+            'object_type' => $type,
+            'object_id' => (int)$model->id,
+            'field' => $field,
+            'kind' => $kind,
+            'source' => $source,
+            'client' => $authored ? $client : '',
+            'restored_id' => $restored,
+            'size' => strlen((string)$value),
+            'hash' => $this->hash($value),
+            'content' => $value === null ? null : new PdoValue(gzcompress($value, 6), \PDO::PARAM_LOB),
+        ])->execute();
+    }
+
+    private function prune(string $type, int $id, string $field): void
+    {
+        $rows = (new Query())->select(['id', 'bytes' => 'LENGTH([[content]])'])->from(CmsSiteRevision::tableName())
+            ->where(['object_type' => $type, 'object_id' => $id, 'field' => $field])->orderBy(['id' => SORT_DESC])->all($this->db());
+        $sum = 0;
+        $old = [];
+        foreach ($rows as $i => $row) {
+            $sum += (int)$row['bytes'];
+            if ($i >= 2 && ($i >= $this->limit || $sum > $this->maxBytes)) {
+                $old[] = (int)$row['id'];
+            }
+        }
+        if ($old) {
+            $this->db()->createCommand()->delete(CmsSiteRevision::tableName(), ['id' => $old])->execute();
+        }
+    }
+
+    /**
+     * Daily (jobs\RevisionCleanupJobHandler): the history of deleted records, and histories over a limit that was made smaller.
+     *
+     * @return int removed revisions
+     */
+    public function cleanup(): int
+    {
+        if (!$this->isReady()) {
+            return 0;
+        }
+        $table = CmsSiteRevision::tableName();
+        $before = (int)(new Query())->from($table)->count('*', $this->db());
+        foreach ($this->classes() as $type => $class) {
+            $gone = (new Query())->select('r.object_id')->from(['r' => $table])->leftJoin(['o' => $class::tableName()], '[[o.id]] = [[r.object_id]]')
+                ->where(['r.object_type' => $type, 'o.id' => null])->groupBy('r.object_id')
+                ->having(['<', 'MAX([[r.created_at]])', time() - 86400 * max(0, (int)$this->orphanDays)])->column($this->db());
+            foreach (array_chunk($gone, 500) as $ids) {
+                $this->db()->createCommand()->delete($table, ['object_type' => $type, 'object_id' => $ids])->execute();
+            }
+        }
+        $long = (new Query())->select(['object_type', 'object_id', 'field'])->from($table)->groupBy(['object_type', 'object_id', 'field'])
+            ->having(['or', ['>', 'COUNT(*)', max(2, (int)$this->limit)], ['>', 'SUM(LENGTH([[content]]))', (int)$this->maxBytes]])->all($this->db());
+        foreach ($long as $row) {
+            $this->prune($row['object_type'], (int)$row['object_id'], $row['field']);
+        }
+
+        return max(0, $before - (int)(new Query())->from($table)->count('*', $this->db()));
+    }
+
+    // ---------- a change of a piece, a return ----------
+
+    /**
+     * Replaces pieces of a text: all of them or none (TextPatch). The record is locked, the pieces are looked for in the text of
+     * this very moment, so what others changed beside them stays.
+     *
+     * @param string|null $revision the state the caller has read (state()) or its number: any change since is a refusal
+     * @return array changed, repeated — the same change is the latest one already, model, before, after — revisions
+     * @throws RevisionException nothing was changed
+     */
+    public function replace(ActiveRecord $object, string $field, array $edits, ?string $revision = null): array
+    {
+        [$type, $id] = $this->target($object, $field);
+
+        return $this->locked($type, $id, function (ActiveRecord $model) use ($type, $field, $edits, $revision) {
+            $text = $this->shown($model, $field);
+            $last = $this->last($type, (int)$model->id, $field);
+            $same = $revision === null ? null : $this->matches($revision, $model, $field, $last);
+            if ($same !== true && $this->isRepeat($model, $field, $text, $edits, $last, $revision)) {
+                return ['changed' => false, 'repeated' => true, 'model' => $model, 'before' => null, 'after' => $last];
+            }
+            if ($same === false) {
+                throw new RevisionException('stale', 'Текст изменился после того, как вы его прочитали'.$this->lastChange($model, $field, $last).'. Ничего не изменено: прочитайте текст заново и повторите правку.');
+            }
+            $value = TextPatch::apply($text, $edits);
+            if ($value === $text) {
+                throw new RevisionException('bad_edits', 'Все замены вместе возвращают прежний текст, менять нечего.');
+            }
+
+            return ['changed' => true, 'repeated' => false] + $this->write($model, $type, $field, $value, CmsSiteRevision::KIND_CHANGE);
+        });
+    }
+
+    /**
+     * Puts the text of a revision back. The present text stays in the history: a return is one more revision.
+     *
+     * Somebody else's later change is not undone silently: the answer has `later` and nothing is changed until the call is
+     * repeated with $confirm and the state shown by that answer.
+     *
+     * @return array changed, later — revisions of others over this one (['revision' => ?CmsSiteRevision]), state, model, before, after
+     * @throws RevisionException nothing was changed
+     */
+    public function restore(CmsSiteRevision $target, ?string $revision = null, bool $confirm = false): array
+    {
+        $class = $this->classes()[$target->object_type] ?? null;
+        if (!$class || !in_array($target->field, $this->fields($target->object_type), true)) {
+            throw new RevisionException('no_history', 'У этого текста больше нет истории.');
+        }
+
+        return $this->locked($target->object_type, (int)$target->object_id, function (ActiveRecord $model) use ($target, $revision, $confirm) {
+            [$type, $field, $id] = [$target->object_type, $target->field, (int)$model->id];
+            $target = CmsSiteRevision::findOne($target->id);
+            if (!$target) {
+                throw new RevisionException('no_revision', 'Этой редакции уже нет в истории.');
+            }
+            $last = $this->last($type, $id, $field);
+            $answer = ['model' => $model, 'later' => [], 'state' => $this->state($model)[$field], 'before' => null, 'after' => $last];
+            $now = $this->value($model, $field);
+            if ($this->hash($now) === $target->hash) {
+                return ['changed' => false] + $answer;
+            }
+            $later = [];
+            if ($last && $last->hash !== $this->hash($now)) {
+                $later[] = ['revision' => null];
+            }
+            foreach ($this->query($type, $id, $field)->andWhere(['>', 'id', $target->id])->all() as $item) {
+                if (!$this->isOwn($item)) {
+                    $later[] = ['revision' => $item];
+                }
+            }
+            $same = $revision === null ? null : $this->matches($revision, $model, $field, $last);
+            if ($later && !($confirm && $same === true)) {
+                return ['changed' => false, 'later' => $later] + $answer;
+            }
+            if ($same === false) {
+                throw new RevisionException('stale', 'Текст изменился после того, как вы его прочитали'.$this->lastChange($model, $field, $last).'. Ничего не изменено: прочитайте историю заново.');
+            }
+
+            return ['changed' => true, 'later' => $later] + $this->write($model, $type, $field, $target->getText(), CmsSiteRevision::KIND_RESTORE, (int)$target->id) + $answer;
+        });
+    }
+
+    /** Revisions of the texts of a record, the latest first, without the texts themselves. */
+    public function query(string $type, int $id, ?string $field = null): \yii\db\ActiveQuery
+    {
+        return CmsSiteRevision::find()->select(array_values(array_diff((new CmsSiteRevision())->attributes(), ['content'])))
+            ->andWhere(['object_type' => $type, 'object_id' => $id])->andFilterWhere(['field' => $field])->orderBy(['id' => SORT_DESC]);
+    }
+
+    /** Whether the table is there: the code of an update comes before its migration. */
+    public function isReady(): bool
+    {
+        if ($this->_ready) {
+            return true;
+        }
+        $key = [__METHOD__, $this->db()->dsn, $this->db()->tablePrefix];
+        $cache = Yii::$app->has('cache') ? Yii::$app->getCache() : null;
+        // Only «yes» is remembered.
+        if ($cache && $cache->get($key)) {
+            return $this->_ready = true;
+        }
+        try {
+            $this->_ready = $this->db()->getTableSchema(CmsSiteRevision::tableName(), true) !== null;
+        } catch (\Throwable $e) {
+            $this->_ready = false;
+        }
+        if ($this->_ready && $cache) {
+            $cache->set($key, true, 86400);
+        }
+
+        return $this->_ready;
+    }
+
+    /**
+     * Where the changes come from until the next call: ['api', 'name of the program'], null — told by the application.
+     *
+     * @return array|null the former context, to be put back
+     */
+    public function setContext(?array $context): ?array
+    {
+        $former = $this->_context;
+        $this->_context = $context;
+
+        return $former;
+    }
+
+    // ---------- inside ----------
+
+    /** @return array [type, id] */
+    private function target(ActiveRecord $object, string $field): array
+    {
+        $type = $this->typeOf($object);
+        if (!$type || $object->isNewRecord || !in_array($field, $this->fields($type), true)) {
+            throw new RevisionException('no_field', 'Править по кускам можно только: '.($type ? implode(', ', $this->fields($type)) : 'тексты разделов, записей и тем').'.');
+        }
+
+        return [$type, (int)$object->id];
+    }
+
+    private function locked(string $type, int $id, callable $change): array
+    {
+        if (!$this->isReady()) {
+            throw new RevisionException('not_ready', 'История текстов на этом сайте ещё не готова: примените миграции.');
+        }
+        $class = $this->classes()[$type];
+        $transaction = $this->db()->beginTransaction();
+        try {
+            // The first query of the transaction: whatever is read after it is not older than the lock.
+            $model = $class::findBySql('SELECT * FROM '.$class::tableName().' WHERE [[id]] = :id FOR UPDATE', [':id' => $id])->one();
+            if (!$model) {
+                throw new RevisionException('no_object', 'Записи #'.$id.' больше нет.');
+            }
+            $result = $change($model);
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            if ($transaction->isActive) {
+                $transaction->rollBack();
+            }
+            throw $this->explained($e);
+        }
+        if (!empty($result['changed'])) {
+            // Saving has dropped the caches before the commit: a page shown meanwhile could have put the former text there.
+            $result['model']->invalidateTableCache();
+        }
+
+        return $result;
+    }
+
+    private function write(ActiveRecord $model, string $type, string $field, ?string $value, string $kind, ?int $restored = null): array
+    {
+        if (strlen((string)$value) > $this->maxTextBytes) {
+            throw new RevisionException('too_long', 'Текст получится слишком большим: '.$this->kb(strlen($value)).', можно не больше '.$this->kb($this->maxTextBytes).'. Ничего не изменено.');
+        }
+        $attribute = $type === self::THEME ? 'config' : $field;
+        if ($type === self::THEME) {
+            $value = $this->setTheme($model, $field, $value);
+        } else {
+            $model->setAttribute($field, $value);
+        }
+        $size = $type === self::THEME ? strlen(serialize($model->config)) : strlen((string)$value);
+        $room = $this->room($model, $attribute);
+        if ($size > $room) {
+            throw new RevisionException('too_long', ($type === self::THEME ? 'Настройки темы вместе с этим текстом' : 'Текст').' не поместятся в базе: '
+                .$this->kb($size).', место есть на '.$this->kb($room).'. Ничего не изменено.');
+        }
+
+        $this->_writing = ['type' => $type, 'id' => (int)$model->id, 'field' => $field, 'kind' => $kind, 'restored_id' => $restored];
+        try {
+            $saved = $model->save(true, [$attribute, 'updated_at', 'updated_by']);
+        } finally {
+            $this->_writing = null;
+        }
+        if (!$saved) {
+            throw new RevisionException('not_valid', 'Не сохранено: '.implode('; ', $model->getFirstErrors()));
+        }
+        // A database without the strict mode cuts what does not fit and says nothing.
+        $stored = $this->stored($model);
+        if ($this->hash($stored[$field] ?? null) !== $this->hash($this->value($model, $field))) {
+            throw new RevisionException('not_stored', 'База сохранила текст не полностью (не поместился или в нём есть знаки, которых база не принимает, например эмодзи). Правка отменена.');
+        }
+        $after = $this->last($type, (int)$model->id, $field);
+        if (!$after || $after->hash !== $this->hash($this->value($model, $field))) {
+            throw new RevisionException('no_history', 'Не удалось записать историю текста, поэтому правка отменена.');
+        }
+        // The one replaced: the latest until now, or the baseline written by this very save.
+        $before = $this->query($type, (int)$model->id, $field)->andWhere(['<', 'id', $after->id])->limit(1)->one();
+
+        return ['model' => $model, 'before' => $before, 'after' => $after];
+    }
+
+    private function setTheme(CmsTheme $theme, string $field, ?string $value): ?string
+    {
+        $config = (array)$theme->config;
+        if ($value === null) {
+            unset($config[$field]);
+        } else {
+            $form = $this->themeForm($theme);
+            if (!$form || !in_array($field, $form->safeAttributes(), true)) {
+                throw new RevisionException('no_field', 'У темы «'.$theme->code.'» нет настройки '.$field.'.');
+            }
+            $form->{$field} = $value;
+            if (!$form->validate([$field])) {
+                throw new RevisionException('not_valid', 'Не сохранено: '.implode('; ', $form->getFirstErrors()));
+            }
+            $config[$field] = $value = (string)$form->{$field};
+        }
+        $theme->config = $config;
+
+        return $value;
+    }
+
+    private function themeForm(CmsTheme $theme): ?\yii\base\Model
+    {
+        $object = $theme->objectTheme;
+        $form = $object ? $object->configFormModel : null;
+
+        return $form instanceof \yii\base\Model ? $form : null;
+    }
+
+    /** The same change sent twice (an answer was lost): the latest revision is mine and is these very edits of the one before it. */
+    private function isRepeat(ActiveRecord $model, string $field, string $text, array $edits, ?CmsSiteRevision $last, ?string $revision): bool
+    {
+        if (!$last || !$this->isOwn($last) || $last->kind !== CmsSiteRevision::KIND_CHANGE || $last->hash !== $this->hash($text)) {
+            return false;
+        }
+        $previous = CmsSiteRevision::find()->andWhere(['object_type' => $last->object_type, 'object_id' => $last->object_id, 'field' => $field])
+            ->andWhere(['<', 'id', $last->id])->orderBy(['id' => SORT_DESC])->limit(1)->one();
+        // With a state named, it must be the one before my change: otherwise the caller has read something else.
+        if (!$previous || ($revision !== null && !$this->isState($revision, $previous->hash, (int)$previous->id))) {
+            return false;
+        }
+        try {
+            return TextPatch::apply($previous->getText() ?? '', $edits) === $text;
+        } catch (RevisionException $e) {
+            return false;
+        }
+    }
+
+    private function matches(string $revision, ActiveRecord $model, string $field, ?CmsSiteRevision $last): bool
+    {
+        $hash = $this->hash($this->value($model, $field));
+
+        return $this->isState($revision, $hash, $last && $last->hash === $hash ? (int)$last->id : 0);
+    }
+
+    /** `12-9f8e7d6c5b4a3210` is compared by the text itself; a bare number — as the number of the latest revision. */
+    private function isState(string $revision, string $hash, int $number): bool
+    {
+        if (!preg_match('/^(\d{1,10})(?:-([0-9a-f]{16}))?$/D', trim($revision), $m)) {
+            throw new RevisionException('bad_revision', 'Непонятный номер редакции «'.mb_substr($revision, 0, 40).'». Возьмите revision из ответа с записью или темой либо number из истории.');
+        }
+
+        return isset($m[2]) ? $m[2] === $hash : $number > 0 && (int)$m[1] === $number;
+    }
+
+    /** Mine is what the same person changed through the same program: a person and their assistant work under one account. */
+    private function isOwn(CmsSiteRevision $revision): bool
+    {
+        $user = $this->userId();
+
+        return $user && $revision->getIsAuthored() && (int)$revision->created_by === $user && [$revision->source, $revision->client] === $this->source();
+    }
+
+    /** « (последнее изменение: 26.12.2026 21:30, Имя, Админка)» */
+    private function lastChange(ActiveRecord $model, string $field, ?CmsSiteRevision $last): string
+    {
+        if (!$last || !$last->getIsAuthored() || $last->hash !== $this->hash($this->value($model, $field))) {
+            return '';
+        }
+
+        return ' (последнее изменение: '.implode(', ', array_filter([Yii::$app->formatter->asDatetime($last->created_at, 'php:d.m.Y H:i'),
+            $last->createdBy ? (string)$last->createdBy->shortDisplayName : null, $last->client !== '' ? $last->client : ArrayHelper::getValue(CmsSiteRevision::sources(), $last->source)])).')';
+    }
+
+    /** @return array [source, client] */
+    private function source(): array
+    {
+        if ($this->_context) {
+            return [(string)$this->_context[0], mb_substr(trim((string)($this->_context[1] ?? '')), 0, 128)];
+        }
+        if (Yii::$app instanceof \yii\console\Application) {
+            return ['console', ''];
+        }
+        $backend = class_exists(BackendComponent::class) ? BackendComponent::getCurrent() : null;
+
+        return [$backend && $backend->controllerPrefix === 'admin' ? 'admin' : 'site', ''];
+    }
+
+    private function userId(): ?int
+    {
+        $user = Yii::$app->has('user') && !Yii::$app instanceof \yii\console\Application ? Yii::$app->user : null;
+
+        return $user && !$user->isGuest ? (int)$user->id : null;
+    }
+
+    private function impersonator(): ?int
+    {
+        if (!Yii::$app->has('impersonation') || !Yii::$app->has('user') || !Yii::$app->user instanceof SessionUser) {
+            return null;
+        }
+        $session = Yii::$app->impersonation->currentSession();
+
+        return $session ? (int)$session->impersonator_id : null;
+    }
+
+    private function isSkipped(ActiveRecord $model): bool
+    {
+        return !$this->productsFromConsole && Yii::$app instanceof \yii\console\Application && $model instanceof CmsContentElement
+            && $model->cmsContent && $model->cmsContent->isProducts;
+    }
+
+    /** The texts of the record as they are in the database: [field => value]. */
+    private function stored(ActiveRecord $model): ?array
+    {
+        $type = $this->typeOf($model);
+        $row = (new Query())->select($type === self::THEME ? ['config'] : self::RECORD_FIELDS)->from($model::tableName())->where(['id' => $model->id])->one($this->db());
+        if (!$row) {
+            return null;
+        }
+        $result = [];
+        $config = $type === self::THEME ? @unserialize((string)$row['config'], ['allowed_classes' => false]) : null;
+        foreach ($this->fields($type) as $field) {
+            $result[$field] = $type === self::THEME ? $this->ofConfig($config, $field) : (string)$row[$field];
+        }
+
+        return $result;
+    }
+
+    private function ofConfig($config, string $field): ?string
+    {
+        return is_array($config) && isset($config[$field]) && is_scalar($config[$field]) ? (string)$config[$field] : null;
+    }
+
+    /** @return array [field => [id, field, hash]] */
+    private function lastOnes(string $type, int $id, ?string $field = null): array
+    {
+        $table = CmsSiteRevision::tableName();
+        $ids = (new Query())->select(['id' => 'MAX([[id]])'])->from($table)->where(['object_type' => $type, 'object_id' => $id])->andFilterWhere(['field' => $field])
+            ->groupBy('field')->column($this->db());
+
+        return $ids ? (new Query())->select(['id', 'field', 'hash'])->from($table)->where(['id' => $ids])->indexBy('field')->all($this->db()) : [];
+    }
+
+    private function last(string $type, int $id, string $field): ?CmsSiteRevision
+    {
+        return $this->query($type, $id, $field)->limit(1)->one();
+    }
+
+    private function hash(?string $value): string
+    {
+        return $value === null ? self::UNSET : substr(hash('sha256', $value), 0, 16);
+    }
+
+    /** Bytes the column holds. */
+    private function room(ActiveRecord $model, string $attribute): int
+    {
+        $column = $model::getTableSchema()->getColumn($attribute);
+        $sizes = ['tinytext' => 255, 'text' => 65535, 'mediumtext' => 16777215];
+
+        return $column ? $sizes[strtolower((string)$column->dbType)] ?? PHP_INT_MAX : 0;
+    }
+
+    private function kb(int $bytes): string
+    {
+        return ceil($bytes / 1024).' КБ';
+    }
+
+    /** An ordinary save goes on without its history, but not after a deadlock: the database has undone the whole transaction. */
+    private function failed(\Throwable $e): void
+    {
+        if ($e instanceof \yii\db\Exception && (int)($e->errorInfo[1] ?? 0) === 1213) {
+            throw $e;
+        }
+        Yii::error('The history of a text is not written: '.$e->getMessage(), self::class);
+    }
+
+    private function explained(\Throwable $e): \Throwable
+    {
+        $code = $e instanceof \yii\db\Exception ? (int)($e->errorInfo[1] ?? 0) : 0;
+        if (in_array($code, [1205, 1213], true)) {
+            return new RevisionException('busy', 'Эту запись сейчас меняют. Ничего не изменено, повторите через несколько секунд.', $e);
+        }
+        if (in_array($code, [1366, 1406], true)) {
+            return new RevisionException('not_stored', 'База не приняла текст: он не поместился или в нём есть знаки, которых она не хранит, например эмодзи. Ничего не изменено.', $e);
+        }
+
+        return $e;
+    }
+
+    private function db(): \yii\db\Connection
+    {
+        return CmsSiteRevision::getDb();
+    }
+}

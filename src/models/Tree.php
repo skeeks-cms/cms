@@ -150,6 +150,7 @@ class Tree extends ActiveRecord
     use HasRelatedPropertiesTrait;
     use AutoTreeTrait;
     use HasLogTrait;
+    use \skeeks\cms\revision\HasRevisionsTrait;
 
     /**
      * @inheritdoc

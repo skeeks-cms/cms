@@ -49,6 +49,8 @@ use yii\helpers\ArrayHelper;
  */
 class CmsTheme extends ActiveRecord
 {
+    use \skeeks\cms\revision\HasRevisionsTrait;
+
     /**
      * @inheritdoc
      */

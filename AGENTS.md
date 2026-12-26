@@ -251,6 +251,35 @@ keeps `maxSize`/`minSize` in bytes; its form edits virtual `maxSizeMb`/
 count limits of a field». Test: tests/upload-limits-stand.php
 (UPLOAD_LIMITS_TEST=local, stand application, no database writes).
 
+## History of site texts (`siteRevisions`)
+
+`revision\Revisions` keeps every value of `description_short` / `description_full` of `cms_tree` and `cms_content_element` and of
+the settings `header_custom_html`, `footer_custom_html`, `css_code` of `cms_theme` in `cms_site_revision` (model
+`CmsSiteRevision`). Written by `HasRevisionsTrait` in `beforeSave` / `afterSave` of `Tree`, `CmsContentElement`, `CmsTheme`: an
+override and not a behavior, so lists of records shown on the site pay nothing. The contract for consumers is the skill's
+`references/site-revisions.md`. Settings are properties of the component:
+
+| Property | Default | |
+|---|---|---|
+| `enabled` | true | |
+| `limit` | 50 | revisions of one text, the latest ones |
+| `maxBytes` | 3 MB | packed bytes of the history of one text; the latest two always stay |
+| `maxTextBytes` | 2 MB | the longest text `replace()` / `restore()` write |
+| `themeFields` | the three above | settings of a theme that are texts |
+| `productsFromConsole` | false | changes of products by console programs (imports) are not kept |
+| `orphanDays` | 30 | the history of a deleted record |
+
+Limits are applied on every write; the job `cms.revision-cleanup` (daily agent `cms/revision/cleanup`) removes the history of
+deleted records and applies a limit that was made smaller. There is no screen in the administration yet and no removal in the API.
+
+`cms_theme.config` is `TEXT`: CSS, header, footer and all other settings of a theme together hold 64 KB. `Revisions` refuses a
+change that would not fit; an ordinary save on a database without the strict mode still cuts it silently.
+
+Tests: `php tests/text-patch.php`; `SITE_REVISIONS_TEST=local php tests/site-revisions-stand.php` (rolled back);
+`SITE_REVISIONS_RACE_TEST=disposable php tests/site-revisions-race.php` (several processes, commits);
+`SITE_REVISION_MIGRATION_TEST=local php tests/site-revision-migration-db.php` (its own database).
+`tests/support/web-app.php` boots the web application for a test.
+
 ## List value ownership
 PropertyTypeList adds an ownership validator through the property's getEnums relation. It validates single and multiple selections before RelatedPropertiesModel saves/replaces rows; empty optional selections remain allowed. This is validation, not a database constraint: save(false) and SQL can bypass it. tests/property-list-ownership.php covers cross-property, missing, empty and duplicate selections.
 

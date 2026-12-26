@@ -1,0 +1,266 @@
+<?php
+/**
+ * History of the texts of a site (revision\Revisions) on the stand database, rolled back: every save of a section, a record and
+ * a theme is kept with its author, a piece is replaced, a text is put back, somebody else's later change is not undone silently.
+ *
+ * SITE_REVISIONS_TEST=local php tests/site-revisions-stand.php   (TEST_APP_ROOT — /app by default)
+ */
+if (getenv('SITE_REVISIONS_TEST') !== 'local') {
+    throw new RuntimeException('Set SITE_REVISIONS_TEST=local.');
+}
+require __DIR__.'/support/web-app.php';
+
+use skeeks\cms\models\CmsContent;
+use skeeks\cms\models\CmsContentElement;
+use skeeks\cms\models\CmsSite;
+use skeeks\cms\models\CmsSiteRevision;
+use skeeks\cms\models\CmsTheme;
+use skeeks\cms\models\CmsTree;
+use skeeks\cms\models\CmsUser;
+use skeeks\cms\revision\RevisionException;
+use skeeks\cms\revision\Revisions;
+
+$checks = 0;
+$check = static function ($ok, string $what) use (&$checks) {
+    if (!$ok) {
+        throw new RuntimeException('FAIL: '.$what);
+    }
+    $checks++;
+};
+$refused = static function (string $reason, callable $call, string $what) use ($check): string {
+    try {
+        $call();
+    } catch (RevisionException $e) {
+        $check($e->reason === $reason, $what.' — got '.$e->reason.': '.$e->getMessage());
+
+        return $e->getMessage();
+    }
+    throw new RuntimeException('FAIL, not refused: '.$what);
+};
+
+$db = Yii::$app->db;
+$transaction = $db->beginTransaction();
+try {
+    $site = Yii::$app->skeeks->site = CmsSite::find()->default()->one();
+    [$anna, $boris] = CmsUser::find()->andWhere(['is_active' => 1])->orderBy('id')->limit(2)->all();
+    $as = static function (CmsUser $user, ?array $context = null) { Yii::$app->user->setIdentity($user); Yii::$app->siteRevisions->setContext($context); };
+    $r = Revisions::instance();
+    $check($r && $r->isReady(), 'the history is on and its table is there');
+    $kinds = static fn($model, string $field): array => array_reverse($r->query($r->typeOf($model), (int)$model->id, $field)->select('kind')->column());
+    $texts = static fn($model, string $field): array => array_map(static fn($i) => $i->getText(),
+        CmsSiteRevision::find()->andWhere(['object_type' => $r->typeOf($model), 'object_id' => $model->id, 'field' => $field])->orderBy('id')->all());
+    $stored = static fn($model, string $field) => (new yii\db\Query())->select($field)->from($model::tableName())->where(['id' => $model->id])->scalar();
+
+    // ---------- a section ----------
+    $as($anna);
+    $page = new CmsTree(['name' => 'Проверка истории', 'description_full' => '<p>Один &amp; два</p>']);
+    $check($page->appendTo($site->rootCmsTree)->save(), 'a section is made: '.json_encode($page->errors, 256));
+    $page = CmsTree::findOne($page->id);
+    $check(!$kinds($page, 'description_full'), 'a new section has no history yet');
+    $check(preg_match('/^0-[0-9a-f]{16}$/', $r->state($page)['description_full']['revision']) === 1, 'its state has a fingerprint without a number');
+
+    $page->name = 'Другое имя';
+    $check($page->save() && !$kinds($page, 'description_full'), 'another field is not a revision');
+    $page->description_full = '<p>Три</p>';
+    $check($page->save(), 'an ordinary save');
+    $check($kinds($page, 'description_full') === ['initial', 'change'] && $texts($page, 'description_full') === ['<p>Один &amp; два</p>', '<p>Три</p>'], 'the former text and the new one are kept');
+    $check(!$kinds($page, 'description_short'), 'the short text did not change');
+    [$new, $old] = $r->query('cms_tree', $page->id)->all();
+    $check((int)$new->created_by === (int)$anna->id && $new->source === 'site' && (int)$new->cms_site_id === (int)$site->id, 'who and how');
+    $check($old->created_by === null, 'the author of the former text is not known and is not invented');
+    $check($page->save() && count($kinds($page, 'description_full')) === 2, 'the same text again is not a revision');
+
+    // A record loaded long ago: what is replaced is the text of the database, not of its memory.
+    $stale = CmsTree::findOne($page->id);
+    $page->description_full = '<p>Четыре</p>';
+    $page->save();
+    $stale->description_full = '<p>Пять</p>';
+    $stale->save();
+    $check($texts($page, 'description_full') === ['<p>Один &amp; два</p>', '<p>Три</p>', '<p>Четыре</p>', '<p>Пять</p>'], 'a stale form does not break the chain');
+
+    // Past the models.
+    CmsTree::updateAll(['description_full' => '<p>SQL</p>'], ['id' => $page->id]);
+    $page = CmsTree::findOne($page->id);
+    $page->description_full = '<p>Шесть</p>';
+    $page->save();
+    $check(array_slice($kinds($page, 'description_full'), -2) === ['outside', 'change'] && in_array('<p>SQL</p>', $texts($page, 'description_full'), true), 'a change past the models is found and kept');
+
+    CmsTree::updateAll(['description_full' => '<p>SQL после загрузки</p>'], ['id' => $page->id]);
+    $page->description_full = '<p>Семь</p>';
+    $page->save();
+    $check(in_array('<p>SQL после загрузки</p>', $texts($page, 'description_full'), true), 'what is replaced is read from the database, not from the loaded record');
+
+    // ---------- a piece ----------
+    $as($anna, ['api', 'Программа']);
+    $page->description_full = "<h1>Плитка</h1>\r\n<p>Цена 100</p>\r\n<p>Адрес</p>";
+    $page->save();
+    $read = $r->state($page)['description_full'];
+    $done = $r->replace($page, 'description_full', [['old' => 'Цена 100', 'new' => 'Цена 200'], ['old' => 'Адрес', 'new' => 'Адрес: Москва']], $read['revision']);
+    $check($done['changed'] && $stored($page, 'description_full') === "<h1>Плитка</h1>\r\n<p>Цена 200</p>\r\n<p>Адрес: Москва</p>", 'two pieces of a section');
+    $check((int)$done['before']->id === $read['number'] && $done['after']->client === 'Программа' && $done['after']->source === 'api', 'what was before and by what');
+    $count = count($kinds($page, 'description_full'));
+    $refused('not_found', static fn() => $r->replace($page, 'description_full', [['old' => 'Плитка', 'new' => 'Камень'], ['old' => 'нет такого', 'new' => '']]), 'the second piece fails');
+    $check(strpos($stored($page, 'description_full'), 'Плитка') && count($kinds($page, 'description_full')) === $count, 'none is made then');
+
+    $again = $r->replace($page, 'description_full', [['old' => 'Цена 100', 'new' => 'Цена 200'], ['old' => 'Адрес', 'new' => 'Адрес: Москва']], $read['revision']);
+    $check(!$again['changed'] && $again['repeated'] && count($kinds($page, 'description_full')) === $count, 'the same call again changes nothing');
+    $insert = [['old' => '<h1>', 'new' => '<i>!</i><h1>']];
+    $r->replace($page, 'description_full', $insert);
+    $twice = $r->replace($page, 'description_full', $insert);
+    $check($twice['repeated'] && substr_count($stored($page, 'description_full'), '<i>!</i>') === 1, 'an insertion sent twice is made once');
+    $r->replace($page, 'description_full', $insert, $r->state(CmsTree::findOne($page->id))['description_full']['revision']);
+    $check(substr_count($stored($page, 'description_full'), '<i>!</i>') === 2, 'with the present state named it is made again');
+
+    $as($boris);
+    $other = CmsTree::findOne($page->id);
+    $before = $r->state($other)['description_full'];
+    $other->description_full = $other->description_full.'<p>Борис</p>';
+    $other->save();
+    $as($anna, ['api', 'Программа']);
+    $said = $refused('stale', static fn() => $r->replace($page, 'description_full', [['old' => 'Цена 200', 'new' => 'Цена 300']], $before['revision']), 'somebody changed the text since it was read');
+    $check(strpos($said, (string)$boris->shortDisplayName) !== false, 'the refusal names who: '.$said);
+    $refused('stale', static fn() => $r->replace($page, 'description_full', [['old' => 'Цена 200', 'new' => 'Цена 300']], (string)$before['number']), 'the same by the number alone');
+    $refused('bad_revision', static fn() => $r->replace($page, 'description_full', [['old' => 'Цена 200', 'new' => 'Цена 300']], 'latest'), 'a nonsense revision');
+    CmsTree::updateAll(['description_full' => $stored($page, 'description_full').'<!-- sql -->'], ['id' => $page->id]);
+    $refused('stale', static fn() => $r->replace($page, 'description_full', [['old' => 'Цена 200', 'new' => 'Цена 300']], $r->state($other)['description_full']['revision']), 'a change past the history is noticed too');
+    $r->replace($page, 'description_full', [['old' => 'Цена 200', 'new' => 'Цена 300']]);
+    $check(strpos($stored($page, 'description_full'), '<p>Борис</p><!-- sql -->') && strpos($stored($page, 'description_full'), 'Цена 300'), 'a piece keeps what others changed beside it');
+    $refused('no_field', static fn() => $r->replace($page, 'name', [['old' => 'a', 'new' => 'b']]), 'a field without a history');
+    $refused('no_field', static fn() => $r->replace($page, 'css_code', [['old' => 'a', 'new' => 'b']]), 'a setting of a theme in a section');
+    $refused('too_long', static fn() => $r->replace($page, 'description_full', [['old' => 'Цена 300', 'new' => str_repeat('я', 1100000)]]), 'a huge text');
+    $check(strpos($stored($page, 'description_full'), 'Цена 300') !== false, 'nothing is changed by it');
+
+    // Other fields of an old record are not judged and not saved by a piece.
+    CmsTree::updateAll(['priority' => 777], ['id' => $page->id]);
+    $loaded = CmsTree::findOne($page->id);
+    $loaded->name = 'Не сохранять';
+    $r->replace($loaded, 'description_full', [['old' => 'Цена 300', 'new' => 'Цена 400']]);
+    $row = CmsTree::findOne($page->id);
+    $check((int)$row->priority === 777 && $row->name === 'Другое имя' && (int)$row->updated_by === (int)$anna->id, 'only the text and who changed it');
+
+    // ---------- a return ----------
+    $list = $r->query('cms_tree', $page->id, 'description_full')->all();
+    [$mine, $previous] = $list;
+    $check(!isset($mine->content), 'a list does not carry the texts');
+    $back = $r->restore($previous);
+    $check($back['changed'] && !$back['later'] && strpos($stored($page, 'description_full'), 'Цена 300') && $back['after']->kind === 'restore' && (int)$back['after']->restored_id === (int)$previous->id, 'my own last change is undone at once, as a new revision');
+    $check(!$r->restore($previous)['changed'] && !$r->restore($back['after'])['changed'], 'a return sent twice changes nothing');
+    $r->restore($mine);
+    $check(strpos($stored($page, 'description_full'), 'Цена 400') !== false, 'a return can be returned');
+
+    $as($boris);
+    $other = CmsTree::findOne($page->id);
+    $other->description_full = '<p>Правка Бориса</p>';
+    $other->save();
+    $as($anna, ['api', 'Программа']);
+    $warned = $r->restore($previous);
+    $check(!$warned['changed'] && count($warned['later']) === 1 && (int)$warned['later'][0]['revision']->created_by === (int)$boris->id && $stored($page, 'description_full') === '<p>Правка Бориса</p>', 'somebody else\'s later change: a warning, nothing is changed');
+    $check(!$r->restore($previous, null, true)['changed'], 'a confirmation without the state shown is not one');
+    $check(!$r->restore($previous, $before['revision'], true)['changed'], 'a confirmation of another state is not one');
+    $over = $r->restore($previous, $warned['state']['revision'], true);
+    $check($over['changed'], 'confirmed: the change is made');
+    $check(strpos($stored($page, 'description_full'), 'Цена 300') !== false && in_array('<p>Правка Бориса</p>', $texts($page, 'description_full'), true), 'and the change of the other is in the history');
+    // The same person by hand and through a program: not the same hand.
+    $as($anna);
+    $other = CmsTree::findOne($page->id);
+    $other->description_full = '<p>Анна сама</p>';
+    $other->save();
+    $as($anna, ['api', 'Программа']);
+    $check(count($r->restore($previous)['later']) >= 1 && $stored($page, 'description_full') === '<p>Анна сама</p>', 'a change made by hand is not undone silently by the program of the same person');
+    CmsTree::updateAll(['description_full' => '<p>SQL 2</p>'], ['id' => $page->id]);
+    $warned = $r->restore($previous);
+    $check($warned['later'][0]['revision'] === null && !$warned['changed'], 'a change past the history warns too');
+    $check($r->restore($previous, $warned['state']['revision'], true)['changed'] && in_array('<p>SQL 2</p>', $texts($page, 'description_full'), true), 'and it is kept as well');
+
+    // ---------- a record ----------
+    $content = CmsContent::find()->andWhere(['base_role' => null])->one();
+    $element = $content->createElement();
+    $element->setAttributes(['name' => 'Запись', 'description_short' => 'Кратко', 'description_full' => 'Полно'], false);
+    $check($element->save(), 'a record: '.json_encode($element->errors, 256));
+    $done = $r->replace($element, 'description_short', [['old' => 'Кратко', 'new' => 'Коротко']]);
+    $check($done['changed'] && $stored($element, 'description_short') === 'Коротко' && $stored($element, 'description_full') === 'Полно', 'the short text of a record');
+    $r->restore($done['before']);
+    $check($stored($element, 'description_short') === 'Кратко', 'and back');
+    $r->replace($element, 'description_full', [['old' => 'Полно', 'new' => 'Полно 😀']]);
+    $check($stored($element, 'description_full') === 'Полно 😀', 'an emoji where the table holds it');
+
+    // ---------- a theme ----------
+    $theme = CmsTheme::findActiveForSite($site->id);
+    $saved = (array)$theme->config;
+    unset($saved['css_code'], $saved['header_custom_html']);
+    $theme->config = $saved + ['css_code' => 'a{color:red}'];
+    $check($theme->save(), 'a theme');
+    $theme = CmsTheme::findOne($theme->id);
+    $done = $r->replace($theme, 'css_code', [['old' => 'red', 'new' => 'blue']]);
+    $theme = CmsTheme::findOne($theme->id);
+    $check($theme->config['css_code'] === 'a{color:blue}' && array_diff_key($theme->config, ['css_code' => 1]) == $saved, 'CSS of a theme, its other settings are as they were');
+    $check($done['before']->getText() === 'a{color:red}', 'the former CSS is in the history');
+    $theme->config = array_merge($theme->config, ['header_custom_html' => '<header>Шапка</header>']);
+    $theme->save();
+    $check($texts($theme, 'header_custom_html') === [null, '<header>Шапка</header>'] && count($kinds($theme, 'css_code')) >= 2, 'a header set for the first time: before it there was none');
+    $none = CmsSiteRevision::find()->andWhere(['object_type' => 'cms_theme', 'object_id' => $theme->id, 'field' => 'header_custom_html'])->orderBy('id')->one();
+    $r->restore($none);
+    $check(!array_key_exists('header_custom_html', CmsTheme::findOne($theme->id)->config), 'back to «not set», not to an empty text');
+    // The settings of a theme lie in 64 KB of one column.
+    $css = (string)CmsTheme::findOne($theme->id)->config['css_code'];
+    $said = $refused('too_long', static fn() => $r->replace($theme, 'css_code', [['old' => 'blue', 'new' => 'blue;'.str_repeat('/*я*/', 12000)]]), 'more than the column holds');
+    $check(CmsTheme::findOne($theme->id)->config['css_code'] === $css, 'the settings are whole: '.$said);
+    $refused('not_stored', static fn() => $r->replace($theme, 'css_code', [['old' => 'blue', 'new' => 'blue;content:"😀"']]), 'an emoji in a table that cannot hold it');
+    $db->createCommand("SET SESSION sql_mode = ''")->execute();
+    $refused('not_stored', static fn() => $r->replace($theme, 'css_code', [['old' => 'blue', 'new' => 'blue;content:"😀"']]), 'the same where the database cuts silently');
+    $db->createCommand("SET SESSION sql_mode = 'STRICT_TRANS_TABLES'")->execute();
+    $check((array)CmsTheme::findOne($theme->id)->config !== [] && CmsTheme::findOne($theme->id)->config['css_code'] === $css, 'the settings are whole after it');
+
+    // ---------- limits ----------
+    $r->limit = 5;
+    $limited = CmsTree::findOne($page->id);
+    for ($i = 1; $i <= 8; $i++) {
+        $limited->description_full = 'Текст '.$i;
+        $limited->save();
+    }
+    $check($texts($page, 'description_full') === ['Текст 4', 'Текст 5', 'Текст 6', 'Текст 7', 'Текст 8'], 'only the latest are kept');
+    $r->limit = 50;
+    $r->maxBytes = 30000;
+    for ($i = 1; $i <= 4; $i++) {
+        $limited->description_full = base64_encode(random_bytes(20000));
+        $limited->save();
+    }
+    $check(count($kinds($page, 'description_full')) === 2, 'big texts: the latest two always stay');
+    $row = CmsSiteRevision::find()->andWhere(['object_type' => 'cms_tree', 'object_id' => $page->id])->orderBy(['id' => SORT_DESC])->one();
+    $check($row->getText() === $limited->description_full, 'a kept text is whole');
+    $limited->description_full = str_repeat('<div class="card">Карточка</div>', 3000);
+    $limited->save();
+    $row = CmsSiteRevision::find()->andWhere(['object_type' => 'cms_tree', 'object_id' => $page->id])->orderBy(['id' => SORT_DESC])->one();
+    $check(strlen($row->content) * 20 < $row->size, 'HTML is kept packed');
+    $r->maxBytes = 3145728;
+
+    $gone = (int)$element->id;
+    $count = static fn(int $id): int => (int)CmsSiteRevision::find()->andWhere(['object_type' => 'cms_content_element', 'object_id' => $id])->count();
+    $check((bool)$element->delete() && $r->cleanup() === 0 && $count($gone) > 0, 'the history of a deleted record stays for a while');
+    CmsSiteRevision::updateAll(['created_at' => time() - 31 * 86400], ['object_type' => 'cms_content_element', 'object_id' => $gone]);
+    $alive = (int)CmsSiteRevision::find()->andWhere(['object_type' => 'cms_tree'])->count();
+    $r->limit = 2;
+    $check($r->cleanup() > 0 && $count($gone) === 0, 'then it is removed');
+    $check(max(array_map('intval', CmsSiteRevision::find()->select('COUNT(*)')->groupBy(['object_type', 'object_id', 'field'])->column())) <= 2 && $alive > 0, 'a smaller limit is applied to what is there');
+    $r->limit = 50;
+
+    // ---------- a history that cannot be written ----------
+    $as($boris);
+    $table = CmsSiteRevision::tableName();
+    $r->enabled = false;
+    $limited->description_full = 'Без истории';
+    $check($limited->save() && Revisions::instance() === null, 'switched off: an ordinary save goes on');
+    $r->enabled = true;
+    $broken = new class extends Revisions {
+        public function classes(): array { return parent::classes(); }
+        public function isReady(): bool { return true; }
+    };
+    Yii::$app->set('siteRevisions', $broken);
+    $broken->themeFields = [str_repeat('x', 80), 'css_code'];
+    $theme = CmsTheme::findOne($theme->id);
+    $theme->config = array_merge($theme->config, [str_repeat('x', 80) => 'не влезает в имя поля']);
+    $check($theme->save(), 'a failed history does not stop an ordinary save');
+    echo "OK, $checks checks\n";
+} finally {
+    $transaction->rollBack();
+}

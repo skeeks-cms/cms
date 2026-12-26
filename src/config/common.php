@@ -63,6 +63,21 @@ return [
                     'resourceKey' => static function () { return 'cms:notify-cleanup'; },
                     'dedupKey' => static function () { return 'cms:notify-cleanup'; },
                 ],
+                // The history of texts of sections, records and themes (revision\Revisions).
+                'cms.revision-cleanup' => [
+                    'type' => 'cms.revision-cleanup',
+                    'title' => 'Чистка истории текстов сайта',
+                    'handler' => \skeeks\cms\jobs\RevisionCleanupJobHandler::class,
+                    'queue' => 'maintenance',
+                    'timeout' => 600,
+                    'leaseSeconds' => 120,
+                    'maxAttempts' => 1,
+                    'idempotent' => true,
+                    'overlapPolicy' => 'skip',
+                    'permission' => \skeeks\cms\rbac\CmsManager::PERMISSION_ROLE_ADMIN_ACCESS,
+                    'resourceKey' => static function () { return 'cms:revision-cleanup'; },
+                    'dedupKey' => static function () { return 'cms:revision-cleanup'; },
+                ],
                 // Tasks: reminders whose time came go as notifications (the agent cms/task/remind, TaskReminders).
                 'cms.task-remind' => [
                     'type' => 'cms.task-remind',
@@ -200,6 +215,11 @@ return [
             'class' => \skeeks\cms\notify\Notifications::class,
         ],
 
+        // The history of the texts of sections and records, of the header, footer and CSS of a theme: limits are its properties.
+        'siteRevisions' => [
+            'class' => \skeeks\cms\revision\Revisions::class,
+        ],
+
         'legal' => [
             'class' => \skeeks\cms\components\LegalComponent::class,
         ],
@@ -316,6 +336,13 @@ return [
                     'jobType' => 'cms.notify-cleanup',
                     'class' => \skeeks\cms\agent\CmsAgent::class,
                     'name' => ['skeeks/cms', 'Чистка прочитанных уведомлений'],
+                    'interval' => 3600 * 24,
+                ],
+
+                'cms/revision/cleanup' => [
+                    'jobType' => 'cms.revision-cleanup',
+                    'class' => \skeeks\cms\agent\CmsAgent::class,
+                    'name' => ['skeeks/cms', 'Чистка истории текстов сайта'],
                     'interval' => 3600 * 24,
                 ],
 

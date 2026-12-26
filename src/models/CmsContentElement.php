@@ -126,6 +126,7 @@ class CmsContentElement extends RelatedElementModel
     use HasTreesTrait;
     use HasUrlTrait;
     use HasLogTrait;
+    use \skeeks\cms\revision\HasRevisionsTrait;
 
     protected $_image_ids = null;
     protected $_file_ids = null;
