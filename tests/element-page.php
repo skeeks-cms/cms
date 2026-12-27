@@ -38,6 +38,11 @@ check($skeeks->elementPage(new stdClass()) === null && $skeeks->elementPage(null
 unset($skeeks->elementPages['mine'], $skeeks->elementPages['late']);
 check($skeeks->elementPage($model) === null, 'nobody answered');
 
+$content = new class extends skeeks\cms\models\CmsContent { public $id = 3; public $isNewRecord = false; public function __construct() {} };
+check($skeeks->contentPageNotes($content) === [], 'nothing to say about a content');
+$skeeks->contentPageNotes = ['off' => null, 'broken' => function () { throw new Error('broken'); }, 'empty' => function () { return ''; }, 'none' => function () { return null; }, 'say' => function ($c) { return 'content '.$c->id; }];
+check($skeeks->contentPageNotes($content) === ['content 3'] && $skeeks->contentPageNotes(null) === [], 'notes about a content, a broken one is skipped');
+
 // The place of the point: after the checks, the counter and the metadata, before the view of the theme.
 $method = new ReflectionMethod(skeeks\cms\controllers\ContentElementController::class, 'actionView');
 $lines = array_slice(file($method->getFileName()), $method->getStartLine() - 1, $method->getEndLine() - $method->getStartLine() + 1);

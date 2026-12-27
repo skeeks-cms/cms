@@ -55,6 +55,9 @@ $model->load(\Yii::$app->request->get());
 <?= $form->field($model, 'code'); ?>
 
 <?= $form->field($model, 'view_file'); ?>
+<? foreach (\Yii::$app->skeeks->contentPageNotes($model) as $note) : ?>
+    <p class="sx-content-page-note"><?= \yii\helpers\Html::encode($note); ?></p>
+<? endforeach; ?>
 
 
 

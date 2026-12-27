@@ -285,6 +285,9 @@ there too. A project with its own `actionView()` has no such pages unless it cal
 The HTML is printed by the view `content-element/package-page` and not by `renderContent()`: the old markup `[sx]w=form[/sx]` is run after a view is rendered, and
 the scripts of its form have to get into the layout. Without packages nothing is added: no query, no byte.
 
+`components.skeeks.contentPageNotes['<package>'] = callable(CmsContent $content): ?string` — one line of plain text next to the field of the template in the card of
+a content in the administration: whose template shows the pages of its records now. It is encoded by the form; without packages the form is the same.
+
 Test: `php tests/element-page.php`.
 
 ## What else a package adds to sections

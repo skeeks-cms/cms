@@ -16,6 +16,7 @@ use skeeks\cms\models\CmsCompanyAddress;
 use skeeks\cms\models\CmsCompanyEmail;
 use skeeks\cms\models\CmsCompanyLink;
 use skeeks\cms\models\CmsCompanyPhone;
+use skeeks\cms\models\CmsContent;
 use skeeks\cms\models\CmsContentElement;
 use skeeks\cms\models\CmsDeal;
 use skeeks\cms\models\CmsFaq;
@@ -183,6 +184,31 @@ class Skeeks extends Component implements BootstrapInterface
         }
 
         return null;
+    }
+
+    /**
+     * What packages say next to the template of a content in the administration: whose template shows the pages of its records.
+     *
+     * @var array [package code => callable(CmsContent $content): ?string], a plain text of one line; null — nothing to say
+     */
+    public $contentPageNotes = [];
+
+    /** @return string[] */
+    public function contentPageNotes($content): array
+    {
+        $result = [];
+        foreach ($content instanceof CmsContent && !$content->isNewRecord ? array_filter($this->contentPageNotes) : [] as $code => $note) {
+            try {
+                $text = call_user_func($note, $content);
+                if (is_string($text) && $text !== '') {
+                    $result[] = $text;
+                }
+            } catch (\Throwable $e) {
+                \Yii::error("Note about the pages of the content #{$content->id} by {$code}: ".$e, __METHOD__);
+            }
+        }
+
+        return $result;
     }
 
     /**
