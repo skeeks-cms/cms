@@ -295,7 +295,9 @@ it) while these texts are saved; `replace()` and `restore()` take it before the 
 `set($record, $field, $value, $state)` puts a whole text in place of the one that was read; `later($record, $field, $revision)` tells
 what others have changed after a revision. `together($records, $change)` makes several changes in one transaction: it takes the locks of
 all the records in one order, then their rows, and gives the locks back after the commit; `replace()`, `set()` and `restore()` inside
-take part in it. Called inside of another transaction it refuses. Without it a change inside of a transaction gives its lock back
+take part in it: a lock taken again is only counted, the outermost release gives it back. Unlike an ordinary save it never goes on
+without a lock (`busy`), refuses a server that keeps one named lock for a connection (`not_supported`), and tells a deadlock as
+`busy`: nothing is changed, repeat. Called inside of another transaction it refuses. Without it a change inside of a transaction gives its lock back
 before the commit.
 
 Limits are applied on every write; the job `cms.revision-cleanup` (daily agent `cms/revision/cleanup`) removes the history of

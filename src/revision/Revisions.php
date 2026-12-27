@@ -65,6 +65,8 @@ class Revisions extends Component
     private $_writing;
     /** @var bool|null */
     private $_ready;
+    /** @var int[] name of a lock this process holds => how many times it was taken: only the outermost one is given back to the database */
+    private $_held = [];
 
     /** The component, or null when the site has no history. */
     public static function instance(): ?self
@@ -183,6 +185,10 @@ class Revisions extends Component
 
     public function release(string $name): void
     {
+        if (isset($this->_held[$name]) && --$this->_held[$name] > 0) {
+            return;
+        }
+        unset($this->_held[$name]);
         try {
             $this->db()->createCommand('SELECT RELEASE_LOCK(:name)', [':name' => $name])->queryScalar();
         } catch (\Throwable $e) {
@@ -198,8 +204,18 @@ class Revisions extends Component
         }
         // Names are common to the whole server and at most 64 characters long.
         $name = 'sx-rev-'.md5($this->db()->dsn.'|'.$this->db()->tablePrefix.'|'.$type.'|'.$id);
+        if (isset($this->_held[$name])) {
+            $this->_held[$name]++;
+
+            return $name;
+        }
         try {
-            return (int)$this->db()->createCommand('SELECT GET_LOCK(:name, :seconds)', [':name' => $name, ':seconds' => self::LOCK_SECONDS])->queryScalar() === 1 ? $name : null;
+            if ((int)$this->db()->createCommand('SELECT GET_LOCK(:name, :seconds)', [':name' => $name, ':seconds' => self::LOCK_SECONDS])->queryScalar() !== 1) {
+                return null;
+            }
+            $this->_held[$name] = 1;
+
+            return $name;
         } catch (\Throwable $e) {
             $this->failed($e);
 
@@ -872,7 +888,11 @@ class Revisions extends Component
 
     private function explained(\Throwable $e): \Throwable
     {
-        $code = $e instanceof \yii\db\Exception ? (int)($e->errorInfo[1] ?? 0) : 0;
+        $code = 0;
+        for ($cause = $e; $cause && !$code; $cause = $cause->getPrevious()) {
+            // A handler of a save may have wrapped it.
+            $code = $cause instanceof \yii\db\Exception ? (int)($cause->errorInfo[1] ?? 0) : 0;
+        }
         if (in_array($code, [1205, 1213], true)) {
             return new RevisionException('busy', 'Эту запись сейчас меняют. Ничего не изменено, повторите через несколько секунд.', $e);
         }
