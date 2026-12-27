@@ -11,6 +11,7 @@ namespace skeeks\cms\controllers;
 use skeeks\cms\base\Controller;
 use skeeks\cms\helpers\UrlHelper;
 use skeeks\cms\models\CmsTree;
+use skeeks\cms\validators\ViewNameValidator;
 use Yii;
 use yii\web\NotFoundHttpException;
 
@@ -96,27 +97,38 @@ class TreeController extends Controller
             \Yii::$app->seo->setNoIndexNoFollow();
         }
 
-        $viewFile = $this->action->id;
-        if ($this->model) {
-            if ($this->model->view_file) {
-                $viewFile = $this->model->view_file;
-
-            } else {
-                if ($this->model->treeType) {
-                    if ($this->model->treeType->view_file) {
-                        $viewFile = $this->model->treeType->view_file;
-                    } else {
-                        $viewFile = $this->model->treeType->code;
-                    }
-                }
-            }
-        }
+        $viewFile = $this->_viewFile();
 
         $this->_initStandartMetaData();
 
-        return $this->render(\skeeks\cms\validators\ViewNameValidator::forRender($viewFile), [
+        return $this->render($viewFile, [
             'model' => $this->model
         ]);
+    }
+
+    /**
+     * The own view of the section, otherwise the one of its type. An own view that is no more (its package or theme was taken away) is
+     * replaced by the one of the type as well: the page stays open with the text of the section. An error inside of a view stays an error.
+     */
+    protected function _viewFile(): string
+    {
+        $own = $this->model->view_file;
+        // The theme and the project come first: they may have their own view of this name.
+        $file = $own ? ViewNameValidator::forRender($own) : null;
+        foreach ($own ? [$file, \Yii::$app->skeeks->treeViewFile($own)] : [] as $found) {
+            if ($found && $this->hasView($found)) {
+                return $found;
+            }
+        }
+        $type = $this->model->treeType;
+        $ofType = $type ? ($type->view_file ?: $type->code) : $this->action->id;
+        $instead = ViewNameValidator::forRender($ofType);
+        if (!$own) {
+            return $instead;
+        }
+        \Yii::error('Page template «'.$own.'» of section #'.$this->model->id.' is not found'.($this->hasView($instead) ? ', «'.$ofType.'» of its type is shown instead' : ''), __METHOD__);
+
+        return $this->hasView($instead) ? $instead : $file;
     }
 
     /**

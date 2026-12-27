@@ -264,6 +264,15 @@ list of widgets.
 
 Test: `php tests/trusted-html.php`.
 
+## Views of a section's page brought by packages (`Skeeks::$treeViews`)
+
+`components.skeeks.treeViews['<code>'] = ['name', 'description', 'viewFile' => '@vendor/…', 'isOffered' => bool|callable]`. `Theme::getTreeViews()`
+adds the offered ones to those of any theme, `TreeController` renders the file when neither the theme nor the project has a view of this name.
+
+An own view of a section (`view_file`) whose file is no more — the package or the theme was taken away — is replaced by the view of the
+section's type and written to the log; before 6.4.9.110 the page answered 500. An error inside of a view stays an error, and without a view of
+the type everything is as before. The page of a saved filter never uses a view of a package.
+
 ## History of site texts (`siteRevisions`)
 
 `revision\Revisions` keeps every value of `description_short` / `description_full` of `cms_tree` and `cms_content_element` and of
@@ -278,7 +287,9 @@ override and not a behavior, so lists of records shown on the site pay nothing. 
 | `limit` | 50 | revisions of one text, the latest ones |
 | `maxBytes` | 3 MB | packed bytes of the history of one text; the latest two always stay |
 | `maxTextBytes` | 2 MB | the longest text `replace()` / `restore()` write |
+| `treeFields` | the two texts | what is kept of a section; a package may add an attribute (`view_file`). An added one is changed as a whole, `replace()` refuses it, empty is stored as NULL |
 | `themeFields` | the three above | settings of a theme that are texts |
+| `guards` | `[]` | callables of packages by a code, `(ActiveRecord $model, string $field, ?string $value, string $kind)`, `$kind` tells a change from a return: asked under the locks before `replace()`, `set()` and `restore()` write, refuse with an exception. Ordinary saves are not asked |
 | `productsFromConsole` | false | changes of products by console programs (imports) are not kept |
 | `orphanDays` | 30 | the history of a deleted record |
 | `keepers` | `[]` | callables of packages by a code: of the revisions the limits are about to remove, which must stay |

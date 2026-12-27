@@ -60,7 +60,8 @@ abstract class Theme extends \yii\base\Theme
      */
     public function getTreeViews()
     {
-        return ArrayHelper::merge($this->_getDefaultTreeViews(), $this->tree_views);
+        // What the theme has comes first: a package only adds.
+        return ArrayHelper::merge($this->_getDefaultTreeViews(), $this->tree_views) + \Yii::$app->skeeks->offeredTreeViews();
     }
 
     /**

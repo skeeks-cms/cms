@@ -44,6 +44,10 @@ class Revisions extends Component
     public $maxBytes = 3145728;
     /** @var int the longest text replace() and restore() write */
     public $maxTextBytes = 2097152;
+    /** @var string[] what is kept of a section: its texts and what packages add. The added ones are changed as a whole, never by pieces */
+    public $treeFields = self::RECORD_FIELDS;
+    /** @var array [package code => callable(ActiveRecord $model, string $field, ?string $value, string $kind): void], $kind of CmsSiteRevision: a change or a return; asked under the locks before replace(), set() and restore() write; refuses with an exception */
+    public $guards = [];
     /** @var string[] settings of a theme that are texts */
     public $themeFields = ['header_custom_html', 'footer_custom_html', 'css_code'];
     /** @var bool keep changes of products made by console programs (imports, synchronization): they rewrite whole catalogs */
@@ -92,7 +96,7 @@ class Revisions extends Component
     /** @return string[] */
     public function fields(string $type): array
     {
-        return $type === self::THEME ? array_values($this->themeFields) : self::RECORD_FIELDS;
+        return $type === self::THEME ? array_values($this->themeFields) : ($type === self::TREE ? array_values($this->treeFields) : self::RECORD_FIELDS);
     }
 
     /** The value of the record as it is loaded; null — a setting the theme has its own value of. */
@@ -381,6 +385,9 @@ class Revisions extends Component
     public function replace(ActiveRecord $object, string $field, array $edits, ?string $revision = null): array
     {
         [$type, $id] = $this->target($object, $field);
+        if ($type !== self::THEME && !in_array($field, self::RECORD_FIELDS, true)) {
+            throw new RevisionException('no_field', 'Править по кускам можно только: '.implode(', ', self::RECORD_FIELDS).'.');
+        }
 
         return $this->locked($type, $id, function (ActiveRecord $model) use ($type, $field, $edits, $revision) {
             $text = $this->shown($model, $field);
@@ -621,7 +628,7 @@ class Revisions extends Component
     {
         $type = $this->typeOf($object);
         if (!$type || $object->isNewRecord || !in_array($field, $this->fields($type), true)) {
-            throw new RevisionException('no_field', 'Править по кускам можно только: '.($type ? implode(', ', $this->fields($type)) : 'тексты разделов, записей и тем').'.');
+            throw new RevisionException('no_field', 'История есть только у: '.($type ? implode(', ', $this->fields($type)) : 'тексты разделов, записей и тем').'.');
         }
 
         return [$type, (int)$object->id];
@@ -668,12 +675,16 @@ class Revisions extends Component
         if (strlen((string)$value) > $this->maxTextBytes) {
             throw new RevisionException('too_long', 'Текст получится слишком большим: '.$this->kb(strlen($value)).', можно не больше '.$this->kb($this->maxTextBytes).'. Ничего не изменено.');
         }
+        foreach ($this->guards as $guard) {
+            $guard && call_user_func($guard, $model, $field, $value, $kind);
+        }
         $replaced = $this->hash($this->value($model, $field));
         $attribute = $type === self::THEME ? 'config' : $field;
         if ($type === self::THEME) {
             $value = $this->setTheme($model, $field, $value);
         } else {
-            $model->setAttribute($field, $value);
+            // Not a text: «not set» stays NULL.
+            $model->setAttribute($field, $value === '' && !in_array($field, self::RECORD_FIELDS, true) ? null : $value);
         }
         $size = $type === self::THEME ? strlen(serialize($model->config)) : strlen((string)$value);
         $room = $this->room($model, $attribute);
@@ -831,7 +842,7 @@ class Revisions extends Component
     private function stored(ActiveRecord $model): ?array
     {
         $type = $this->typeOf($model);
-        $row = (new Query())->select($type === self::THEME ? ['config'] : self::RECORD_FIELDS)->from($model::tableName())->where(['id' => $model->id])->one($this->db());
+        $row = (new Query())->select($type === self::THEME ? ['config'] : $this->fields($type))->from($model::tableName())->where(['id' => $model->id])->one($this->db());
         if (!$row) {
             return null;
         }

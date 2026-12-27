@@ -97,7 +97,9 @@ class SavedFilterController extends Controller
         }
 
         if ($cmsTree) {
-            if ($cmsTree->view_file) {
+            // A view of a package shows the section itself, not a selection of its records; one that is no more cannot show anything.
+            $own = $cmsTree->view_file ? \skeeks\cms\validators\ViewNameValidator::forRender($cmsTree->view_file) : '';
+            if ($own && !\Yii::$app->skeeks->treeViewFile($cmsTree->view_file) && $this->hasView($own[0] === '@' ? $own : '@app/views/modules/cms/tree/' . $own)) {
                 $viewFile = $cmsTree->view_file;
             } else {
                 if ($cmsTree->treeType) {

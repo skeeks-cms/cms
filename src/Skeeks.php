@@ -144,6 +144,36 @@ class Skeeks extends Component implements BootstrapInterface
         return $html;
     }
 
+    /**
+     * Views of a section's page brought by packages: they work with any theme, a theme does not have to know them.
+     *
+     * @var array [code => ['name' => '', 'description' => '', 'viewFile' => alias of a file outside of @app, 'isOffered' => bool|callable(): bool]],
+     *     null switches one off
+     */
+    public $treeViews = [];
+
+    /** The file of such a view for render(), null — no package has it. */
+    public function treeViewFile($code): ?string
+    {
+        $file = is_string($code) && is_array($this->treeViews[$code] ?? null) ? ($this->treeViews[$code]['viewFile'] ?? null) : null;
+
+        return $file ? \skeeks\cms\validators\ViewNameValidator::forCode($file) : null;
+    }
+
+    /** Those to choose from in the form of a section: [code => ['name', 'description']]. */
+    public function offeredTreeViews(): array
+    {
+        $result = [];
+        foreach ($this->treeViews as $code => $view) {
+            $offered = is_array($view) ? ($view['isOffered'] ?? true) : false;
+            if (is_callable($offered) ? call_user_func($offered) : $offered) {
+                $result[$code] = ['name' => (string)($view['name'] ?? $code), 'description' => (string)($view['description'] ?? '')];
+            }
+        }
+
+        return $result;
+    }
+
     public function bootstrap($application)
     {
         // "Создание из источника" (?source=<type>:<id>) in every standard create window.
