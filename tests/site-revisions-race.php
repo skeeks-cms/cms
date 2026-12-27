@@ -148,6 +148,41 @@ try {
     Yii::$app->db->off(yii\db\Connection::EVENT_COMMIT_TRANSACTION, $seen);
     $check($committed && $cache->get('page') === false, 'the cache is dropped after the commit too');
 
+    // Several texts in one transaction: the locks are taken in one order and held until the commit, a failure undoes all of them.
+    $fresh = CmsTree::findOne($page->id);
+    $name = 'sx-rev-'.md5(Yii::$app->db->dsn.'|'.Yii::$app->db->tablePrefix.'|cms_tree|'.$page->id);
+    $other = new yii\db\Connection(['dsn' => Yii::$app->db->dsn, 'username' => Yii::$app->db->username, 'password' => Yii::$app->db->password]);
+    $free = static function () use ($other, $name) { return (int)$other->createCommand('SELECT IS_FREE_LOCK(:n)', [':n' => $name])->queryScalar(); };
+    $during = null;
+    $state = static function () use ($r, $page) { return $r->state(CmsTree::findOne($page->id))['description_full']['revision']; };
+    $was = $text();
+    $seen = static function () use (&$during, $free) { $during = $free(); };
+    Yii::$app->db->on(yii\db\Connection::EVENT_COMMIT_TRANSACTION, $seen);
+    $done = $r->together([$fresh], static function (array $models) use ($r, $page, $state) { return $r->set($models['cms_tree:'.$page->id], 'description_full', 'Вместе', $state()); });
+    Yii::$app->db->off(yii\db\Connection::EVENT_COMMIT_TRANSACTION, $seen);
+    $check($done['changed'] && $text() === 'Вместе' && $done['before']->getText() === $was, 'a whole text inside of a common transaction');
+    $check($during === 0 && $free() === 1, 'its lock is held until the commit and given back after it');
+    try {
+        $r->together([$fresh], static function () use ($r, $page, $state) {
+            $r->set(CmsTree::findOne($page->id), 'description_full', 'Не останется', $state());
+            throw new LogicException('stop');
+        });
+        $check(false, 'the failure is told');
+    } catch (LogicException $e) {
+        $check($text() === 'Вместе' && $free() === 1 && !Yii::$app->db->getTransaction(), 'a failure undoes the change and gives the lock back');
+    }
+    foreach ([['stale', '0-0000000000000001'], ['bad_revision', 'x']] as [$reason, $revision]) {
+        try {
+            $r->set($fresh, 'description_full', 'Другое', $revision);
+            $check(false, 'refused: '.$reason);
+        } catch (RevisionException $e) {
+            $check($e->reason === $reason && $text() === 'Вместе', 'set(): '.$e->reason);
+        }
+    }
+    $transaction = Yii::$app->db->beginTransaction();
+    try { $r->together([$fresh], static function () {}); $check(false, 'inside of a transaction'); } catch (yii\base\InvalidCallException $e) { $check(true, 'refused inside of a transaction'); }
+    $transaction->rollBack();
+
     // A deadlock met by the history: without a transaction only its row is lost, inside one the database has undone everything.
     $command = Yii::$app->db->commandClass;
     foreach ([false, true] as $inside) {

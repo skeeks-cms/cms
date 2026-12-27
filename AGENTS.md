@@ -281,6 +281,7 @@ override and not a behavior, so lists of records shown on the site pay nothing. 
 | `themeFields` | the three above | settings of a theme that are texts |
 | `productsFromConsole` | false | changes of products by console programs (imports) are not kept |
 | `orphanDays` | 30 | the history of a deleted record |
+| `keepers` | `[]` | callables of packages by a code: of the revisions the limits are about to remove, which must stay |
 
 A revision is written right after the UPDATE, before the handlers of the save, from the values of the database: a handler may fail
 or save the record once more (`Tree::processNormalize()` does when the address changes), and `config` of a theme is still serialized
@@ -290,6 +291,12 @@ The replaced value always stands right before the new one and is not removed by 
 revision only, never searched for in the whole history: the same text may have been there long ago. To tell this from a
 simultaneous save, `updateInternal()` of the trait holds a named lock of the database (`GET_LOCK`, 3 seconds, then goes on without
 it) while these texts are saved; `replace()` and `restore()` take it before the row.
+
+`set($record, $field, $value, $state)` puts a whole text in place of the one that was read; `later($record, $field, $revision)` tells
+what others have changed after a revision. `together($records, $change)` makes several changes in one transaction: it takes the locks of
+all the records in one order, then their rows, and gives the locks back after the commit; `replace()`, `set()` and `restore()` inside
+take part in it. Called inside of another transaction it refuses. Without it a change inside of a transaction gives its lock back
+before the commit.
 
 Limits are applied on every write; the job `cms.revision-cleanup` (daily agent `cms/revision/cleanup`) removes the history of
 deleted records and applies a limit that was made smaller. There is no screen in the administration yet and no removal in the API.

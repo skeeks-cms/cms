@@ -50,6 +50,8 @@ class Revisions extends Component
     public $productsFromConsole = false;
     /** @var int days the history of a deleted record stays */
     public $orphanDays = 30;
+    /** @var array [package code => callable(int[] $ids): int[]] which of these revisions the limits must not remove: something still leads to them */
+    public $keepers = [];
 
     /** The fingerprint of a value that is not set. */
     private const UNSET = '0000000000000000';
@@ -304,6 +306,12 @@ class Revisions extends Component
                 $old[] = (int)$row['id'];
             }
         }
+        foreach ($this->keepers as $keeper) {
+            if ($keeper && $old) {
+                // A keeper that fails stops the removal, not the save: keep() writes the failure to the log.
+                $old = array_values(array_diff($old, array_map('intval', (array)call_user_func($keeper, $old))));
+            }
+        }
         if ($old) {
             $this->db()->createCommand()->delete(CmsSiteRevision::tableName(), ['id' => $old])->execute();
         }
@@ -372,6 +380,133 @@ class Revisions extends Component
     }
 
     /**
+     * Puts a whole text in place of the one the caller has read.
+     *
+     * @param string|null $value null — a setting of a theme goes back to the theme's own value
+     * @param string $revision the state the caller has read (state()): another text on the site now is a refusal
+     * @return array changed, model, before, after — revisions
+     * @throws RevisionException nothing was changed
+     */
+    public function set(ActiveRecord $object, string $field, ?string $value, string $revision): array
+    {
+        [$type, $id] = $this->target($object, $field);
+        if ($value === null && $type !== self::THEME) {
+            $value = '';
+        }
+
+        return $this->locked($type, $id, function (ActiveRecord $model) use ($type, $field, $value, $revision) {
+            $last = $this->last($type, (int)$model->id, $field);
+            if ($this->hash($this->value($model, $field)) === $this->hash($value)) {
+                return ['changed' => false, 'model' => $model, 'before' => null, 'after' => $last];
+            }
+            if (!$this->matches($revision, $model, $field, $last)) {
+                throw new RevisionException('stale', 'Текст изменился после того, как вы его прочитали'.$this->lastChange($model, $field, $last).'. Ничего не изменено.');
+            }
+
+            return ['changed' => true] + $this->write($model, $type, $field, $value, CmsSiteRevision::KIND_CHANGE);
+        });
+    }
+
+    /**
+     * Several texts in one transaction: all of them or none. replace(), set() and restore() called by $change take part in it.
+     *
+     * The locks of all the records are held until the transaction is over and are taken in one order. Without this a call inside of
+     * somebody's transaction gives its lock back before the commit, the next save reads the former text, and two such changes
+     * wait for each other.
+     *
+     * @param ActiveRecord[] $objects every record whose texts $change is going to change
+     * @param callable $change function (array $models), [type:id => the record as it is now, locked]; one that is no more is absent.
+     *     The first plain read of $change sees everything saved before the locks; rows it locks itself must be locked before that.
+     * @return mixed what $change has returned
+     */
+    public function together(array $objects, callable $change)
+    {
+        $db = $this->db();
+        if ($db->getTransaction()) {
+            throw new \yii\base\InvalidCallException('Revisions::together() inside of a transaction: its locks would be released before the commit.');
+        }
+        if (!$this->isReady()) {
+            throw new RevisionException('not_ready', 'История текстов на этом сайте ещё не готова: примените миграции.');
+        }
+        $order = [];
+        foreach ($objects as $object) {
+            $type = $this->typeOf($object);
+            if (!$type || $object->isNewRecord) {
+                throw new RevisionException('no_field', 'У этой записи нет текстов с историей.');
+            }
+            // Read now: a query for the schema after the start would fix an older snapshot.
+            $object::getTableSchema();
+            $order[sprintf('%s:%010d', $type, $object->id)] = [$type, (int)$object->id];
+        }
+        ksort($order, SORT_STRING);
+        $held = [];
+        $transaction = null;
+        $models = [];
+        try {
+            foreach ($order as [$type, $id]) {
+                $name = $this->lock($type, $id);
+                if ($name === null && $db->driverName === 'mysql') {
+                    throw new RevisionException('busy', 'Эти тексты сейчас меняют. Ничего не изменено, повторите через несколько секунд.');
+                }
+                $held[] = $name;
+            }
+            $held = array_filter($held);
+            // An old server keeps one named lock for a connection: the second gives the first back.
+            if (count($held) > 1 && !$db->createCommand('SELECT IS_USED_LOCK(:name) = CONNECTION_ID()', [':name' => $held[0]])->queryScalar()) {
+                throw new RevisionException('not_supported', 'Эта версия базы данных не держит несколько замков сразу: нужна MySQL 5.7.5 или MariaDB 10.0.2 и новее.');
+            }
+            $transaction = $db->beginTransaction();
+            foreach ($order as [$type, $id]) {
+                $class = $this->classes()[$type];
+                $model = $class::findBySql('SELECT * FROM '.$class::tableName().' WHERE [[id]] = :id FOR UPDATE', [':id' => $id])->one();
+                if ($model) {
+                    $models[$type.':'.$id] = $model;
+                }
+            }
+            $result = $change($models);
+            $transaction->commit();
+        } catch (\Throwable $e) {
+            if ($transaction && $transaction->isActive) {
+                $transaction->rollBack();
+            }
+            throw $this->explained($e);
+        } finally {
+            foreach (array_reverse($held) as $name) {
+                if ($name) {
+                    $this->release($name);
+                }
+            }
+        }
+        foreach ($models as $model) {
+            // Saving has dropped the caches before the commit.
+            $model->invalidateTableCache();
+        }
+
+        return $result;
+    }
+
+    /**
+     * What others have changed in this text after a revision: [['revision' => CmsSiteRevision]…]; ['revision' => null] — a value put
+     * past the history.
+     */
+    public function later(ActiveRecord $model, string $field, CmsSiteRevision $target): array
+    {
+        $type = $this->typeOf($model);
+        $last = $this->last($type, (int)$model->id, $field);
+        $later = [];
+        if ($last && $last->hash !== $this->hash($this->value($model, $field))) {
+            $later[] = ['revision' => null];
+        }
+        foreach ($this->query($type, (int)$model->id, $field)->andWhere(['>', 'id', $target->id])->all() as $item) {
+            if (!$this->isOwn($item)) {
+                $later[] = ['revision' => $item];
+            }
+        }
+
+        return $later;
+    }
+
+    /**
      * Puts the text of a revision back. The present text stays in the history: a return is one more revision.
      *
      * Somebody else's later change is not undone silently: the answer has `later` and nothing is changed until the call is
@@ -399,15 +534,7 @@ class Revisions extends Component
             if ($this->hash($now) === $target->hash) {
                 return ['changed' => false] + $answer;
             }
-            $later = [];
-            if ($last && $last->hash !== $this->hash($now)) {
-                $later[] = ['revision' => null];
-            }
-            foreach ($this->query($type, $id, $field)->andWhere(['>', 'id', $target->id])->all() as $item) {
-                if (!$this->isOwn($item)) {
-                    $later[] = ['revision' => $item];
-                }
-            }
+            $later = $this->later($model, $field, $target);
             $same = $revision === null ? null : $this->matches($revision, $model, $field, $last);
             // Agreed upon is the very state shown: the same number and the same text. Others may have changed the text and put it back since.
             if ($later && !($confirm && $revision !== null && trim($revision) === $answer['state']['revision'])) {

@@ -509,10 +509,24 @@ try {
     $check((bool)$element->delete() && $r->cleanup() === 0 && $count($gone) > 0, 'the history of a deleted record stays for a while');
     CmsSiteRevision::updateAll(['created_at' => time() - 31 * 86400], ['object_type' => 'cms_content_element', 'object_id' => $gone]);
     $alive = (int)CmsSiteRevision::find()->andWhere(['object_type' => 'cms_tree'])->count();
+    // What a package still needs is not removed by the limits (keepers); the others below are switched off, they belong to that package.
+    $keepers = $r->keepers;
+    foreach (range(1, 4) as $i) {
+        $kept = CmsTree::findOne($page->id);
+        $kept->description_short = "Нужное $i";
+        $kept->save();
+    }
+    $needed = (int)CmsSiteRevision::find()->andWhere(['object_type' => 'cms_tree', 'object_id' => $page->id, 'field' => 'description_short'])->min('id');
     $r->limit = 2;
+    $r->keepers = ['test' => static function (array $ids) use ($needed) { return array_intersect($ids, [$needed]); }, 'off' => null];
     $check($r->cleanup() > 0 && $count($gone) === 0, 'then it is removed');
+    $check(CmsSiteRevision::find()->andWhere(['id' => $needed])->exists() && (int)CmsSiteRevision::find()->andWhere(['object_type' => 'cms_tree', 'object_id' => $page->id, 'field' => 'description_short'])->count() === 3, 'a needed revision stays over the limit');
+    $r->keepers = [];
+    $r->cleanup();
+    $check(!CmsSiteRevision::find()->andWhere(['id' => $needed])->exists(), 'not needed any more: removed');
     $check(max(array_map('intval', CmsSiteRevision::find()->select('COUNT(*)')->groupBy(['object_type', 'object_id', 'field'])->column())) <= 2 && $alive > 0, 'a smaller limit is applied to what is there');
     $r->limit = 50;
+    $r->keepers = $keepers;
 
     // ---------- a history that cannot be written ----------
     $as($boris);
