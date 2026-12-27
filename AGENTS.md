@@ -273,6 +273,16 @@ An own view of a section (`view_file`) whose file is no more — the package or 
 section's type and written to the log; before 6.4.9.110 the page answered 500. An error inside of a view stays an error, and without a view of
 the type everything is as before. The page of a saved filter never uses a view of a package.
 
+## What else a package adds to sections
+
+- `components.skeeks.treeActions['<id>'] = ['class' => …]` — a tab of the card of a section (`AdminTreeController`), a `BackendModelAction`. Actions of the
+  controller itself are not replaced. The model it gets is `Tree`, not `CmsTree`. A tab without a permission of its own sets `generateAccess = false`
+  and an `accessCallback`.
+- `components.skeeks.treeSearch['<name>'] = callable(string $idColumn, string $text, array $condition): array` — the search by text in the list of
+  sections of the administration. The first one gets the condition on `description_full`, each next one what the previous returned.
+- `Tree::EVENT_COPY` (`models\events\TreeCopyEvent`, `$event->copy`) — `Tree::copy()` has copied the section and its properties, the transaction is still open: an
+  exception undoes the copy. Raised for every copied child as well.
+
 ## History of site texts (`siteRevisions`)
 
 `revision\Revisions` keeps every value of `description_short` / `description_full` of `cms_tree` and `cms_content_element` and of

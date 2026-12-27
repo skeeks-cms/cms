@@ -152,6 +152,32 @@ class Skeeks extends Component implements BootstrapInterface
      */
     public $treeViews = [];
 
+    /**
+     * Actions packages add to the card of a section in the administration (AdminTreeController): tabs with their own access.
+     *
+     * @var array [action id => config of a BackendModelAction], null switches one off
+     */
+    public $treeActions = [];
+
+    /**
+     * Packages that show a section from their own tables take part in the search by text in the list of sections of the administration.
+     *
+     * @var array [name => callable(string $idColumn, string $text, array $condition): array], each gets the condition of the previous one
+     * (at first it is a search in description_full) and returns its own; null switches one off
+     */
+    public $treeSearch = [];
+
+    /** Condition: the text stands in what the section shows. */
+    public function treeTextCondition(string $table, string $text): array
+    {
+        $condition = ['like', $table.'.description_full', $text];
+        foreach (array_filter($this->treeSearch) as $search) {
+            $condition = call_user_func($search, $table.'.id', $text, $condition);
+        }
+
+        return $condition;
+    }
+
     /** The file of such a view for render(), null — no package has it. */
     public function treeViewFile($code): ?string
     {

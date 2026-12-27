@@ -126,7 +126,7 @@ class AdminTreeController extends BackendModelStandartController
                                             ['like', CmsTree::tableName().'.id', $e->field->value],
                                             ['like', CmsTree::tableName().'.name', $e->field->value],
                                             ['like', CmsTree::tableName().'.description_short', $e->field->value],
-                                            ['like', CmsTree::tableName().'.description_full', $e->field->value],
+                                            \Yii::$app->skeeks->treeTextCondition(CmsTree::tableName(), (string) $e->field->value),
                                         ]);
                                     }
                                 },
@@ -389,6 +389,9 @@ class AdminTreeController extends BackendModelStandartController
 
 
         unset($actions['create']);
+
+        // Of packages; what the controller has itself is not replaced.
+        $actions += array_filter(\Yii::$app->skeeks->treeActions);
 
         return $actions;
     }

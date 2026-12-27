@@ -147,6 +147,9 @@ use yii\helpers\Url;
  */
 class Tree extends ActiveRecord
 {
+    /** The section and what belongs to it are copied, the transaction is still open: a package copies its own (events\TreeCopyEvent). */
+    const EVENT_COPY = 'copyTree';
+
     use HasRelatedPropertiesTrait;
     use AutoTreeTrait;
     use HasLogTrait;
@@ -1273,6 +1276,8 @@ class Tree extends ActiveRecord
                 //$rp->relatedElementModel = $newModel;
                 $newRp->save();
             }
+
+            $this->trigger(self::EVENT_COPY, new \skeeks\cms\models\events\TreeCopyEvent(['copy' => $newModel]));
 
             $transaction->commit();
 
