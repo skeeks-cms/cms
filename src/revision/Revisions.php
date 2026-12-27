@@ -190,7 +190,7 @@ class Revisions extends Component
         }
         unset($this->_held[$name]);
         try {
-            $this->db()->createCommand('SELECT RELEASE_LOCK(:name)', [':name' => $name])->queryScalar();
+            $this->ask('SELECT RELEASE_LOCK(:name)', [':name' => $name]);
         } catch (\Throwable $e) {
             // The connection is gone and the lock with it.
             Yii::warning($e->getMessage(), self::class);
@@ -210,7 +210,7 @@ class Revisions extends Component
             return $name;
         }
         try {
-            if ((int)$this->db()->createCommand('SELECT GET_LOCK(:name, :seconds)', [':name' => $name, ':seconds' => self::LOCK_SECONDS])->queryScalar() !== 1) {
+            if ((int)$this->ask('SELECT GET_LOCK(:name, :seconds)', [':name' => $name, ':seconds' => self::LOCK_SECONDS]) !== 1) {
                 return null;
             }
             $this->_held[$name] = 1;
@@ -221,6 +221,12 @@ class Revisions extends Component
 
             return null;
         }
+    }
+
+    /** Locks live in one server: with replicas Yii would take a SELECT to one of them, and nobody would wait for a lock held there. */
+    private function ask(string $sql, array $params)
+    {
+        return $this->db()->useMaster(static function ($db) use ($sql, $params) { return $db->createCommand($sql, $params)->queryScalar(); });
     }
 
     /** @return string[] the texts this save changes and the history keeps */
@@ -468,7 +474,7 @@ class Revisions extends Component
             }
             $held = array_filter($held);
             // An old server keeps one named lock for a connection: the second gives the first back.
-            if (count($held) > 1 && !$db->createCommand('SELECT IS_USED_LOCK(:name) = CONNECTION_ID()', [':name' => $held[0]])->queryScalar()) {
+            if (count($held) > 1 && !$this->ask('SELECT IS_USED_LOCK(:name) = CONNECTION_ID()', [':name' => $held[0]])) {
                 throw new RevisionException('not_supported', 'Эта версия базы данных не держит несколько замков сразу: нужна MySQL 5.7.5 или MariaDB 10.0.2 и новее.');
             }
             $transaction = $db->beginTransaction();
