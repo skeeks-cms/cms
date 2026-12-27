@@ -65,6 +65,11 @@ class ImagePreviewController extends Controller
         }
 
 
+        // A parameter "ext" names the source; the result is written under the extension of the address, so both are checked.
+        if (!$imaging->isAllowExtension($newExtension) || preg_match('~(^|[/\\\\])\.\.([/\\\\]|$)|\x00~', $newFileSrc)) {
+            throw new NotFoundHttpException("Not a preview address");
+        }
+
         $strposFilter = strpos($newFileSrc, "/".Imaging::THUMBNAIL_PREFIX);
         if (!$strposFilter) {
             throw new NotFoundHttpException("This is not a filter thumbnail: ".$newFileSrc);
@@ -114,18 +119,17 @@ class ImagePreviewController extends Controller
         $filterClass = str_replace("-", "\\", $filterCode);
 
 
-        if (!class_exists($filterClass)) {
-            throw new NotFoundHttpException("Filter class is not created: ".$newFileSrc);
+        ArrayHelper::remove($params, "ext");
+        // Everything in this address comes from the visitor, and the check string is no secret: only a filter may be created,
+        // and it is checked before that. Constructor and init() of any other class would run with the visitor's parameters.
+        if (!static::isFilterClass($filterClass) || !static::isFilterParams((array)$params)) {
+            throw new NotFoundHttpException("Not a preview filter");
         }
 
-        ArrayHelper::remove($params, "ext");
         /**
          * @var Filter $filter
          */
         $filter = new $filterClass((array)$params);
-        if (!is_subclass_of($filter, Filter::className())) {
-            throw new NotFoundHttpException("No child filter class: ".$newFileSrc);
-        }
 
         /*if(YII_ENV_DEV) {
             var_dump($newFileRoot);
@@ -176,5 +180,36 @@ class ImagePreviewController extends Controller
         }
     }
 
+    /**
+     * @param string $class
+     * @return bool
+     */
+    protected static function isFilterClass($class)
+    {
+        return preg_match('~^[a-z_][a-z0-9_]*(\\\\[a-z_][a-z0-9_]*)*$~iD', $class)
+            && is_subclass_of($class, Filter::class)
+            && !(new \ReflectionClass($class))->isAbstract();
+    }
 
+    /**
+     * Names of properties and plain values. Yii reads "on event" and "as behavior" in a configuration as handlers and classes.
+     *
+     * @param array $params
+     * @return bool
+     */
+    protected static function isFilterParams(array $params)
+    {
+        foreach ($params as $name => $value) {
+            if (!preg_match('~^[a-z_][a-z0-9_]*$~iD', (string)$name)) {
+                return false;
+            }
+            foreach ((array)$value as $item) {
+                if (is_array($item)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
 }
