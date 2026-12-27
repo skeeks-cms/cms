@@ -14,10 +14,16 @@ return (static function () {
     $c['components']['user']['enableSession'] = false;
     $c['components']['notifications']['channels'] = ['push' => null, 'messengers' => null, 'email' => null];
     unset($c['components']['notifications']['on created']);
-    new yii\web\Application($c);
-    Yii::$app->errorHandler->unregister();
-    set_exception_handler(static function (Throwable $e) {
+    // Plain errors, those of the start as well: the page of an error says nothing in a console.
+    $say = static function (Throwable $e) {
         fwrite(STDERR, get_class($e).': '.$e->getMessage().' in '.$e->getFile().':'.$e->getLine()."\n".$e->getTraceAsString()."\n");
         exit(1);
-    });
+    };
+    try {
+        new yii\web\Application($c);
+    } catch (Throwable $e) {
+        $say($e);
+    }
+    Yii::$app->errorHandler->unregister();
+    set_exception_handler($say);
 })();

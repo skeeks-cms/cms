@@ -220,18 +220,22 @@ class Revisions extends Component
     }
 
     /**
-     * After an update.
+     * Right after the UPDATE, before the handlers of the save. The new values are read from the database as well: the settings of a
+     * theme are still serialized in the record at this moment, and what was not saved has not changed there.
      *
-     * @param array    $former  what former() gave
-     * @param string[] $changed the attributes that were saved
+     * @param array $former what former() gave
      */
-    public function keep(ActiveRecord $model, array $former, array $changed): void
+    public function keep(ActiveRecord $model, array $former): void
     {
         $type = $this->typeOf($model);
         try {
+            $stored = $this->stored($model);
+            if ($stored === null) {
+                return;
+            }
             foreach ($former as $field => ['value' => $before, 'last' => $last]) {
-                $now = $this->value($model, $field);
-                if (!in_array($type === self::THEME ? 'config' : $field, $changed, true) || $this->hash($before) === $this->hash($now)) {
+                $now = $stored[$field] ?? null;
+                if ($this->hash($before) === $this->hash($now)) {
                     continue;
                 }
                 $this->keepFormer($model, $type, $field, $before, $last);
@@ -371,7 +375,7 @@ class Revisions extends Component
      * Puts the text of a revision back. The present text stays in the history: a return is one more revision.
      *
      * Somebody else's later change is not undone silently: the answer has `later` and nothing is changed until the call is
-     * repeated with $confirm and the state shown by that answer.
+     * repeated with $confirm and the whole state shown by that answer, not its number alone.
      *
      * @return array changed, later — revisions of others over this one (['revision' => ?CmsSiteRevision]), state, model, before, after
      * @throws RevisionException nothing was changed
@@ -405,7 +409,8 @@ class Revisions extends Component
                 }
             }
             $same = $revision === null ? null : $this->matches($revision, $model, $field, $last);
-            if ($later && !($confirm && $same === true)) {
+            // Agreed upon is the very state shown: the same number and the same text. Others may have changed the text and put it back since.
+            if ($later && !($confirm && $revision !== null && trim($revision) === $answer['state']['revision'])) {
                 return ['changed' => false, 'later' => $later] + $answer;
             }
             if ($same === false) {
@@ -729,10 +734,10 @@ class Revisions extends Component
         return ceil($bytes / 1024).' КБ';
     }
 
-    /** An ordinary save goes on without its history, but not after a deadlock: the database has undone the whole transaction. */
+    /** An ordinary save goes on without its history, but not after a deadlock inside a transaction: the database has undone all of it. */
     private function failed(\Throwable $e): void
     {
-        if ($e instanceof \yii\db\Exception && (int)($e->errorInfo[1] ?? 0) === 1213) {
+        if ($e instanceof \yii\db\Exception && (int)($e->errorInfo[1] ?? 0) === 1213 && $this->db()->getTransaction()) {
             throw $e;
         }
         Yii::error('The history of a text is not written: '.$e->getMessage(), self::class);

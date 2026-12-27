@@ -19,6 +19,17 @@ trait HasRevisionsTrait
         try {
             return parent::updateInternal($attributes);
         } finally {
+            // Not taken by afterSave(): the save has stopped before it. The UPDATE may have been made, keep() looks into the database.
+            $former = $this->_revisionFormer;
+            $this->_revisionFormer = null;
+            if ($former && $revisions) {
+                try {
+                    $revisions->keep($this, $former);
+                } catch (\Throwable $e) {
+                    // The exception that has stopped the save goes on, not this one.
+                    \Yii::error($e, self::class);
+                }
+            }
             if ($held) {
                 $revisions->release($held);
             }
@@ -39,11 +50,12 @@ trait HasRevisionsTrait
 
     public function afterSave($insert, $changedAttributes)
     {
-        parent::afterSave($insert, $changedAttributes);
+        // Before the handlers: one of them may fail or save the record once more, and the text is already replaced.
         $former = $this->_revisionFormer;
         $this->_revisionFormer = null;
         if ($former && ($revisions = Revisions::instance())) {
-            $revisions->keep($this, $former, array_keys($changedAttributes));
+            $revisions->keep($this, $former);
         }
+        parent::afterSave($insert, $changedAttributes);
     }
 }

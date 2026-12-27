@@ -51,6 +51,19 @@ class NoHistoryCommand extends yii\db\Command
     }
 }
 
+/** The database refuses to change sections. */
+class NoUpdateCommand extends yii\db\Command
+{
+    public function execute()
+    {
+        if (preg_match('/^UPDATE `?\w*cms_tree`?\s/', $this->getRawSql())) {
+            throw new yii\db\Exception('The change is refused by the test.');
+        }
+
+        return parent::execute();
+    }
+}
+
 $db = Yii::$app->db;
 $transaction = $db->beginTransaction();
 try {
@@ -249,6 +262,184 @@ try {
         $check($page->save() && $stored($page, 'description_full') === 'D', 'an ordinary save goes on');
     } finally {
         $db->commandClass = $command;
+    }
+
+    // ---------- a handler fails after the UPDATE ----------
+    // Every case is told apart, so that all of them are seen on a code that loses the text.
+    $lost = [];
+    $case = static function (string $what, callable $call) use (&$lost, &$checks) {
+        try {
+            $call();
+            $checks++;
+        } catch (Throwable $e) {
+            $lost[] = $what.': '.$e->getMessage();
+        }
+    };
+    $must = static function ($ok, string $what) { if (!$ok) { throw new RuntimeException($what); } };
+    $setText = static function ($model, string $text): string {
+        if ($model instanceof CmsTheme) {
+            $model->config = array_merge((array)$model->config, ['css_code' => $text]);
+
+            return 'css_code';
+        }
+        $model->description_full = $text;
+
+        return 'description_full';
+    };
+    $content = CmsContent::find()->andWhere(['base_role' => null])->one();
+    $make = [
+        'section' => static fn() => $again(),
+        'record' => static function () use ($content) {
+            $element = $content->createElement();
+            $element->setAttributes(['name' => 'Запись'], false);
+            $element->save();
+
+            return CmsContentElement::findOne($element->id);
+        },
+        'theme' => static fn() => CmsTheme::findActiveForSite($site->id),
+    ];
+    $as($boris);
+    foreach ($make as $kind => $new) {
+        // After the standard behaviors and before them: a theme has its settings still serialized then.
+        foreach (['after' => true, 'before' => false] as $place => $append) {
+            foreach (['kept' => false, 'rolled back' => true] as $how => $isRolledBack) {
+                $case("$kind, a handler $place the behaviors, $how", static function () use ($new, $append, $isRolledBack, $setText, $texts, $must, $db, $r, $boris, $kinds) {
+                    $model = $new();
+                    $field = $setText($model, 'Start');
+                    $model->save();
+                    $was = count($texts($model, $field));
+                    $model = $model::findOne($model->id);
+                    $error = new DomainException('the handler has failed');
+                    $handler = static function () use ($error) { throw $error; };
+                    $model->on($model::EVENT_AFTER_UPDATE, $handler, null, $append);
+                    $inner = $isRolledBack ? $db->beginTransaction() : null;
+                    $got = null;
+                    $setText($model, 'Intermediate');
+                    try { $model->save(); } catch (Throwable $e) { $got = $e; }
+                    if ($inner) { $inner->rollBack(); }
+                    $must($got === $error, 'the very exception of the handler comes out, got '.($got ? get_class($got).' '.$got->getMessage() : 'none'));
+                    $must($r->value($model::findOne($model->id), $field) === ($isRolledBack ? 'Start' : 'Intermediate'), 'the text of the database');
+                    $said = array_slice($texts($model, $field), $was);
+                    $must($isRolledBack ? $said === [] : end($said) === 'Intermediate' && in_array('Start', $texts($model, $field), true), 'the history after the failure: '.json_encode($said, 256));
+                    $model = $model::findOne($model->id);
+                    $setText($model, 'Final');
+                    $must($model->save(), 'the next save');
+                    $tail = array_slice($texts($model, $field), $isRolledBack ? -2 : -3);
+                    $must($tail === ($isRolledBack ? ['Start', 'Final'] : ['Start', 'Intermediate', 'Final']), 'the chain: '.json_encode($tail, 256));
+                    $must(array_slice($kinds($model, $field), $isRolledBack ? -1 : -2) === ($isRolledBack ? ['change'] : ['change', 'change']), 'told as changes');
+                    $last = $r->query($r->typeOf($model), (int)$model->id, $field)->limit(2)->all();
+                    $must((int)$last[0]->created_by === (int)$boris->id && ($isRolledBack || (int)$last[1]->created_by === (int)$boris->id), 'with their author');
+                });
+            }
+        }
+    }
+    $case('a class that fails before the common afterSave()', static function () use ($again, $texts, $must) {
+        $id = $again()->id;
+        $class = get_class(new class extends CmsTree {
+            public function afterSave($insert, $changedAttributes) { throw new DomainException('own afterSave'); }
+        });
+        $model = $class::findOne($id);
+        $model->description_full = 'B';
+        try { $model->save(); $must(false, 'it fails'); } catch (DomainException $e) { }
+        $must($texts($model, 'description_full') === ['A', 'B'], json_encode($texts($model, 'description_full'), 256));
+    });
+    $case('the address and the text of a section in one save: the core saves it once more from its handler', static function () use ($again, $texts, $must) {
+        $model = $again();
+        $model->code = 'novyj-adres-'.$model->id;
+        $model->description_full = 'B';
+        $must($model->save(), 'saved');
+        $must($texts($model, 'description_full') === ['A', 'B'], json_encode($texts($model, 'description_full'), 256));
+    });
+    $case('a handler changes the text once more', static function () use ($again, $texts, $kinds, $must) {
+        $model = $again();
+        $model->on(CmsTree::EVENT_AFTER_UPDATE, static function ($event) {
+            if ($event->sender->description_full === 'B') { $event->sender->description_full = 'C'; $event->sender->save(); }
+        });
+        $model->description_full = 'B';
+        $model->save();
+        $must($texts($model, 'description_full') === ['A', 'B', 'C'] && $kinds($model, 'description_full') === ['initial', 'change', 'change'], json_encode($texts($model, 'description_full'), 256));
+    });
+    $case('replace() with a failed handler: neither the change nor its history', static function () use ($again, $r, $texts, $stored, $must) {
+        $model = $again();
+        $handler = static function () { throw new DomainException('the handler has failed'); };
+        yii\base\Event::on(CmsTree::class, CmsTree::EVENT_AFTER_UPDATE, $handler);
+        try {
+            $r->replace($model, 'description_full', [['old' => 'A', 'new' => 'B']]);
+            $must(false, 'it fails');
+        } catch (DomainException $e) {
+            $must($stored($model, 'description_full') === 'A' && $texts($model, 'description_full') === [], 'nothing is left');
+        } finally {
+            yii\base\Event::off(CmsTree::class, CmsTree::EVENT_AFTER_UPDATE, $handler);
+        }
+    });
+    $case('an UPDATE that failed leaves nothing for the next save', static function () use ($again, $db, $texts, $must) {
+        $model = $again();
+        $command = $db->commandClass;
+        $db->commandClass = NoUpdateCommand::class;
+        $model->description_full = 'B';
+        try { $model->save(); $must(false, 'it fails'); } catch (yii\db\Exception $e) { } finally { $db->commandClass = $command; }
+        $must($texts($model, 'description_full') === [], 'no history of what has not happened');
+        $model->refresh();
+        $model->name = 'Другое имя';
+        $must($model->save() && $texts($model, 'description_full') === [], 'nor by the next save');
+    });
+
+    // ---------- a confirmation is for the very state that was shown ----------
+    $shown = static function () use ($again, $as, $anna, $boris, $r): array {
+        $as($anna, ['api', 'Программа']);
+        $page = $again();
+        $first = $r->replace($page, 'description_full', [['old' => 'A', 'new' => 'X']])['after'];
+        $as($boris);
+        $page = CmsTree::findOne($page->id);
+        $page->description_full = 'B';
+        $page->save();
+        $as($anna, ['api', 'Программа']);
+        $warned = $r->restore($first);
+
+        return [$page, $first, $warned];
+    };
+    $case('B → C → B by others after the warning', static function () use ($shown, $as, $boris, $anna, $r, $stored, $must, $texts) {
+        [$page, $first, $warned] = $shown();
+        $must(count($warned['later']) === 1, 'one change is shown');
+        $as($boris);
+        $page->description_full = 'C';
+        $page->save();
+        $as($anna);
+        $page->description_full = 'B';
+        $page->save();
+        $as($anna, ['api', 'Программа']);
+        $count = count($texts($page, 'description_full'));
+        $answer = $r->restore($first, $warned['state']['revision'], true);
+        $must(!$answer['changed'] && $stored($page, 'description_full') === 'B' && count($texts($page, 'description_full')) === $count, 'the old confirmation has worked');
+        $must(count($answer['later']) === 3 && $answer['state']['revision'] !== $warned['state']['revision'], 'all the changes and the new state are shown');
+        $must($r->restore($first, $answer['state']['revision'], true)['changed'] && $stored($page, 'description_full') === 'X', 'the new one works');
+    });
+    $case('a change past the history', static function () use ($shown, $sql, $r, $stored, $must) {
+        [$page, $first] = $shown();
+        $sql($page, 'SQL');
+        $warned = $r->restore($first);
+        $must($warned['later'][0]['revision'] === null, 'it is shown');
+        $sql($page, 'SQL 2');
+        $answer = $r->restore($first, $warned['state']['revision'], true);
+        $must(!$answer['changed'] && $stored($page, 'description_full') === 'SQL 2', 'one more such change');
+        $must($answer['state']['number'] === $warned['state']['number'], 'the number is the same, the text is not');
+        $must($r->restore($first, $answer['state']['revision'], true)['changed'], 'the state shown last works, though its number is of another text');
+    });
+    $case('a number 0', static function () use ($shown, $again, $r, $stored, $must) {
+        [$page, $first, $warned] = $shown();
+        $zero = '0-'.explode('-', $warned['state']['revision'])[1];
+        $must(!$r->restore($first, $zero, true)['changed'] && $stored($page, 'description_full') === 'B', 'the text of now with a number of no history is not the state shown');
+        $page = $again();
+        $state = $r->state($page)['description_full'];
+        $must($state['number'] === 0 && $r->replace($page, 'description_full', [['old' => 'A', 'new' => 'B']], $state['revision'])['changed'], 'before the first revision it is a state as any other');
+    });
+    $case('a piece needs the same text and not the same number', static function () use ($shown, $r, $must) {
+        [$page, , $warned] = $shown();
+        foreach (['C', 'B'] as $text) { $page->description_full = $text; $page->save(); }
+        $must($r->replace($page, 'description_full', [['old' => 'B', 'new' => 'D']], $warned['state']['revision'])['changed'], 'it is made');
+    });
+    if ($lost) {
+        throw new RuntimeException('FAIL, '.count($lost)." cases:\n".implode("\n", $lost));
     }
 
     // ---------- a record ----------

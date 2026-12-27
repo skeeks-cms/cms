@@ -269,6 +269,10 @@ override and not a behavior, so lists of records shown on the site pay nothing. 
 | `productsFromConsole` | false | changes of products by console programs (imports) are not kept |
 | `orphanDays` | 30 | the history of a deleted record |
 
+A revision is written right after the UPDATE, before the handlers of the save, from the values of the database: a handler may fail
+or save the record once more (`Tree::processNormalize()` does when the address changes), and `config` of a theme is still serialized
+in the record then. Do not move it after `parent::afterSave()`.
+
 The replaced value always stands right before the new one and is not removed by the same change. It is compared with the latest
 revision only, never searched for in the whole history: the same text may have been there long ago. To tell this from a
 simultaneous save, `updateInternal()` of the trait holds a named lock of the database (`GET_LOCK`, 3 seconds, then goes on without

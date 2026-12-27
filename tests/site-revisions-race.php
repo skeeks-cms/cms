@@ -17,6 +17,19 @@ use skeeks\cms\models\CmsUser;
 use skeeks\cms\revision\RevisionException;
 use skeeks\cms\revision\Revisions;
 
+/** A deadlock on every row of the history. */
+class DeadlockCommand extends yii\db\Command
+{
+    public function execute()
+    {
+        if (preg_match('/^INSERT INTO `?\w*cms_site_revision/', $this->getRawSql())) {
+            throw new yii\db\Exception('Deadlock found', ['40001', 1213, 'Deadlock found']);
+        }
+
+        return parent::execute();
+    }
+}
+
 $users = CmsUser::find()->andWhere(['is_active' => 1])->orderBy('id')->limit(2)->all();
 if (($argv[1] ?? '') === 'worker') {
     [, , $id, $user, $old, $new, $revision] = $argv;
@@ -134,6 +147,21 @@ try {
     $r->replace($fresh, 'description_full', [['old' => '<p>', 'new' => '<p>кеш ']]);
     Yii::$app->db->off(yii\db\Connection::EVENT_COMMIT_TRANSACTION, $seen);
     $check($committed && $cache->get('page') === false, 'the cache is dropped after the commit too');
+
+    // A deadlock met by the history: without a transaction only its row is lost, inside one the database has undone everything.
+    $command = Yii::$app->db->commandClass;
+    foreach ([false, true] as $inside) {
+        $fresh = CmsTree::findOne($page->id);
+        $handled = false;
+        $fresh->on(CmsTree::EVENT_AFTER_UPDATE, static function () use (&$handled) { $handled = true; });
+        $fresh->description_full = 'Взаимная блокировка '.(int)$inside;
+        $transaction = $inside ? Yii::$app->db->beginTransaction() : null;
+        Yii::$app->db->commandClass = DeadlockCommand::class;
+        $thrown = null;
+        try { $fresh->save(); } catch (yii\db\Exception $e) { $thrown = $e; } finally { Yii::$app->db->commandClass = $command; }
+        $transaction && $transaction->rollBack();
+        $check($inside ? $thrown && !$handled : !$thrown && $handled && $text() === $fresh->description_full, $inside ? 'inside a transaction it is told' : 'without one the save goes on to its handlers');
+    }
     echo "OK, $checks checks\n";
 } finally {
     CmsSiteRevision::deleteAll(['object_type' => 'cms_tree', 'object_id' => $page->id]);
