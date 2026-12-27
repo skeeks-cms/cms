@@ -153,6 +153,39 @@ class Skeeks extends Component implements BootstrapInterface
     public $treeViews = [];
 
     /**
+     * Own pages of records brought by packages: what stands between the header and the footer of the site instead of the view of the theme.
+     *
+     * @var array [package code => callable(CmsContentElement $model): ?string], null as an answer — not mine; null instead of a callable
+     *     switches one off
+     */
+    public $elementPages = [];
+
+    /**
+     * The finished HTML of a record's own page, null — no package has one and the page is rendered by the view as always.
+     *
+     * ContentElementController::actionView() asks here last of all: the access, the address, the counter and the metadata are already done.
+     */
+    public function elementPage($model): ?string
+    {
+        foreach ($model instanceof CmsContentElement ? $this->elementPages : [] as $code => $page) {
+            if (!$page) {
+                continue;
+            }
+            try {
+                $html = call_user_func($page, $model);
+                if (is_string($html)) {
+                    return $html;
+                }
+            } catch (\Throwable $e) {
+                // A broken package does not take the page away.
+                \Yii::error("Page of the record #{$model->id} by {$code}: ".$e, __METHOD__);
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * Actions packages add to the card of a section in the administration (AdminTreeController): tabs with their own access.
      *
      * @var array [action id => config of a BackendModelAction], null switches one off

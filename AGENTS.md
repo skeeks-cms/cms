@@ -273,6 +273,20 @@ An own view of a section (`view_file`) whose file is no more — the package or 
 section's type and written to the log; before 6.4.9.110 the page answered 500. An error inside of a view stays an error, and without a view of
 the type everything is as before. The page of a saved filter never uses a view of a package.
 
+## Own pages of records brought by packages (`Skeeks::$elementPages`)
+
+`components.skeeks.elementPages['<package>'] = callable(CmsContentElement $model): ?string` — the finished HTML between the header and the footer of the site
+instead of the view of the theme, `null` — not mine. The first answer wins, an exception is logged and skipped, `null` instead of a callable switches one off.
+
+`ContentElementController::actionView()` asks last of all: the record, the access, the address (301), the section, the breadcrumbs, the counter and the
+metadata are already done, so a package does not repeat them and must not weaken them. `cms-shop` replaces this controller but not `actionView()`, the point works
+there too. A project with its own `actionView()` has no such pages unless it calls `Skeeks::elementPage($model)` itself.
+
+The HTML is printed by the view `content-element/package-page` and not by `renderContent()`: the old markup `[sx]w=form[/sx]` is run after a view is rendered, and
+the scripts of its form have to get into the layout. Without packages nothing is added: no query, no byte.
+
+Test: `php tests/element-page.php`.
+
 ## What else a package adds to sections
 
 - `components.skeeks.treeActions['<id>'] = ['class' => …]` — a tab of the card of a section (`AdminTreeController`), a `BackendModelAction`. Actions of the

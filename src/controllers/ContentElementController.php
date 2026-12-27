@@ -302,6 +302,12 @@ class ContentElementController extends Controller
 
         $this->_initStandartMetaData();
 
+        //Своя страница записи от пакета: внутри шапки и подвала сайта, вместо шаблона темы
+        $page = \Yii::$app->skeeks->elementPage($this->model);
+        if ($page !== null) {
+            return $this->render('@skeeks/cms/views/content-element/package-page', ['html' => $page]);
+        }
+
         return $this->render(\skeeks\cms\validators\ViewNameValidator::forRender($viewFile), [
             'model' => $this->model,
         ]);
