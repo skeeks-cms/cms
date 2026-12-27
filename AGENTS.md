@@ -290,6 +290,24 @@ a content in the administration: whose template shows the pages of its records n
 
 Test: `php tests/element-page.php`.
 
+## The header and the footer of the site brought by packages (`Skeeks::$siteAreas`)
+
+`components.skeeks.siteAreas['<package>'] = callable(string $area): ?string`, `$area` is `header` or `footer` — the finished HTML instead of those of the theme, `null` — not mine.
+The first answer wins, an exception and a blank answer are skipped, `null` instead of a callable switches one off. Without packages there is no query and no byte more.
+
+The theme asks in the first line of its `views/header.php` and `views/footer.php` (`cms-theme-unify-v2` 2.2.2.12 and newer), before its own settings, `custom` included:
+
+```php
+$area = method_exists(\Yii::$app->skeeks, 'siteArea') ? \Yii::$app->skeeks->siteArea('header') : null;
+if ($area !== null) { echo $area; return; }
+```
+
+A project with its own `header.php` decides itself: nothing changes there until the file asks the same way. The point is called after the content of the page is ready
+(a layout prints the header later), and a package answers the same HTML to a repeated call. The counters, `title`, the callback window and the toolbar of the
+administrator do not belong to the header and must not be printed by it.
+
+Test: `php tests/site-area.php`.
+
 ## What else a package adds to sections
 
 - `components.skeeks.treeActions['<id>'] = ['class' => …]` — a tab of the card of a section (`AdminTreeController`), a `BackendModelAction`. Actions of the

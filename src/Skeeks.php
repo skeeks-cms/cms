@@ -187,6 +187,41 @@ class Skeeks extends Component implements BootstrapInterface
     }
 
     /**
+     * The header and the footer of the site brought by packages: they stand instead of those of the theme on every page of the site.
+     *
+     * @var array [package code => callable(string $area): ?string], $area — "header" or "footer"; null as an answer — not mine; null instead
+     *     of a callable switches one off
+     */
+    public $siteAreas = [];
+
+    /**
+     * The finished HTML of the header or the footer, null — no package has one and the theme shows its own as always.
+     *
+     * The theme asks in the first line of views/header.php and views/footer.php. A project with its own header.php decides itself: its header
+     * stays until the file asks here.
+     */
+    public function siteArea(string $area): ?string
+    {
+        foreach ($area === 'header' || $area === 'footer' ? $this->siteAreas : [] as $code => $show) {
+            if (!$show) {
+                continue;
+            }
+            try {
+                $html = call_user_func($show, $area);
+                // An empty answer is not a header: a page without one is never what was meant.
+                if (is_string($html) && trim($html) !== '') {
+                    return $html;
+                }
+            } catch (\Throwable $e) {
+                // A broken package does not take the page away.
+                \Yii::error("The {$area} of the site by {$code}: ".$e, __METHOD__);
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * What packages say next to the template of a content in the administration: whose template shows the pages of its records.
      *
      * @var array [package code => callable(CmsContent $content): ?string], a plain text of one line; null — nothing to say
