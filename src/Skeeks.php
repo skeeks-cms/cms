@@ -222,6 +222,32 @@ class Skeeks extends Component implements BootstrapInterface
     }
 
     /**
+     * What packages say next to the choice of the header and the footer in the settings of a theme: whose they are now.
+     *
+     * @var array [package code => callable(string $area): ?string], one line of plain text, null — nothing to say; null instead of a callable
+     *     switches one off
+     */
+    public $siteAreaNotes = [];
+
+    /** @return string[] plain text, the one who shows it encodes it */
+    public function siteAreaNotes(string $area): array
+    {
+        $result = [];
+        foreach ($area === 'header' || $area === 'footer' ? array_filter($this->siteAreaNotes) : [] as $code => $note) {
+            try {
+                $text = call_user_func($note, $area);
+                if (is_string($text) && $text !== '') {
+                    $result[] = $text;
+                }
+            } catch (\Throwable $e) {
+                \Yii::error("Note about the {$area} of the site by {$code}: ".$e, __METHOD__);
+            }
+        }
+
+        return $result;
+    }
+
+    /**
      * What packages say next to the template of a content in the administration: whose template shows the pages of its records.
      *
      * @var array [package code => callable(CmsContent $content): ?string], a plain text of one line; null — nothing to say

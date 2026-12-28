@@ -34,4 +34,8 @@ check($skeeks->siteArea('sidebar') === null && $skeeks->siteArea('') === null &&
 unset($skeeks->siteAreas['mine'], $skeeks->siteAreas['late']);
 check($skeeks->siteArea('header') === null, 'nobody answered');
 
+check($skeeks->siteAreaNotes('header') === [], 'nothing to say without packages');
+$skeeks->siteAreaNotes = ['off' => null, 'broken' => function () { throw new Error('broken'); }, 'empty' => function () { return ''; }, 'none' => function () { return null; }, 'say' => function ($area) { return "about $area"; }];
+check($skeeks->siteAreaNotes('header') === ['about header'] && $skeeks->siteAreaNotes('footer') === ['about footer'] && $skeeks->siteAreaNotes('sidebar') === [], 'notes about both, a broken one is skipped');
+
 exit($failed ? 1 : 0);

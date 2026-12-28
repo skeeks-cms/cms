@@ -306,6 +306,9 @@ A project with its own `header.php` decides itself: nothing changes there until 
 (a layout prints the header later), and a package answers the same HTML to a repeated call. The counters, `title`, the callback window and the toolbar of the
 administrator do not belong to the header and must not be printed by it.
 
+`components.skeeks.siteAreaNotes['<package>'] = callable(string $area): ?string` — one line of plain text next to the choice of the header and the footer in the
+settings of the theme: whose they are now. The theme asks `siteAreaNotes($area)` and encodes the text itself.
+
 Test: `php tests/site-area.php`.
 
 ## What else a package adds to sections
