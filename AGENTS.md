@@ -264,6 +264,30 @@ list of widgets.
 
 Test: `php tests/trusted-html.php`.
 
+## Titles and descriptions of pages (`Skeeks::metaText()`)
+
+`metaText($text, $stripTags)` prepares `meta_title` and `meta_description`: a live block (`<sx-block …>fallback</sx-block>`) becomes a plain text,
+to be escaped by whoever prints it. Without a block the text comes back byte for byte and no package is asked. Packages add
+`components.skeeks.metaTextFilters` (`callable(string $text, bool $stripTags): string`). Without one, when it throws or leaves the tag, the visitor gets
+the fallback text (`Skeeks::withoutBlocks()`).
+
+`TreeController` and `ContentElementController` call it for `<title>`, the description, Open Graph and the link card; the controllers of products and projects
+that extend them get it as well. Everything else (saved filters, brands, collections, own controllers) is covered by the last net in
+`web\View::beginPage()`: it puts the fallback texts in place of blocks in `$view->title` and in the meta tags already registered. Blocks are not run there.
+A theme that prints `$model->meta_title` itself, past the view, must call `metaText()`.
+
+Test: `php tests/meta-text.php`.
+
+## Contacts of a site hidden from visitors (`is_active`)
+
+A phone, an email, an address and a social link of a site have `is_active` (`traits\HasSiteVisibilityTrait`). The relations of `CmsSite` (`cmsSitePhones`, `cmsSitePhone`,
+`cmsSiteEmails`, `cmsSiteAddresses`, `cmsSiteSocials` and the single ones) give only the shown records, so themes and projects ask nothing. Whoever needs all of them —
+the administration, the API, a clean-up — queries the model itself. Before the migration the column is absent and everything is shown.
+
+An address may have no point: `latitude` and `longitude` are both set or both NULL. Code that draws a map takes only the addresses with a point.
+
+Test: `tests/site-contacts-visibility-migration-db.php` (`SITE_CONTACTS_MIGRATION_TEST=local`), `cms-mcp/tests/site-contacts.php`.
+
 ## Views of a section's page brought by packages (`Skeeks::$treeViews`)
 
 `components.skeeks.treeViews['<code>'] = ['name', 'description', 'viewFile' => '@vendor/…', 'isOffered' => bool|callable]`. `Theme::getTreeViews()`
@@ -336,6 +360,7 @@ override and not a behavior, so lists of records shown on the site pay nothing. 
 | `maxBytes` | 3 MB | packed bytes of the history of one text; the latest two always stay |
 | `maxTextBytes` | 2 MB | the longest text `replace()` / `restore()` write |
 | `treeFields` | the two texts | what is kept of a section; a package may add an attribute (`view_file`). An added one is changed as a whole, `replace()` refuses it, empty is stored as NULL |
+| `elementFields` | the two texts | the same of a record |
 | `themeFields` | the three above | settings of a theme that are texts |
 | `guards` | `[]` | callables of packages by a code, `(ActiveRecord $model, string $field, ?string $value, string $kind)`, `$kind` tells a change from a return: asked under the locks before `replace()`, `set()` and `restore()` write, refuse with an exception. Ordinary saves are not asked |
 | `productsFromConsole` | false | changes of products by console programs (imports) are not kept |
