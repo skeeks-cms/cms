@@ -10,6 +10,7 @@ namespace skeeks\cms\models;
 use skeeks\cms\base\ActiveRecord;
 use skeeks\cms\helpers\StringHelper;
 use skeeks\cms\validators\PhoneValidator;
+use skeeks\cms\traits\HasSiteVisibilityTrait;
 use skeeks\modules\cms\user\models\User;
 use Yii;
 use yii\helpers\ArrayHelper;
@@ -26,11 +27,14 @@ use yii\helpers\ArrayHelper;
  * @property string $value
  * @property string|null $name
  * @property int $priority
+ * @property int         $is_active Показывать на сайте
  *
  * @property CmsSite $cmsSite
  */
 class CmsSiteEmail extends ActiveRecord
 {
+    use HasSiteVisibilityTrait;
+
     /**
      * @inheritdoc
      */
@@ -44,7 +48,7 @@ class CmsSiteEmail extends ActiveRecord
      */
     public function attributeLabels()
     {
-        return array_merge(parent::attributeLabels(), [
+        return array_merge(parent::attributeLabels(), $this->siteVisibilityLabels(), [
             'value' => 'Email',
             'name' => 'Название',
             'priority' => 'Сортировка',
@@ -57,7 +61,7 @@ class CmsSiteEmail extends ActiveRecord
      */
     public function attributeHints()
     {
-        return array_merge(parent::attributeHints(), [
+        return array_merge(parent::attributeHints(), $this->siteVisibilityHints(), [
             'name' => 'Необязтельное поле, можно дать название этому email',
             'priority' => 'Чем ниже цифра тем выше email',
         ]);
@@ -69,7 +73,7 @@ class CmsSiteEmail extends ActiveRecord
      */
     public function rules()
     {
-        return ArrayHelper::merge(parent::rules(), [
+        return ArrayHelper::merge(parent::rules(), $this->siteVisibilityRules(), [
             [
                 'cms_site_id',
                 'default',

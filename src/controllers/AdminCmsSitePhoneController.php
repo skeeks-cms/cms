@@ -12,6 +12,7 @@ use skeeks\cms\backend\controllers\BackendModelStandartController;
 use skeeks\cms\backend\grid\BackendEntityLinkColumn;
 use skeeks\cms\models\CmsSitePhone;
 use skeeks\cms\rbac\CmsManager;
+use skeeks\yii2\form\fields\BoolField;
 use skeeks\yii2\form\fields\NumberField;
 use yii\base\Event;
 use yii\bootstrap\Alert;
@@ -101,6 +102,12 @@ HTML
                                     ]);
                                 }
 
+                                if ($model->isHiddenOnSite) {
+                                    $content .= Html::tag('span', 'Не показывается на сайте', [
+                                        'class' => 'sx-collection-cell__secondary',
+                                    ]);
+                                }
+
                                 return $content;
                             },
                             'linkOptions' => ['class' => 'sx-collection-cell sx-collection-cell--stack'],
@@ -143,6 +150,11 @@ JS
                 },
             ],
             'name',
+            'is_active' => [
+                'class'       => BoolField::class,
+                'allowNull'   => false,
+                'formElement' => BoolField::ELEMENT_CHECKBOX,
+            ],
             'priority' => [
                 'class' => NumberField::class,
             ],

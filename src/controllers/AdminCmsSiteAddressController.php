@@ -14,6 +14,7 @@ use skeeks\cms\backend\grid\BackendEntityLinkColumn;
 use skeeks\cms\models\CmsSiteAddress;
 use skeeks\cms\rbac\CmsManager;
 use skeeks\cms\ya\map\widgets\YaMapDecodeInput;
+use skeeks\yii2\form\fields\BoolField;
 use skeeks\yii2\form\fields\HtmlBlock;
 use skeeks\yii2\form\fields\NumberField;
 use skeeks\yii2\form\fields\WidgetField;
@@ -100,6 +101,12 @@ HTML
 
                                 if ($model->name) {
                                     $content .= Html::tag('span', '('.Html::encode($model->name).')', [
+                                        'class' => 'sx-collection-cell__secondary',
+                                    ]);
+                                }
+
+                                if ($model->isHiddenOnSite) {
+                                    $content .= Html::tag('span', 'Не показывается на сайте', [
                                         'class' => 'sx-collection-cell__secondary',
                                     ]);
                                 }
@@ -235,6 +242,11 @@ HTML
                 'widgetClass' => \skeeks\yii2\scheduleInputWidget\ScheduleInputWidget::class,
             ],
 
+            'is_active' => [
+                'class'       => BoolField::class,
+                'allowNull'   => false,
+                'formElement' => BoolField::ELEMENT_CHECKBOX,
+            ],
             'priority' => [
                 'class' => NumberField::class,
             ],

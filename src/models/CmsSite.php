@@ -340,7 +340,7 @@ class CmsSite extends ActiveRecord
      */
     public function getCmsSiteEmails()
     {
-        return $this->hasMany(CmsSiteEmail::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]);
+        return CmsSiteEmail::onlyVisible($this->hasMany(CmsSiteEmail::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]));
     }
 
     /**
@@ -350,7 +350,7 @@ class CmsSite extends ActiveRecord
      */
     public function getCmsSiteAddresses()
     {
-        return $this->hasMany(CmsSiteAddress::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]);
+        return CmsSiteAddress::onlyVisible($this->hasMany(CmsSiteAddress::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]));
     }
 
     /**
@@ -360,7 +360,7 @@ class CmsSite extends ActiveRecord
      */
     public function getCmsSitePhones()
     {
-        return $this->hasMany(CmsSitePhone::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]);
+        return CmsSitePhone::onlyVisible($this->hasMany(CmsSitePhone::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]));
     }
 
     /**
@@ -412,7 +412,7 @@ class CmsSite extends ActiveRecord
      */
     public function getCmsSiteSocials()
     {
-        return $this->hasMany(CmsSiteSocial::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]);
+        return CmsSiteSocial::onlyVisible($this->hasMany(CmsSiteSocial::className(), ['cms_site_id' => 'id'])->orderBy(['priority' => SORT_ASC]));
     }
 
     /**

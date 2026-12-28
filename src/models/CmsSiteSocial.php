@@ -9,6 +9,7 @@
 namespace skeeks\cms\models;
 
 use skeeks\cms\base\ActiveRecord;
+use skeeks\cms\traits\HasSiteVisibilityTrait;
 use skeeks\modules\cms\user\models\User;
 use yii\helpers\ArrayHelper;
 
@@ -25,6 +26,7 @@ use yii\helpers\ArrayHelper;
  * @property string|null $name
  * @property string      $social_type
  * @property int         $priority
+ * @property int         $is_active Показывать на сайте
  *
  * @property CmsSite     $cmsSite
  * @property string      $iconCode
@@ -32,6 +34,8 @@ use yii\helpers\ArrayHelper;
  */
 class CmsSiteSocial extends ActiveRecord
 {
+    use HasSiteVisibilityTrait;
+
     const SOCIAL_INSTAGRAM = 'instagram';
     const SOCIAL_FACEBOOK = 'facebook';
     const SOCIAL_VK = 'vk';
@@ -84,7 +88,7 @@ class CmsSiteSocial extends ActiveRecord
      */
     public function attributeLabels()
     {
-        return array_merge(parent::attributeLabels(), [
+        return array_merge(parent::attributeLabels(), $this->siteVisibilityLabels(), [
             'url'         => 'Ссылка на профиль или сайт',
             'social_type' => 'Социальная сеть или сайт',
             'name'        => 'Название',
@@ -97,7 +101,7 @@ class CmsSiteSocial extends ActiveRecord
      */
     public function attributeHints()
     {
-        return array_merge(parent::attributeHints(), [
+        return array_merge(parent::attributeHints(), $this->siteVisibilityHints(), [
             'name'     => 'Необязтельное поле',
             'priority' => 'Чем ниже цифра тем выше ссылка',
         ]);
@@ -109,7 +113,7 @@ class CmsSiteSocial extends ActiveRecord
      */
     public function rules()
     {
-        return ArrayHelper::merge(parent::rules(), [
+        return ArrayHelper::merge(parent::rules(), $this->siteVisibilityRules(), [
             [
                 'cms_site_id',
                 'default',

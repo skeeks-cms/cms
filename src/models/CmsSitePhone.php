@@ -10,6 +10,7 @@ namespace skeeks\cms\models;
 
 use skeeks\cms\base\ActiveRecord;
 use skeeks\cms\validators\PhoneValidator;
+use skeeks\cms\traits\HasSiteVisibilityTrait;
 use skeeks\modules\cms\user\models\User;
 use yii\helpers\ArrayHelper;
 
@@ -26,6 +27,7 @@ use yii\helpers\ArrayHelper;
  * @property string      $onlyNumber
  * @property string|null $name
  * @property int         $priority
+ * @property int         $is_active Показывать на сайте
  *
  * @property CmsSite     $cmsSite
  * @property CmsUser     $createdBy
@@ -33,6 +35,8 @@ use yii\helpers\ArrayHelper;
  */
 class CmsSitePhone extends ActiveRecord
 {
+    use HasSiteVisibilityTrait;
+
     /**
      * @inheritdoc
      */
@@ -46,7 +50,7 @@ class CmsSitePhone extends ActiveRecord
      */
     public function attributeLabels()
     {
-        return array_merge(parent::attributeLabels(), [
+        return array_merge(parent::attributeLabels(), $this->siteVisibilityLabels(), [
             'value'    => 'Телефон',
             'name'     => 'Название',
             'priority' => 'Сортировка',
@@ -58,7 +62,7 @@ class CmsSitePhone extends ActiveRecord
      */
     public function attributeHints()
     {
-        return array_merge(parent::attributeHints(), [
+        return array_merge(parent::attributeHints(), $this->siteVisibilityHints(), [
             'name'     => 'Необязтельное поле, можно дать название этому номеру телефона',
             'priority' => 'Чем ниже цифра тем выше телефон',
         ]);
@@ -70,7 +74,7 @@ class CmsSitePhone extends ActiveRecord
      */
     public function rules()
     {
-        return ArrayHelper::merge(parent::rules(), [
+        return ArrayHelper::merge(parent::rules(), $this->siteVisibilityRules(), [
             [
                 'cms_site_id',
                 'default',

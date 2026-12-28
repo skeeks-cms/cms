@@ -11,6 +11,7 @@ namespace skeeks\cms\models;
 use skeeks\cms\base\ActiveRecord;
 use skeeks\cms\models\behaviors\HasJsonFieldsBehavior;
 use skeeks\cms\models\behaviors\HasStorageFile;
+use skeeks\cms\traits\HasSiteVisibilityTrait;
 use skeeks\modules\cms\user\models\User;
 use yii\helpers\ArrayHelper;
 
@@ -20,11 +21,12 @@ use yii\helpers\ArrayHelper;
  * @property int                      $cms_site_id
  * @property string|null              $name Название адреса (необязательное)
  * @property string                   $value Полный адрес
- * @property float                    $latitude Широта
- * @property float                    $longitude Долгота
+ * @property float|null               $latitude Широта
+ * @property float|null               $longitude Долгота
  * @property string|null              $work_time Рабочее время
  * @property int|null                 $cms_image_id Фото адреса
  * @property int                      $priority
+ * @property int                      $is_active Показывать на сайте
  *
  * @property string|null              $email
  * @property string|null              $phone
@@ -39,6 +41,8 @@ use yii\helpers\ArrayHelper;
  */
 class CmsSiteAddress extends ActiveRecord
 {
+    use HasSiteVisibilityTrait;
+
     /**
      * @inheritdoc
      */
@@ -70,7 +74,7 @@ class CmsSiteAddress extends ActiveRecord
      */
     public function attributeLabels()
     {
-        return array_merge(parent::attributeLabels(), [
+        return array_merge(parent::attributeLabels(), $this->siteVisibilityLabels(), [
             'value'        => 'Полный адрес',
             'name'         => 'Название',
             'cms_image_id' => 'Фото',
@@ -87,7 +91,7 @@ class CmsSiteAddress extends ActiveRecord
      */
     public function attributeHints()
     {
-        return array_merge(parent::attributeHints(), [
+        return array_merge(parent::attributeHints(), $this->siteVisibilityHints(), [
             'name'      => 'Необязтельное поле, можно дать название этому адресу',
             'work_time' => 'Если время работы указано не будет, то время работы адреса будет использоваться из настроек сайта.',
             'priority'  => 'Чем ниже цифра тем выше адрес',
@@ -100,7 +104,7 @@ class CmsSiteAddress extends ActiveRecord
      */
     public function rules()
     {
-        return ArrayHelper::merge(parent::rules(), [
+        return ArrayHelper::merge(parent::rules(), $this->siteVisibilityRules(), [
             [
                 'cms_site_id',
                 'default',
@@ -112,7 +116,8 @@ class CmsSiteAddress extends ActiveRecord
             ],
 
             [['created_by', 'updated_by', 'created_at', 'updated_at', 'cms_site_id', 'priority'], 'integer'],
-            [['cms_site_id', 'value', 'latitude', 'longitude'], 'required'],
+            [['cms_site_id', 'value'], 'required'],
+            [['latitude', 'longitude'], 'default', 'value' => null],
             [['latitude', 'longitude'], 'number'],
             [['work_time'], 'safe'],
             [['cms_image_id'], 'safe'],
@@ -120,21 +125,24 @@ class CmsSiteAddress extends ActiveRecord
             [['cms_site_id', 'value'], 'unique', 'targetAttribute' => ['cms_site_id', 'value']],
             [['cms_site_id'], 'exist', 'skipOnError' => true, 'targetClass' => \Yii::$app->skeeks->siteClass, 'targetAttribute' => ['cms_site_id' => 'id']],
 
+            // Без точки адрес есть, а на карте его нет. Половина точки — ошибка: на карту адрес попал бы не туда.
             [
-                [
-                    'latitude',
-                    'longitude',
-                ],
+                ['latitude', 'longitude'],
                 function ($attribute) {
+                    $other = $attribute === 'latitude' ? 'longitude' : 'latitude';
+                    if ($this->{$attribute} === null) {
+                        if ($this->{$other} !== null) {
+                            $this->addError($attribute, 'Укажите обе координаты или ни одной');
+                        }
+
+                        return;
+                    }
                     if ($this->{$attribute} <= 0) {
                         $this->addError($attribute, 'Адрес указан некорректно');
-                        return false;
                     }
-                    return true;
                 },
+                'skipOnEmpty' => false,
             ],
-
-
         ]);
     }
 
