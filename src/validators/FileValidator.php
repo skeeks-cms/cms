@@ -9,6 +9,7 @@
 namespace skeeks\cms\validators;
 
 use yii\helpers\FileHelper;
+use yii\helpers\StringHelper;
 use yii\web\UploadedFile;
 
 /**
@@ -30,7 +31,7 @@ class FileValidator extends \yii\validators\FileValidator
             $uploadFile->size = filesize($value);
             $uploadFile->type = FileHelper::getMimeType($value, null, false);
             $uploadFile->tempName = $value;
-            $uploadFile->name = $value;
+            $uploadFile->name = StringHelper::basename($value); // имя стоит в сообщениях проверки
 
             $value = $uploadFile;
 
