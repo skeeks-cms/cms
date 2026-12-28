@@ -325,7 +325,7 @@ class ContentElementController extends Controller
         $model = $this->model;
 
         //Заголовок
-        if (!$title = $model->meta_title) {
+        if (!$title = \Yii::$app->skeeks->metaText($model->meta_title)) {
             if (isset($model->seoName)) {
                 $title = $model->seoName;
             }
@@ -347,7 +347,7 @@ class ContentElementController extends Controller
 
 
         //Описание
-        if ($meta_descripption = $model->meta_description) {
+        if ($meta_descripption = \Yii::$app->skeeks->metaText($model->meta_description, true)) {
             $description = $meta_descripption;
         } elseif ($model->description_short) {
             $description = $model->description_short;
@@ -361,7 +361,10 @@ class ContentElementController extends Controller
             }
         }
 
-        $description = trim(strip_tags($description));
+        // The text of a live block is no HTML any more: «<5 mm» is not a tag there.
+        if (!$meta_descripption || $meta_descripption === (string)$model->meta_description) {
+            $description = trim(strip_tags($description));
+        }
 
         $this->view->registerMetaTag([
             "name" => 'description',

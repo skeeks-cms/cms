@@ -14,6 +14,7 @@ use skeeks\cms\models\CmsSiteTheme;
 use skeeks\cms\models\CmsTheme;
 use yii\caching\TagDependency;
 use yii\helpers\ArrayHelper;
+use yii\helpers\Html;
 use yii\web\Application;
 
 /**
@@ -178,6 +179,26 @@ class View extends \yii\web\View
                 }
             }
         });
+    }
+
+    /**
+     * The last place before the head of a page: titles and descriptions of brands, collections, saved filters and of controllers of
+     * projects come here past Skeeks::metaText(), and a visitor must not see the tag of a live block written into them.
+     */
+    public function beginPage()
+    {
+        if (stripos((string)$this->title, '<sx-block') !== false) {
+            $this->title = \skeeks\cms\Skeeks::withoutBlocks($this->title);
+        }
+        foreach ($this->metaTags as $key => $tag) {
+            if (is_string($tag) && stripos($tag, '&lt;sx-block') !== false) {
+                $this->metaTags[$key] = preg_replace_callback('~(?<=\scontent=")[^"]*~', static function (array $match) {
+                    return Html::encode(\skeeks\cms\Skeeks::withoutBlocks(Html::decode($match[0]), true));
+                }, $tag);
+            }
+        }
+
+        parent::beginPage();
     }
 
     /**

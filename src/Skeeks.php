@@ -146,6 +146,81 @@ class Skeeks extends Component implements BootstrapInterface
     }
 
     /**
+     * What packages do with a title or a description of a page that has a live block in it (metaText()).
+     *
+     * @var array [package code => callable(string $text, bool $stripTags): string] a plain text, not HTML; null switches one off
+     */
+    public $metaTextFilters = [];
+
+    /**
+     * The only place where `meta_title` and `meta_description` of a page are prepared for output: a live block
+     * (`<sx-block …>fallback</sx-block>`) becomes a plain text there, to be escaped by whoever prints it, as always.
+     *
+     * A text without a block is returned as it is, byte for byte, and costs nothing. Without a package, or when it fails, the visitor
+     * gets the fallback text and never the tag itself.
+     *
+     * @param string|null $text
+     * @param bool $stripTags a description: what is written around a live block is given without HTML tags. The text of the block itself is no HTML any more
+     */
+    public function metaText($text, bool $stripTags = false): string
+    {
+        $text = (string)$text;
+        if (stripos($text, '<sx-block') === false) {
+            return $text;
+        }
+        foreach ($this->metaTextFilters as $code => $filter) {
+            if (!$filter) {
+                continue;
+            }
+            try {
+                $result = (string)call_user_func($filter, $text, $stripTags);
+                if (stripos($result, '<sx-block') === false) {
+                    return $result;
+                }
+            } catch (\Throwable $e) {
+                // A broken package does not take the page away.
+                \Yii::error("Meta text filter {$code}: ".$e, __METHOD__);
+            }
+        }
+
+        return static::withoutBlocks($text, $stripTags);
+    }
+
+    /** A title or a description with the fallback texts in place of live blocks: a visitor and a search engine never see the tag. */
+    public static function withoutBlocks(string $text, bool $stripTags = false): string
+    {
+        if (stripos($text, '<sx-block') === false) {
+            return $text;
+        }
+        $plain = static function (string $html): string {
+            return html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        };
+        $around = static function (string $part) use ($stripTags): string {
+            return $stripTags ? strip_tags($part) : $part;
+        };
+        // Tag by tag from the left, so that a broken text of any length costs no more than its length.
+        $result = $piece = '';
+        $isOpen = false;
+        $at = 0;
+        while (preg_match('~</?sx-block\b~i', $text, $match, PREG_OFFSET_CAPTURE, $at)) {
+            [$name, $start] = $match[0];
+            $piece = substr($text, $at, $start - $at);
+            $isClosing = $name[1] === '/';
+            $result .= $isOpen && $isClosing ? $plain($piece) : $around($piece);
+            // Quoted values of attributes may have «>» in them. A tag cut in the middle takes the rest with it.
+            if (!preg_match('~\G(?:[^>"\']|"[^"]*"|\'[^\']*\')*+>~', $text, $match, 0, $start + strlen($name))) {
+                $at = strlen($text);
+                break;
+            }
+            $at = $start + strlen($name) + strlen($match[0]);
+            $isOpen = !$isClosing && substr($match[0], -2) !== '/>';
+        }
+        $result .= $around(substr($text, $at));
+
+        return trim((string)preg_replace('~\s+~u', ' ', mb_scrub($result, 'UTF-8')));
+    }
+
+    /**
      * Views of a section's page brought by packages: they work with any theme, a theme does not have to know them.
      *
      * @var array [code => ['name' => '', 'description' => '', 'viewFile' => alias of a file outside of @app, 'isOffered' => bool|callable(): bool]],

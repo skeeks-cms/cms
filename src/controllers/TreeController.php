@@ -139,7 +139,7 @@ class TreeController extends Controller
         $model = $this->model;
 
         //Заголовок
-        if (!$title = $model->meta_title) {
+        if (!$title = \Yii::$app->skeeks->metaText($model->meta_title)) {
             if (isset($model->seoName)) {
                 $title = $model->seoName;
             }
@@ -161,7 +161,7 @@ class TreeController extends Controller
 
 
         //Описание
-        if ($meta_descripption = $model->meta_description) {
+        if ($meta_descripption = \Yii::$app->skeeks->metaText($model->meta_description, true)) {
             $description = $meta_descripption;
         } elseif ($model->description_short) {
             $description = $model->description_short;
@@ -175,7 +175,10 @@ class TreeController extends Controller
             }
         }
 
-        $description = trim(strip_tags($description));
+        // The text of a live block is no HTML any more: «<5 mm» is not a tag there.
+        if (!$meta_descripption || $meta_descripption === (string)$model->meta_description) {
+            $description = trim(strip_tags($description));
+        }
 
         $this->view->registerMetaTag([
             "name" => 'description',
@@ -205,7 +208,7 @@ class TreeController extends Controller
         if (\Yii::$app->has('ogImage')) {
             $parent = $model->level > 1 ? $model->parent : null;
             //Корень называется «Главная страница» — для карточки берём заголовок или название сайта
-            $cardTitle = $model->level == 0 ? ($model->seo_h1 ?: ($model->meta_title ?: \Yii::$app->skeeks->site->name)) : $model->seoName;
+            $cardTitle = $model->level == 0 ? ($model->seo_h1 ?: ($model->meta_title ? $title : \Yii::$app->skeeks->site->name)) : $model->seoName;
             \Yii::$app->get('ogImage')->setPage($cardTitle, $parent ? $parent->name : null);
         }
 

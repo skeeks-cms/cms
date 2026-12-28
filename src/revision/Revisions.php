@@ -46,6 +46,8 @@ class Revisions extends Component
     public $maxTextBytes = 2097152;
     /** @var string[] what is kept of a section: its texts and what packages add. The added ones are changed as a whole, never by pieces */
     public $treeFields = self::RECORD_FIELDS;
+    /** @var string[] what is kept of a record, the same way */
+    public $elementFields = self::RECORD_FIELDS;
     /** @var array [package code => callable(ActiveRecord $model, string $field, ?string $value, string $kind): void], $kind of CmsSiteRevision: a change or a return; asked under the locks before replace(), set() and restore() write; refuses with an exception */
     public $guards = [];
     /** @var string[] settings of a theme that are texts */
@@ -96,7 +98,7 @@ class Revisions extends Component
     /** @return string[] */
     public function fields(string $type): array
     {
-        return $type === self::THEME ? array_values($this->themeFields) : ($type === self::TREE ? array_values($this->treeFields) : self::RECORD_FIELDS);
+        return $type === self::THEME ? array_values($this->themeFields) : ($type === self::TREE ? array_values($this->treeFields) : array_values($this->elementFields));
     }
 
     /** The value of the record as it is loaded; null — a setting the theme has its own value of. */
