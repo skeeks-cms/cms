@@ -204,13 +204,16 @@ class CmsSite extends ActiveRecord
      */
     public function attributeHints()
     {
+        $faviconNote = $this->faviconNote;
+
         return array_merge(parent::attributeHints(), [
             'name'                    => Yii::t('skeeks/cms', 'Основное название сайта, отображается в разных местах шаблона, в заголовках писем и других местах.'),
             'internal_name'           => Yii::t('skeeks/cms', 'Название сайта, чаще всего невидимое для клиента, но видимое администраторам и менеджерам.'),
             'image_id'                => Yii::t('skeeks/cms', 'Основной логотип компании. Используется на тёмном фоне и как запасной вариант, если отдельный логотип для светлого фона не задан.'),
             'logo_light_image_id'     => Yii::t('skeeks/cms', 'Необязательно. Вариант логотипа, который хорошо читается на светлом фоне.'),
             'favicon_storage_file_id' => Yii::t('skeeks/cms',
-                'Формат: ICO (рекомендуемый), Размер: 16 × 16, 32 × 32 или 120 × 120 пикселей. Иконка сайта отображаемая в браузере, а так же в различных поисковиках. <br />Подробная документация <a href="https://yandex.ru/support/webmaster/search-results/favicon.html" target="_blank" data-pjax="0">https://yandex.ru/support/webmaster/search-results/favicon.html</a>'),
+                'Формат: ICO (рекомендуемый), Размер: 16 × 16, 32 × 32 или 120 × 120 пикселей. Иконка сайта отображаемая в браузере, а так же в различных поисковиках. <br />Подробная документация <a href="https://yandex.ru/support/webmaster/search-results/favicon.html" target="_blank" data-pjax="0">https://yandex.ru/support/webmaster/search-results/favicon.html</a>')
+                .($faviconNote === '' ? '' : '<br /><b>'.\yii\helpers\Html::encode($faviconNote).'</b>'),
         ]);
     }
 
@@ -546,6 +549,46 @@ class CmsSite extends ActiveRecord
             $last = "svg+xml";
         }
         return "image/".$last;
+    }
+
+    /**
+     * Значок, который отдаёт /favicon.ico: загруженный, а если его нет — стандартный. Для подсказки о файле в папке сайта — faviconNote.
+     *
+     * @return array{path: string|null, type: string, url: string|null} path — null, если файл лежит не на диске сайта: тогда он открывается по url
+     */
+    public function getFaviconSource(): array
+    {
+        if (!$this->favicon) {
+            return ['path' => \Yii::getAlias('@skeeks/cms/assets/src/favicon.ico'), 'type' => 'image/x-icon', 'url' => null];
+        }
+        $path = (string) $this->favicon->getRootSrc();
+        if ($path === '' || !is_file($path) || !is_readable($path)) {
+            return ['path' => null, 'type' => '', 'url' => (string) $this->favicon->absoluteSrc];
+        }
+        $types = ['png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif', 'bmp' => 'image/bmp', 'webp' => 'image/webp', 'avif' => 'image/avif', 'svg' => 'image/svg+xml', 'ico' => 'image/x-icon'];
+        // Вид — по самому файлу: расширение у загруженного бывает чужим. SVG и ICO по содержимому определяются не везде.
+        $type = strtolower((string) \yii\helpers\FileHelper::getMimeType($path, null, false));
+        if ($type === 'image/svg') {
+            $type = 'image/svg+xml';
+        }
+        if (!in_array($type, $types, true)) {
+            $type = $types[strtolower(pathinfo($path, PATHINFO_EXTENSION))] ?? 'image/x-icon';
+        }
+
+        return ['path' => $path, 'type' => $type, 'url' => null];
+    }
+
+    /**
+     * @return string почему загруженный значок не виден по адресу /favicon.ico; пусто — виден
+     */
+    public function getFaviconNote(): string
+    {
+        $folder = \Yii::getAlias('@webroot', false);
+        if (!$folder || !is_file($folder.'/favicon.ico')) {
+            return '';
+        }
+
+        return \Yii::t('skeeks/cms', 'В папке сайта лежит свой favicon.ico, он важнее загруженного: по адресу /favicon.ico открывается он. Чтобы там был загруженный значок, удалите этот файл.');
     }
 
 
