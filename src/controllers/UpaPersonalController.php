@@ -159,7 +159,7 @@ class UpaPersonalController extends BackendController
         }*/
 
         if ($rr->isRequestAjaxPost) {
-            if ($user->load(\Yii::$app->request->post()) && $user->save()) {
+            if ($user->loadOwnProfile(\Yii::$app->request->post()) && $user->save()) {
                 $rr->message = '✓ Сохранено';
                 $rr->success = true;
             } else {

@@ -13,6 +13,7 @@ namespace skeeks\cms\models;
 
 use Imagine\Image\ManipulatorInterface;
 use skeeks\cms\authclient\models\UserAuthClient;
+use skeeks\cms\rbac\CmsManager;
 use skeeks\cms\base\ActiveRecord;
 use skeeks\cms\behaviors\CmsLogBehavior;
 use skeeks\cms\behaviors\RelationalBehavior;
@@ -1335,6 +1336,63 @@ class User
 
 
     protected $_roleNames = null;
+
+    /**
+     * Data of a form never gives more roles than the current user may assign: every form that loads a user
+     * record passes here. Code that sets roles itself uses setRoleNames().
+     *
+     * @inheritdoc
+     */
+    public function setAttributes($values, $safeOnly = true)
+    {
+        if ($safeOnly && is_array($values) && array_key_exists('roleNames', $values) && \Yii::$app instanceof \yii\web\Application) {
+            if ($this->mayAssignRoles()) {
+                $available = array_keys((array)\Yii::$app->authManager->getAvailableRoles());
+                // A role the current user may not assign (root) is neither given nor taken away.
+                $values['roleNames'] = array_values(array_unique(array_merge(
+                    array_intersect(array_filter((array)$values['roleNames'], 'is_string'), $available),
+                    $this->isNewRecord ? [] : array_diff(array_keys((array)$this->roles), $available)
+                )));
+            } else {
+                unset($values['roleNames']);
+            }
+        }
+
+        parent::setAttributes($values, $safeOnly);
+    }
+
+    /** The same rights as the "Группы" field in the forms of administration. */
+    private function mayAssignRoles(): bool
+    {
+        $user = \Yii::$app->user;
+
+        return !$user->isGuest && ($user->can(CmsManager::PERMISSION_ROOT_ACCESS)
+            || $user->can('cms/admin-user/manage-advanced', ['model' => $this])
+            || $user->can('cms/admin-user/update-advanced', ['model' => $this]));
+    }
+
+    /**
+     * What a person changes in his own profile. A project with more fields in the profile form extends the list
+     * in its user class; rights and service attributes never belong here.
+     *
+     * @return string[]
+     */
+    public function ownProfileAttributes(): array
+    {
+        return ['image_id', 'gender', 'first_name', 'last_name', 'patronymic', 'email', 'phone', 'birthday_at',
+            'username', 'alias', 'is_company', 'company_name'];
+    }
+
+    /** load() for the profile of the current user: attributes outside ownProfileAttributes() are ignored. */
+    public function loadOwnProfile($data): bool
+    {
+        $values = is_array($data) ? ($data[$this->formName()] ?? null) : null;
+        if (!is_array($values)) {
+            return false;
+        }
+
+        return $this->load(array_intersect_key($values, array_flip($this->ownProfileAttributes())), '');
+    }
 
     /**
      * @return array
