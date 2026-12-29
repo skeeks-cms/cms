@@ -89,7 +89,6 @@ class SearchChildrenRelatedPropertiesModel extends SearchRelatedPropertiesModel
 
                 if ($elementIds) {
                     $realElements = CmsContentElement::find()->where(['id' => $elementIds])->select([
-                        'id',
                         'parent_content_element_id'
                     ])->indexBy('parent_content_element_id')->groupBy(['parent_content_element_id'])->asArray()->all();
                     $elementIds = array_keys($realElements);

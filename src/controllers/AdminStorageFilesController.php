@@ -367,7 +367,7 @@ JS
                             $query = clone $grid->dataProvider->query;
 
                             $tableName = CmsStorageFile::tableName();
-                            $result = $query->select([$tableName.".id", 'total_size' => new Expression("SUM({$tableName}.size)")])
+                            $result = $query->select(['total_size' => new Expression("SUM({$tableName}.size)")])
                                 //->createCommand()->rawSql;
                                 ->asArray()->one();
 

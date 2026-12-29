@@ -131,13 +131,13 @@ $searchModel    = $search->loadedModel;
 
         [
             'attribute' => 'mime_type',
-            'filter' => \yii\helpers\ArrayHelper::map(\skeeks\cms\models\StorageFile::find()->groupBy(['mime_type'])->all(),
+            'filter' => \yii\helpers\ArrayHelper::map(\skeeks\cms\models\StorageFile::find()->select(['mime_type'])->distinct()->orderBy(['mime_type' => SORT_ASC])->all(),
                 'mime_type', 'mime_type'),
         ],
 
         [
             'attribute' => 'extension',
-            'filter' => \yii\helpers\ArrayHelper::map(\skeeks\cms\models\StorageFile::find()->groupBy(['extension'])->all(),
+            'filter' => \yii\helpers\ArrayHelper::map(\skeeks\cms\models\StorageFile::find()->select(['extension'])->distinct()->orderBy(['extension' => SORT_ASC])->all(),
                 'extension', 'extension'),
         ],
 

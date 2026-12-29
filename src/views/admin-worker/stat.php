@@ -20,7 +20,7 @@ $q = \skeeks\cms\models\CmsContentElement::find()->from([
     ->cmsSite()
     ->joinWith('cmsContent as cmsContent')
     ->andWhere(['c.created_by' => $model->id])
-    ->groupBy(['c.content_id'])
+    ->groupBy(['c.content_id', 'cmsContent.name'])
     ->select([
         'count'        => new \yii\db\Expression("count(1)"),
         "content_id"   => 'c.content_id',

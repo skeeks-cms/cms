@@ -511,7 +511,7 @@ JS
                         $qt = \skeeks\cms\models\CmsTask::find()->with(\skeeks\cms\widgets\admin\TaskViewContext::ROW_RELATIONS)
                             ->select([
                                 \skeeks\cms\models\CmsTask::tableName() . ".*",
-                                "schedules_end_at" => "schedules.end_at",
+                                "schedules_end_at" => new \yii\db\Expression("MAX(schedules.end_at)"),
                             ])
                             ->where(['executor_id' => $model->id])
                             ->innerJoin(['schedules' => $subquery], ['schedules.cms_task_id' => new \yii\db\Expression(\skeeks\cms\models\CmsTask::tableName().".id")])

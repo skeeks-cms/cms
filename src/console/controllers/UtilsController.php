@@ -124,7 +124,7 @@ class UtilsController extends Controller
 
             $totalStorageSize = StorageFile::find()
                 ->cluster($cluster->id)
-                ->select(["id", 'total_size' => new Expression("SUM(size)")])
+                ->select(['total_size' => new Expression("SUM(size)")])
                 ->asArray()
                 ->one();
             
@@ -472,7 +472,7 @@ class UtilsController extends Controller
             $totalStorageSize = StorageFile::find()
                 /*->cluster($cluster->id)*/
                 ->andWhere(['cluster_id' => $cluster->id])
-                ->select(["id", 'total_size' => new Expression("SUM(size)")])
+                ->select(['total_size' => new Expression("SUM(size)")])
                 ->asArray()
                 ->one();
 
@@ -642,7 +642,7 @@ class UtilsController extends Controller
             //sleep(3);
             $totalStorageSize = StorageFile::find()
                 ->cluster($cluster->id)
-                ->select(["id", 'total_size' => new Expression("SUM(size)")])
+                ->select(['total_size' => new Expression("SUM(size)")])
                 ->asArray()
                 ->one();
 

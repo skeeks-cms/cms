@@ -396,7 +396,7 @@ class AdminCmsDocumentController extends BackendModelStandartController
                         $grid = $event->sender;
                         $query = clone $grid->dataProvider->query;
                         $tableName = ShopDocument::tableName();
-                        $result = $query->select([$tableName.'.id', 'sum' => new Expression("SUM({$tableName}.amount)")])
+                        $result = $query->select(['sum' => new Expression("SUM({$tableName}.amount)")])
                             ->asArray()->one();
                         $sumAmount = ArrayHelper::getValue($result, 'sum');
                         $money = new Money($sumAmount, 'RUB');

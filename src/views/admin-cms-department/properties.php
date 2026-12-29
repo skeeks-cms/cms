@@ -150,7 +150,7 @@ JS
             ->andWhere([
                 'cmap.cms_content_id' => $content->id,
             ])
-            ->groupBy('code')
+            ->groupBy(\skeeks\cms\models\CmsContentProperty::tableName().'.id')
             ->orderBy([\skeeks\cms\models\CmsContentProperty::tableName().'.priority' => SORT_ASC])
             ->all();
         ?>

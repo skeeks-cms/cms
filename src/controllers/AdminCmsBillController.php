@@ -859,7 +859,7 @@ JS
                         $query = clone $grid->dataProvider->query;
 
                         $tableName = ShopBill::tableName();
-                        $result = $query->select([$tableName.".id", 'sum' => new Expression("SUM({$tableName}.amount)")])
+                        $result = $query->select(['sum' => new Expression("SUM({$tableName}.amount)")])
                             //->createCommand()->rawSql;
                             ->asArray()->one();
 
