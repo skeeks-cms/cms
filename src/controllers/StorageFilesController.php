@@ -12,6 +12,7 @@
 
 namespace skeeks\cms\controllers;
 
+use skeeks\cms\components\storage\UnsafeUploadExtension;
 use skeeks\cms\Exception;
 use skeeks\cms\filters\CmsAccessControl;
 use skeeks\cms\helpers\RequestResponse;
@@ -75,6 +76,11 @@ class StorageFilesController extends Controller
         $dir = \skeeks\sx\Dir::runtimeTmp();
 
         $uploader = new \skeeks\widget\simpleajaxuploader\backend\FileUpload("imgfile");
+        try {
+            UnsafeUploadExtension::check($uploader->getExtension());
+        } catch (UnsafeUploadExtension $e) {
+            return ['success' => false, 'msg' => $e->getMessage()];
+        }
         $file = $dir->newFile()->setExtension($uploader->getExtension());
 
         $originalName = $uploader->getFileName();
@@ -96,8 +102,9 @@ class StorageFilesController extends Controller
             ));
 
 
-            if ($request->get('modelData') && is_array($request->get('modelData'))) {
-                $storageFile->setAttributes($request->get('modelData'));
+            $attributes = $request->get('modelData');
+            if (is_array($attributes)) {
+                $storageFile->applyUploadAttributes($attributes);
             }
 
             $storageFile->save(false);
@@ -125,15 +132,20 @@ class StorageFilesController extends Controller
         $request = Yii::$app->getRequest();
 
         if (\Yii::$app->request->post('link')) {
-            $storageFile = Yii::$app->storage->upload(\Yii::$app->request->post('link'), array_merge(
-                [
-                    "name" => isset($model->name) ? $model->name : "",
-                    "original_name" => basename($post['link'])
-                ]
-            ));
+            try {
+                $storageFile = Yii::$app->storage->upload(\Yii::$app->request->post('link'), array_merge(
+                    [
+                        "name" => isset($model->name) ? $model->name : "",
+                        "original_name" => basename($post['link'])
+                    ]
+                ));
+            } catch (UnsafeUploadExtension $e) {
+                return ['success' => false, 'msg' => $e->getMessage()];
+            }
 
-            if ($request->post('modelData') && is_array($request->post('modelData'))) {
-                $storageFile->setAttributes($request->post('modelData'));
+            $attributes = $request->post('modelData');
+            if (is_array($attributes)) {
+                $storageFile->applyUploadAttributes($attributes);
             }
 
             $storageFile->save(false);

@@ -74,15 +74,6 @@ class HasStorageFile extends Behavior
     public function saveStorgaFile($e)
     {
         foreach ($this->fields as $fieldCode) {
-            /**
-             * Удалить старые файлы
-             */
-            if ($this->owner->isAttributeChanged($fieldCode)) {
-                if ($this->owner->getOldAttribute($fieldCode) && $this->owner->getOldAttribute($fieldCode) != $this->owner->{$fieldCode}) {
-                    $this->_removeFiles[] = $this->owner->getOldAttribute($fieldCode);
-                }
-            }
-
             if ($this->owner->{$fieldCode} && is_string($this->owner->{$fieldCode}) && ((string)(int)$this->owner->{$fieldCode} != (string)$this->owner->{$fieldCode})) {
                 try {
                     $data = [];
@@ -102,7 +93,18 @@ class HasStorageFile extends Behavior
 
                 } catch (\Exception $e) {
                     \Yii::error($e->getMessage());
-                    $this->owner->{$fieldCode} = null;
+                    // The new file is not stored: keep the previous one.
+                    $oldId = $this->owner->getOldAttribute($fieldCode);
+                    $this->owner->{$fieldCode} = (string)(int)$oldId === (string)$oldId ? $oldId : null;
+                }
+            }
+
+            /**
+             * Удалить старые файлы
+             */
+            if ($this->owner->isAttributeChanged($fieldCode)) {
+                if ($this->owner->getOldAttribute($fieldCode) && $this->owner->getOldAttribute($fieldCode) != $this->owner->{$fieldCode}) {
+                    $this->_removeFiles[] = $this->owner->getOldAttribute($fieldCode);
                 }
             }
         }

@@ -61,6 +61,13 @@ use yii\helpers\ArrayHelper;
  */
 class StorageFile extends Core
 {
+    /** Client metadata must not change the stored path or detected file properties. */
+    public function applyUploadAttributes(array $attributes)
+    {
+        unset($attributes['cluster_id'], $attributes['cluster_file'], $attributes['extension'], $attributes['mime_type'], $attributes['size']);
+        $this->setAttributes($attributes);
+    }
+
     /**
      * @inheritdoc
      */

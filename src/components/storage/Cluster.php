@@ -127,6 +127,10 @@ abstract class Cluster extends Model
     public function getPublicBaseNameUrl(StorageFile $clusterFile)
     {
         $data = explode(".", $clusterFile->cluster_file);
+        if (count($data) < 2) {
+            // The named link finds the stored file by its extension.
+            return $this->getPublicUrl($clusterFile);
+        }
         
         return $this->publicBaseUrl . "/" . $data[0] . "/" . Imaging::STORAGE_FILE_PREFIX . "/" . $clusterFile->downloadName;
     }
@@ -179,10 +183,10 @@ abstract class Cluster extends Model
      */
     protected function _generateClusterFileName(File $originalFileName)
     {
-        $originalFileName->getExtension();
+        $extension = UnsafeUploadExtension::check($originalFileName->getExtension());
         // generate a unique file name
         $newName = md5(microtime() . rand(0, 100));
-        return $originalFileName->getExtension() ? $newName . "." . $originalFileName->getExtension() : $newName;
+        return $extension ? $newName . "." . $extension : $newName;
     }
 
 

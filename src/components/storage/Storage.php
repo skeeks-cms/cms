@@ -16,7 +16,6 @@ use skeeks\cms\models\StorageFile;
 use Yii;
 use yii\base\Exception;
 use yii\base\Component;
-use yii\base\InvalidConfigException;
 use yii\helpers\ArrayHelper;
 use yii\helpers\FileHelper;
 use yii\httpclient\Client;
@@ -66,9 +65,10 @@ class Storage extends Component
         $original_file_name = '';
 
         if ($file instanceof UploadedFile) {
-            $extension = File::object($file->name)->getExtension();
+            $extension = UnsafeUploadExtension::check(File::object($file->name)->getExtension());
             $tmpfile->setExtension($extension);
-            $original_file_name = $file->getBaseName();
+            // Without a real extension the part after the dot belongs to the name.
+            $original_file_name = $extension === '' ? $file->name : $file->getBaseName();
 
             if (!$file->saveAs($tmpfile->getPath())) {
                 throw new Exception("Файл не загружен во временную диррикторию");
@@ -80,7 +80,7 @@ class Storage extends Component
                 $file = File::object($file);
                 $original_file_name = $file->getBaseName();
 
-                $tmpfile->setExtension($file->getExtension());
+                $tmpfile->setExtension(UnsafeUploadExtension::check($file->getExtension()));
                 $tmpfile = $file->move($tmpfile);
             } else {
                 if (is_string($file) && !BaseUrl::isRelative($file)) {
@@ -127,63 +127,50 @@ class Storage extends Component
 
                     $original_file_name = pathinfo($fileNameData, PATHINFO_BASENAME);
                     
-                    $pos = strpos($extension, "?");
-                    if ($pos === false) {
-
-                    } else {
-                        $extension = substr($extension, 0, $pos);
-                    }
-
-                    if ($extension) {
-                        $tmpfile->setExtension($extension);
-                    }
-
+                    // Keep the download neutral until image detection resolves dynamic URLs.
                     $is_file_saved = file_put_contents($tmpfile, $file_content);
 
                     if (!$is_file_saved) {
                         throw new Exception("Не удалось сохранить файл");
                     }
 
-                    //Если в ссылке нет расширения
-                    //if (!$extension) {
-                        $tmpfile = new File($tmpfile->getPath());
-
-                        try {
-                            $mimeType = FileHelper::getMimeType($tmpfile->getPath(), null, false);
-                        } catch (InvalidConfigException $e) {
-                            throw new Exception("Не удалось пределить расширение файла: ".$e->getMessage());
-                        }
-
+                    try {
+                        $mimeType = FileHelper::getMimeType($tmpfile->getPath(), null, false);
                         if (!$mimeType) {
-                            throw new Exception("Не удалось пределить расширение файла");
+                            throw new Exception("Не удалось определить расширение файла");
                         }
 
                         $extensions = FileHelper::getExtensionsByMimeType($mimeType);
-                        if ($extensions) {
-                            if (in_array("jpg", $extensions)) {
-                                $extension = 'jpg';
-                            } elseif(in_array("png", $extensions)) {
-                                $extension = 'png';
-                            } elseif(in_array("webp", $extensions)) {
-                                $extension = 'webp';
-                            } elseif(in_array("gif", $extensions)) {
-                                $extension = 'gif';
-                            } else {
-                                if (!$extension) {
-                                    $extension = $extensions[0];
-                                }
-                            }
-
-                            $newFile = new File($tmpfile->getPath());
-                            $newFile->setExtension($extension);
-                            
-                            if ($tmpfile->getExtension() != $newFile->getExtension()) {
-                                $tmpfile = $tmpfile->copy($newFile);
+                        foreach (['jpg', 'png', 'webp', 'gif'] as $imageExtension) {
+                            if (in_array($imageExtension, $extensions, true)) {
+                                $extension = $imageExtension;
+                                break;
                             }
                         }
-                    //}
-                    
-                    if (!strpos($original_file_name, ".")) {
+                        try {
+                            $extension = UnsafeUploadExtension::check($extension);
+                        } catch (UnsafeUploadExtension $e) {
+                            // "get.php?id=1" names the script of the remote site, not the type of the file.
+                            if (!$extensions) {
+                                throw $e;
+                            }
+                            $extension = '';
+                        }
+                        if ($extension === '' && $extensions) {
+                            $extension = UnsafeUploadExtension::check($extensions[0]);
+                        }
+
+                        if ($extension) {
+                            $newFile = new File($tmpfile->getPath());
+                            $newFile->setExtension($extension);
+                            $tmpfile = $tmpfile->move($newFile);
+                        }
+                    } catch (\Throwable $e) {
+                        $tmpfile->remove();
+                        throw $e;
+                    }
+
+                    if ($extension && !strpos($original_file_name, ".")) {
                         $original_file_name = $original_file_name . "." . $extension;
                     }
 
