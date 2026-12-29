@@ -116,7 +116,7 @@
     },
     "require-dev": {
         "mihaildev/yii2-elfinder": "^1.4",
-        "mspirkov/yii2-phpstan": "^1.0",
+        "mspirkov/yii2-phpstan": "^1.1",
         "phpoffice/phpspreadsheet": "^3.10",
         "phpoffice/phpword": "^1.4",
         "phpstan/phpstan": "^2.4",
