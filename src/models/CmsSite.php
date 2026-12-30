@@ -10,6 +10,7 @@ namespace skeeks\cms\models;
 
 use skeeks\cms\assets\CmsAsset;
 use skeeks\cms\base\ActiveRecord;
+use skeeks\cms\caching\FixedTagDependency;
 use skeeks\cms\models\behaviors\HasJsonFieldsBehavior;
 use skeeks\cms\models\behaviors\HasStorageFile;
 use skeeks\cms\rbac\models\CmsAuthAssignment;
@@ -69,6 +70,62 @@ use yii\helpers\ArrayHelper;
  */
 class CmsSite extends ActiveRecord
 {
+    /** Contacts that headers and footers read on every page: loaded together, see loadContacts(). */
+    const CONTACT_RELATIONS = ['cmsSitePhone', 'cmsSitePhones', 'cmsSiteEmail', 'cmsSiteEmails', 'cmsSiteSocials', 'cmsSiteAddresses'];
+
+    /**
+     * {@inheritdoc}
+     */
+    public function __get($name)
+    {
+        if (in_array($name, self::CONTACT_RELATIONS, true) && !$this->isRelationPopulated($name)) {
+            $this->loadContacts();
+        }
+
+        return parent::__get($name);
+    }
+
+    /**
+     * Phones, emails, addresses and social links of the site in one read of the cache instead of six queries. The rows come from the same relation
+     * queries, so the models are the same as without the cache. A save or a delete of any contact resets it; a change past the models is seen in
+     * ten minutes at most. A relation a project has overridden may depend on the visitor and is read as before.
+     */
+    private function loadContacts(): void
+    {
+        $cache = static::getDb()->queryCache;
+        $cache = is_string($cache) ? Yii::$app->get($cache, false) : $cache;
+        if ($this->isNewRecord || $cache === null || !static::getDb()->enableQueryCache || $cache !== Yii::$app->get('cache', false)) {
+            return;
+        }
+        $queries = [];
+        foreach (self::CONTACT_RELATIONS as $name) {
+            $getter = 'get'.ucfirst($name);
+            if ((new \ReflectionMethod($this, $getter))->getDeclaringClass()->getName() === self::class) {
+                $queries[$name] = $this->$getter();
+            }
+        }
+        $key = [self::class, 'contacts', $this->id, array_keys($queries)];
+        $rows = $cache->get($key);
+        if ($rows === false) {
+            $tags = [$this->getCacheTag()];
+            foreach ([CmsSitePhone::class, CmsSiteEmail::class, CmsSiteSocial::class, CmsSiteAddress::class] as $class) {
+                $tags[] = (new $class())->getTableCacheTag();
+            }
+            // The tags are read before the rows: a contact saved in between must not stay under the new tag.
+            $dependency = new FixedTagDependency(['tags' => $tags]);
+            $dependency->evaluateDependency($cache);
+            $rows = array_map(static function ($query) {
+                return $query->createCommand()->queryAll();
+            }, $queries);
+            $cache->set($key, $rows, 600, $dependency);
+        }
+        foreach ($queries as $name => $query) {
+            if (!$this->isRelationPopulated($name)) {
+                $models = $query->populate($rows[$name]);
+                $this->populateRelation($name, $query->multiple ? $models : ($models[0] ?? null));
+            }
+        }
+    }
     /**
      * @inheritdoc
      */
