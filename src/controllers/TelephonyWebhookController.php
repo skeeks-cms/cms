@@ -41,7 +41,7 @@ class TelephonyWebhookController extends Controller
 
         \Yii::info("telephony webhook", "telephony");
         /**
-         * @var $provider CmsTelephonyProvider
+         * @var CmsTelephonyProvider $provider
          */
         try {
             $provider = CmsTelephonyProvider::findOne($providerId);
@@ -112,7 +112,7 @@ class TelephonyWebhookController extends Controller
             }
 
             /**
-             * @var $cmsTelephonyUser CmsTelephonyUser|null
+             * @var CmsTelephonyUser|null $cmsTelephonyUser
              */
             $cmsTelephonyUser = null;
             if ($provider->id && $call->provider_user_num) {

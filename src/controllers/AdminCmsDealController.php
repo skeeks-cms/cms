@@ -306,8 +306,8 @@ class AdminCmsDealController extends BackendModelStandartController
                     },
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
 
@@ -666,7 +666,7 @@ class AdminCmsDealController extends BackendModelStandartController
                 'accessCallback' => function (BackendModelAction $action) {
 
                     /**
-                     * @var $model CmsDeal
+                     * @var CmsDeal $model
                      */
                     $model = $action->model;
 
@@ -978,7 +978,7 @@ JS
     {
 
         /**
-         * @var $model CmsDeal
+         * @var CmsDeal $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());
@@ -1223,8 +1223,8 @@ JS
     {
         if ($controller = \Yii::$app->createController('/cms/admin-cms-bill')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -1268,11 +1268,11 @@ JS
                         $createAction->isVisible = true;
 
                         /**
-                         * @var $model CmsDeal
+                         * @var CmsDeal $model
                          */
                         $model = $this->model;
                         /**
-                         * @var $createAction BackendModelCreateAction
+                         * @var BackendModelCreateAction $createAction
                          */
                         $createAction->url = ArrayHelper::merge($createAction->urlData, [
                             "ShopBill" => [
@@ -1284,7 +1284,7 @@ JS
                         $createAction->name = "Выставить счёт";
 
                         /**
-                         * @var $contractor CrmContractor
+                         * @var CrmContractor $contractor
                          */
 
                         $actions[] = $createAction;
@@ -1332,8 +1332,8 @@ JS
     {
         if ($controller = \Yii::$app->createController('/cms/admin-cms-document')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -1391,8 +1391,8 @@ JS
     {
         if ($controller = \Yii::$app->createController('/shop/admin-payment')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -1437,7 +1437,7 @@ JS
                         $createAction2 = clone $createAction;
 
                         /**
-                         * @var $createAction BackendModelCreateAction
+                         * @var BackendModelCreateAction $createAction
                          */
                         $createAction->url = ArrayHelper::merge($createAction->urlData, [
                             "ShopPayment" => [

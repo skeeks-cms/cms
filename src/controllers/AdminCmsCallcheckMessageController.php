@@ -72,8 +72,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query CmsActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var CmsActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         $query->cmsSite();

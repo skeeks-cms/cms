@@ -42,7 +42,7 @@ class CmsTaskBtnsWidget extends Widget
         $error = '';
 
         /**
-         * @var $task CmsTask
+         * @var CmsTask $task
          */
         $task = $this->task;
 

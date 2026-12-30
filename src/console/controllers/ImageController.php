@@ -204,7 +204,7 @@ class ImageController extends \yii\console\Controller
      *
      * Пересчет размеравсех файлов в хранилище
      *
-     * @return $this
+     * @return string|void
      * @throws Exception
      */
     public function actionRecalculateFileSize()

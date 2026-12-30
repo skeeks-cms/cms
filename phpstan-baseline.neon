@@ -1,0 +1,547 @@
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Class skeeks\\modules\\cms\\form2\\cmsWidgets\\form2\\FormWidget not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/Skeeks.php
+
+		-
+			message: '#^Asset file "helpers/jquery\.fancybox\-thumbs\.css" does not exist at "src/assets/src/fancybox/helpers/jquery\.fancybox\-thumbs\.css"\. Check the file path or create the file\.$#'
+			identifier: mspirkovYii2.assetFileExistenceValidation
+			count: 1
+			path: src/assets/FancyboxThumbsAssets.php
+
+		-
+			message: '#^Asset file "helpers/jquery\.fancybox\-thumbs\.js" does not exist at "src/assets/src/fancybox/helpers/jquery\.fancybox\-thumbs\.js"\. Check the file path or create the file\.$#'
+			identifier: mspirkovYii2.assetFileExistenceValidation
+			count: 1
+			path: src/assets/FancyboxThumbsAssets.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\traits\\InvalidCallException not found\.$#'
+			identifier: class.notFound
+			count: 2
+			path: src/base/Widget.php
+
+		-
+			message: '#^Method skeeks\\cms\\components\\storage\\Storage\:\:getCluster\(\) should return skeeks\\cms\\components\\storage\\Cluster but return statement is missing\.$#'
+			identifier: return.missing
+			count: 1
+			path: src/components/storage/Storage.php
+
+		-
+			message: '#^Undefined variable\: \$clearDirs$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/controllers/AdminCacheController.php
+
+		-
+			message: '#^Call to an undefined static method skeeks\\cms\\shop\\models\\ShopBill\:\:optionsForType\(\)\.$#'
+			identifier: staticMethod.notFound
+			count: 1
+			path: src/controllers/AdminCmsBillController.php
+
+		-
+			message: '#^Class skeeks\\cms\\controllers\\DateColumn not found\.$#'
+			identifier: class.notFound
+			count: 2
+			path: src/controllers/AdminCmsBillController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsBillController.php
+
+		-
+			message: '#^Method skeeks\\cms\\controllers\\AdminCmsBillController\:\:closeBill\(\) should return bool but return statement is missing\.$#'
+			identifier: return.missing
+			count: 2
+			path: src/controllers/AdminCmsBillController.php
+
+		-
+			message: '#^Widget option "actions" for skeeks\\cms\\backend\\widgets\\ContextMenuControllerActionsWidget must be array\<skeeks\\cms\\backend\\BackendAction\>, array\<int, yii\\base\\Action\<covariant skeeks\\cms\\backend\\BackendController\>\> given\.$#'
+			identifier: mspirkovYii2.widgetPropertiesValidation
+			count: 2
+			path: src/controllers/AdminCmsBillController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsCompany2userController.php
+
+		-
+			message: '#^Call to static method widget\(\) on an unknown class skeeks\\cms\\controllers\\Alert\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsCompanyAddressController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsCompanyAddressController.php
+
+		-
+			message: '#^Class skeeks\\cms\\models\\CmsCompany2contractor referenced with incorrect case\: skeeks\\cms\\models\\CmsCompany2Contractor\.$#'
+			identifier: class.nameCase
+			count: 3
+			path: src/controllers/AdminCmsCompanyController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsCompanyEmailController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsCompanyLinkController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsCompanyPhoneController.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''accessCallback'' \(''accessCallback'', ''accessCallback''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/controllers/AdminCmsContentPropertyController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsContractController.php
+
+		-
+			message: '#^Object option "contract" for skeeks\\cms\\contract\\ContractActionForm must be skeeks\\cms\\models\\CmsContract, yii\\base\\Model given\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 1
+			path: src/controllers/AdminCmsContractController.php
+
+		-
+			message: '#^Object option "contract" for skeeks\\cms\\contract\\template\\ContractGenerateForm must be skeeks\\cms\\models\\CmsContract, yii\\base\\Model given\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 1
+			path: src/controllers/AdminCmsContractController.php
+
+		-
+			message: '#^Object option "template" for skeeks\\cms\\contract\\template\\ContractTemplateVersionForm must be skeeks\\cms\\models\\CmsContractTemplate, yii\\base\\Model given\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 1
+			path: src/controllers/AdminCmsContractTemplateController.php
+
+		-
+			message: '#^Class skeeks\\cms\\controllers\\DateColumn not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsDealController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsDealController.php
+
+		-
+			message: '#^Widget option "actions" for skeeks\\cms\\backend\\widgets\\ContextMenuControllerActionsWidget must be array\<skeeks\\cms\\backend\\BackendAction\>, array\<int, skeeks\\cms\\backend\\BackendAction\|skeeks\\cms\\controllers\\BackendModelCreateAction\> given\.$#'
+			identifier: mspirkovYii2.widgetPropertiesValidation
+			count: 1
+			path: src/controllers/AdminCmsDealController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsDocumentController.php
+
+		-
+			message: '#^Undefined variable\: \$property$#'
+			identifier: variable.undefined
+			count: 2
+			path: src/controllers/AdminCmsFaqController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsLeadAddressController.php
+
+		-
+			message: '#^Object option "lead" for skeeks\\cms\\forms\\CmsLeadNoAnswerForm must be skeeks\\cms\\models\\CmsLead, yii\\base\\Model given\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 1
+			path: src/controllers/AdminCmsLeadController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsLeadEmailController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsLeadLinkController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminCmsLeadPhoneController.php
+
+		-
+			message: '#^Class skeeks\\cms\\models\\CmsCompany2contractor referenced with incorrect case\: skeeks\\cms\\models\\CmsCompany2Contractor\.$#'
+			identifier: class.nameCase
+			count: 1
+			path: src/controllers/AdminCmsProjectController.php
+
+		-
+			message: '#^Widget option "user" for skeeks\\cms\\widgets\\admin\\CmsWorkerViewWidget must be skeeks\\cms\\models\\CmsUser, skeeks\\cms\\models\\CmsWorkerUser given\.$#'
+			identifier: mspirkovYii2.widgetPropertiesValidation
+			count: 1
+			path: src/controllers/AdminCmsTelephonyUserController.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''accessCallback'' \(''accessCallback'', ''accessCallback''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/controllers/AdminCmsTreeTypePropertyController.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''accessCallback'' \(''accessCallback'', ''accessCallback''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/controllers/AdminCmsUserUniversalPropertyController.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''cluster_id'' \(''cluster_id'', ''cluster_id''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/controllers/AdminStorageFilesController.php
+
+		-
+			message: '#^Undefined variable\: \$model$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/controllers/AdminStorageFilesController.php
+
+		-
+			message: '#^Call to static method widget\(\) on an unknown class skeeks\\cms\\controllers\\Alert\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminUserAddressController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminUserAddressController.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''accessCallback'' \(''accessCallback'', "accessCallback"\)\.$#'
+			identifier: array.duplicateKey
+			count: 3
+			path: src/controllers/AdminUserController.php
+
+		-
+			message: '#^Unknown option "cmsSite" for object skeeks\\cms\\rbac\\CmsManager\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 2
+			path: src/controllers/AdminUserController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminUserEmailController.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''accessCallback'' \(''accessCallback'', "accessCallback"\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/controllers/AdminUserPhoneController.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\backend\\controllers\\sting not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminUserPhoneController.php
+
+		-
+			message: '#^Call to static method validate\(\) on an unknown class skeeks\\cms\\widgets\\ActiveForm\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/AdminWorkerController.php
+
+		-
+			message: '#^Unknown option "cmsSite" for object skeeks\\cms\\rbac\\CmsManager\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 2
+			path: src/controllers/AdminWorkerController.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''generate\-email\-code'' \(''generate\-email\-code'', ''generate\-email\-code''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/controllers/AuthController.php
+
+		-
+			message: '#^Method skeeks\\cms\\controllers\\ModelPropertiesController\:\:actionSubmit\(\) should return array but return statement is missing\.$#'
+			identifier: return.missing
+			count: 2
+			path: src/controllers/ModelPropertiesController.php
+
+		-
+			message: '#^Method skeeks\\cms\\controllers\\ModelPropertiesController\:\:actionValidate\(\) should return array but return statement is missing\.$#'
+			identifier: return.missing
+			count: 2
+			path: src/controllers/ModelPropertiesController.php
+
+		-
+			message: '#^Call to static method getExtension\(\) on an unknown class skeeks\\cms\\controllers\\Imaging\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/controllers/StorageFilesController.php
+
+		-
+			message: '#^Undefined variable\: \$model$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/controllers/StorageFilesController.php
+
+		-
+			message: '#^Widget option "user" for skeeks\\cms\\widgets\\admin\\CmsWorkerViewWidget must be skeeks\\cms\\models\\CmsUser, array\<mixed\>\|yii\\db\\ActiveRecord given\.$#'
+			identifier: mspirkovYii2.widgetPropertiesValidation
+			count: 1
+			path: src/crm/CrmClientGrid.php
+
+		-
+			message: '#^Method skeeks\\cms\\grid\\DateTimeColumnData\:\:renderDataCellContent\(\) should return string but return statement is missing\.$#'
+			identifier: return.missing
+			count: 1
+			path: src/grid/DateTimeColumnData.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''Sorting direction'' \("Sorting direction", ''Sorting direction''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/messages/ru/main.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\i18n\\components\\I18NDb not found\.$#'
+			identifier: class.notFound
+			count: 2
+			path: src/migrations/v3/m151221_093837_addI18nTables.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''show_counter'' \(''show_counter'', ''show_counter''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/models/CmsContentElement.php
+
+		-
+			message: '#^Method skeeks\\cms\\models\\CmsContentElement\:\:validateParentContentElement\(\) should return bool but return statement is missing\.$#'
+			identifier: return.missing
+			count: 2
+			path: src/models/CmsContentElement.php
+
+		-
+			message: '#^Unknown property "code" for related ActiveRecord skeeks\\cms\\money\\models\\MoneyCurrency in hasOne\(\) relation link\.$#'
+			identifier: mspirkovYii2.activeRecordRelationValidation
+			count: 1
+			path: src/models/CmsDeal.php
+
+		-
+			message: '#^Class skeeks\\cms\\models\\CmsProject referenced with incorrect case\: skeeks\\cms\\models\\Cmsproject\.$#'
+			identifier: class.nameCase
+			count: 1
+			path: src/models/CmsProject2manager.php
+
+		-
+			message: '#^Class skeeks\\cms\\models\\CmsProject referenced with incorrect case\: skeeks\\cms\\models\\Cmsproject\.$#'
+			identifier: class.nameCase
+			count: 1
+			path: src/models/CmsProject2user.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\eavqueryfilter\\CmsEavQueryFilterHandler not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/models/CmsSavedFilter.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''description'' \(''description'', ''description''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/models/CmsTask.php
+
+		-
+			message: '#^Call to static method merge\(\) on an unknown class skeeks\\cms\\models\\ArrayHelper\.$#'
+			identifier: class.notFound
+			count: 2
+			path: src/models/CmsTreeTypeProperty2type.php
+
+		-
+			message: '#^Caught class common\\components\\storage\\Exception not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/models/StorageFile.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''priority'' \(''priority'', ''priority''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/models/Tree.php
+
+		-
+			message: '#^Unknown attribute "published_to" for model skeeks\\cms\\models\\Tree\.$#'
+			identifier: mspirkovYii2.modelAttributeLabelsValidation
+			count: 1
+			path: src/models/Tree.php
+
+		-
+			message: '#^Unknown property "cms_user_id" for related ActiveRecord skeeks\\cms\\rbac\\models\\CmsAuthAssignment in hasMany\(\) relation link\.$#'
+			identifier: mspirkovYii2.activeRecordRelationValidation
+			count: 1
+			path: src/models/User.php
+
+		-
+			message: '#^Unknown property "user_id" for related ActiveRecord skeeks\\cms\\authclient\\models\\UserAuthClient in hasMany\(\) relation link\.$#'
+			identifier: mspirkovYii2.activeRecordRelationValidation
+			count: 2
+			path: src/models/User.php
+
+		-
+			message: '#^Object option "relatedElementModel" for skeeks\\cms\\relatedProperties\\models\\RelatedPropertiesModel must be skeeks\\cms\\relatedProperties\\models\\RelatedElementModel, yii\\base\\Component\|null given\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 1
+			path: src/models/behaviors/HasRelatedProperties.php
+
+		-
+			message: '#^Access to constant STATUS_ACTIVE on an unknown class skeeks\\cms\\models\\forms\\User\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/models/forms/PasswordResetRequestForm.php
+
+		-
+			message: '#^Call to static method findOne\(\) on an unknown class skeeks\\cms\\models\\forms\\User\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/models/forms/PasswordResetRequestForm.php
+
+		-
+			message: '#^Call to static method isPasswordResetTokenValid\(\) on an unknown class skeeks\\cms\\models\\forms\\User\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/models/forms/PasswordResetRequestForm.php
+
+		-
+			message: '#^Call to static method findByPasswordResetToken\(\) on an unknown class skeeks\\cms\\models\\forms\\User\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/models/forms/ResetPasswordForm.php
+
+		-
+			message: '#^Array has 2 duplicate keys with value ''email'' \(''email'', ''email''\)\.$#'
+			identifier: array.duplicateKey
+			count: 1
+			path: src/models/forms/SignupForm.php
+
+		-
+			message: '#^Object option "notify" for skeeks\\cms\\notify\\NotifyEvent must be skeeks\\cms\\models\\CmsWebNotify, array\<mixed\>\|yii\\db\\ActiveRecord given\.$#'
+			identifier: mspirkovYii2.baseObjectInstantiationValidation
+			count: 1
+			path: src/notify/Notifications.php
+
+		-
+			message: '#^Method skeeks\\cms\\relatedProperties\\PropertyType\:\:renderForActiveForm\(\) invoked with 0 parameters, 1 required\.$#'
+			identifier: arguments.count
+			count: 5
+			path: src/relatedProperties/propertyTypes/PropertyTypeElement.php
+
+		-
+			message: '#^Undefined variable\: \$relatedPropertiesModel$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/relatedProperties/propertyTypes/PropertyTypeElement.php
+
+		-
+			message: '#^Method skeeks\\cms\\relatedProperties\\PropertyType\:\:renderForActiveForm\(\) invoked with 0 parameters, 1 required\.$#'
+			identifier: arguments.count
+			count: 7
+			path: src/relatedProperties/propertyTypes/PropertyTypeList.php
+
+		-
+			message: '#^Unknown attribute "type" for model skeeks\\cms\\relatedProperties\\userPropertyTypes\\UserPropertyTypeSelectFile\.$#'
+			identifier: mspirkovYii2.modelAttributeLabelsValidation
+			count: 1
+			path: src/relatedProperties/userPropertyTypes/UserPropertyTypeSelectFile.php
+
+		-
+			message: '#^Undefined variable\: \$callbackId$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/telephony/TelephonyHandler.php
+
+		-
+			message: '#^Undefined variable\: \$attribute$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/widgets/DualSelect.php
+
+		-
+			message: '#^Undefined variable\: \$model$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/widgets/DualSelect.php
+
+		-
+			message: '#^Call to an undefined static method yii\\grid\\GridView\:\:getCallableData\(\)\.$#'
+			identifier: staticMethod.notFound
+			count: 1
+			path: src/widgets/GridView.php
+
+		-
+			message: '#^Class skeeks\\cms\\widgets\\RequiredValidator not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/widgets/Select.php
+
+		-
+			message: '#^Undefined variable\: \$attribute$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/widgets/SortSelect.php
+
+		-
+			message: '#^Undefined variable\: \$model$#'
+			identifier: variable.undefined
+			count: 1
+			path: src/widgets/SortSelect.php
+
+		-
+			message: '#^Call to static method register\(\) on an unknown class skeeks\\cms\\widgets\\formInputs\\selectTree\\Asset\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/widgets/formInputs/selectTree/SelectTree.php
+
+		-
+			message: '#^Caught class skeeks\\cms\\Exception not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/widgets/formInputs/selectTree/SelectTree.php
+
+		-
+			message: '#^Instantiated class skeeks\\cms\\Exception not found\.$#'
+			identifier: class.notFound
+			count: 1
+			path: src/widgets/formInputs/selectTree/SelectTree.php

@@ -13,7 +13,7 @@ use Yii;
  * @property integer        $created_at
  * @property integer        $updated_at
  * @property integer        $storage_file_id
- * @property integer        $log_id
+ * @property integer        $cms_task_id
  * @property integer        $priority
  *
  * @property CmsTask        $cmsTask

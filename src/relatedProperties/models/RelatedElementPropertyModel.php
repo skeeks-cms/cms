@@ -27,6 +27,10 @@ use yii\widgets\ActiveForm;
  * @property string $value
  * @property integer $value_enum
  * @property string $value_num
+ * @property string|null $value_string
+ * @property integer|null $value_int2
+ * @property string|null $value_num2
+ * @property bool|null $value_bool
  * @property string $value_element_id
  * @property string $value_enum_id
  * @property string $description

@@ -158,7 +158,7 @@ class AdminCmsFaqController extends BackendModelStandartController
     public function updateFields($action)
     {
         /**
-         * @var $model CmsFaq
+         * @var CmsFaq $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());
@@ -233,7 +233,7 @@ class AdminCmsFaqController extends BackendModelStandartController
         if ($treeId && $pk) {
 
             /**
-             * @var $faq CmsFaq
+             * @var CmsFaq $faq
              */
             $faq = CmsFaq::find()->andWhere(['id' => $pk])->one();
 
@@ -277,7 +277,7 @@ class AdminCmsFaqController extends BackendModelStandartController
         if ($treeId && $pk) {
 
             /**
-             * @var $faq CmsFaq
+             * @var CmsFaq $faq
              */
             $faq = CmsFaq::find()->andWhere(['id' => $pk])->one();
 

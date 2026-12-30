@@ -176,7 +176,7 @@ class ContentElementController extends Controller
             $q->orderBy(['priority' => SORT_ASC])
             ;
         /**
-         * @var $cmsContentProperty CmsContentProperty
+         * @var CmsContentProperty $cmsContentProperty
          */
         $property = null;
         foreach ($q->each(10) as $cmsContentProperty)

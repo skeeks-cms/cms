@@ -78,8 +78,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query CmsActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var CmsActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                     },
@@ -115,8 +115,8 @@ HTML
                 'fields' => [$this, 'updateFields'],
                 'on beforeSave' => function (Event $e) {
                     /**
-                     * @var $action BackendModelUpdateAction;
-                     * @var $model CmsUser;
+                     * @var BackendModelUpdateAction $action
+                     * @var CmsUser $model
                      */
                     $action = $e->sender;
                     $model = $action->model;
@@ -139,8 +139,8 @@ HTML
                 'fields' => [$this, 'updateFields'],
                 'on beforeSave' => function (Event $e) {
                     /**
-                     * @var $action BackendModelUpdateAction;
-                     * @var $model CmsUser;
+                     * @var BackendModelUpdateAction $action
+                     * @var CmsUser $model
                      */
                     $action = $e->sender;
                     $model = $action->model;
@@ -171,7 +171,7 @@ HTML
         $handlerFields = [];
 
         /**
-         * @var $handler DeliveryHandlerComponent
+         * @var DeliveryHandlerComponent $handler
          */
         if ($action->model && $action->model->handler) {
             $handler = $action->model->handler;

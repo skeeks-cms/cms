@@ -174,7 +174,7 @@ HTML
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query CmsCompanyQuery
+                                     * @var CmsCompanyQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -206,7 +206,7 @@ HTML
                                     + \skeeks\cms\crm\CrmAccess::responsibleFilterItems(),
                                 'on apply' => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -338,7 +338,7 @@ HTML
                                 ],
                                 'on apply'     => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query CmsCompanyQuery
+                                     * @var CmsCompanyQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -358,7 +358,7 @@ HTML
                                 ],
                                 'on apply'     => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query CmsCompanyQuery
+                                     * @var CmsCompanyQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -378,8 +378,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query CmsCompanyQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var CmsCompanyQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         // П2д: the companies of the employee and the general pool.
@@ -794,7 +794,7 @@ HTML
                 'relation'        => ['cms_company_id' => 'id'],
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     \skeeks\cms\crm\CrmCardTabs::createOver($action, $this->model, 'service', 'Новая услуга');
@@ -853,7 +853,7 @@ HTML
                 'relation'        => ['cms_company_id' => 'id'],
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     \skeeks\cms\crm\CrmCardTabs::createOver($action, $this->model, 'bill', 'Новый счёт');
@@ -918,7 +918,7 @@ HTML
                 'relation'        => ['cms_company_id' => 'id'],
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     \skeeks\cms\crm\CrmCardTabs::createOver($action, $this->model, 'task', 'Новая задача');
@@ -953,7 +953,7 @@ HTML
                 'relation'        => ['cms_company_id' => 'id'],
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -1008,7 +1008,7 @@ HTML
                 'relation'        => ['cms_company_id' => 'id'],
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -1051,8 +1051,8 @@ HTML
     {
         if ($controller = \Yii::$app->createController('/cms/admin-cms-document')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -1093,8 +1093,8 @@ HTML
     {
         if ($controller = \Yii::$app->createController('/shop/admin-payment')) {
             /**
-             * @var $controller BackendController
-             * @var $indexAction BackendGridModelAction
+             * @var BackendController $controller
+             * @var BackendGridModelAction $indexAction
              */
             $controller = $controller[0];
             $controller->actionsMap = [
@@ -1146,7 +1146,7 @@ HTML
     public function updateFields($action)
     {
         /**
-         * @var $model CmsCompany
+         * @var CmsCompany $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());
@@ -1246,7 +1246,7 @@ HTML
 
         try {
             /**
-             * @var $model CmsCompany
+             * @var CmsCompany $model
              */
             $model = $this->model;
             if ($rr->isRequestAjaxPost()) {

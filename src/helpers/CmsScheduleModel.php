@@ -18,12 +18,12 @@ use yii\base\Model;
 class CmsScheduleModel extends Model implements CmsScheduleInterface
 {
     /**
-     * @var Начало промежутка
+     * @var int Начало промежутка
      */
     public $start_at;
 
     /**
-     * @var Конце промежутка
+     * @var int|null Конец промежутка
      */
     public $end_at;
 

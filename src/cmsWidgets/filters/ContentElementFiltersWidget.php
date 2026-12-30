@@ -136,7 +136,7 @@ class ContentElementFiltersWidget extends WidgetRenderable
     {
         if ($this->onlyExistsFilters) {
             /**
-             * @var $query \yii\db\ActiveQuery
+             * @var \yii\db\ActiveQuery $query
              */
             $query = clone $activeDataProvider->query;
 

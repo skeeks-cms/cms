@@ -20,7 +20,7 @@ class TelephonyWidget extends Widget
 
         // Проверяем, есть ли у пользователя тел. учетка
         /**
-         * @var $telephonyUser CmsTelephonyUser
+         * @var CmsTelephonyUser $telephonyUser
          */
         $telephonyUser = CmsTelephonyUser::find()
             ->where([

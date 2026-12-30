@@ -343,7 +343,7 @@ class Cms extends \skeeks\cms\base\Component
                         $this->cmsName." {$this->homePage}");
 
                     /**
-                     * @var $view View
+                     * @var View $view
                      */
                     $view = $e->sender;
                     if (!isset($view->metaTags[self::$_huck])) {

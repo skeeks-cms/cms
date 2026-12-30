@@ -31,6 +31,7 @@ use yii\helpers\ArrayHelper;
  * @property string|null         $comment
  * @property int|null            $recalled_at  the sending was recalled: the contract was returned to work unsigned
  * @property bool                $isRecalled
+ * @property int|null            $stale_at
  *
  * @property CmsContract         $contract
  * @property CmsStorageFile|null $storageFile

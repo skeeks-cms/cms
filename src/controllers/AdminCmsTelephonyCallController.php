@@ -219,7 +219,7 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
+                         * @var ActiveDataProvider $dataProvider
                          */
                         $query = $e->sender->dataProvider->query;
                         $query->forManager();

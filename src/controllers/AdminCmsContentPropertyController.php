@@ -123,7 +123,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                                 },
                                 'on apply' => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -142,7 +142,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                                 'widgetClass' => \skeeks\cms\backend\widgets\SelectModelDialogTreeWidget::class,
                                 'on apply'    => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -162,7 +162,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -185,8 +185,8 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                 "grid" => [
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         $dataProvider = $e->sender->dataProvider;
@@ -311,7 +311,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                                             }
                                             $path = implode(" / ", $path);*/
                                             /**
-                                             * @var $cmsTree CmsTree
+                                             * @var CmsTree $cmsTree
                                              */
                                             $imgCap = Image::getCapSrc();
                                             $img = "<img src='{$imgCap}' style='max-width: 30px; max-heught: 30px;' />";
@@ -351,7 +351,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                             'label'                => \Yii::t('skeeks/cms', 'Где заполнено свойство'),
                             'beforeCreateCallback' => function (GridView $grid) {
                                 /**
-                                 * @var $query ActiveQuery
+                                 * @var ActiveQuery $query
                                  */
                                 $query = $grid->dataProvider->query;
 
@@ -394,7 +394,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
 
                             'beforeCreateCallback' => function (GridView $grid) {
                                 /**
-                                 * @var $query ActiveQuery
+                                 * @var ActiveQuery $query
                                  */
                                 $query = $grid->dataProvider->query;
 
@@ -495,7 +495,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
 
                 'on gridInit' => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -506,7 +506,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
 
                     $action->relatedIndexAction->grid['on init'] = function (Event $e) use ($action) {
                         /**
-                         * @var $query ActiveQuery
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
 
@@ -518,7 +518,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                 'accessCallback' => function (BackendModelAction $action) {
 
                     /**
-                     * @var $model CmsContentProperty
+                     * @var CmsContentProperty $model
                      */
                     $model = $action->model;
 
@@ -540,7 +540,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
     public function updateFields($action)
     {
         /**
-         * @var $model CmsContentProperty
+         * @var CmsContentProperty $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());
@@ -627,7 +627,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
                         'class'           => HtmlBlock::class,
                         'on beforeRender' => function (Event $e) use ($model) {
                             /**
-                             * @var $formElement Element
+                             * @var Element $formElement
                              */
                             $formElement = $e->sender;
                             $formElement->activeForm;
@@ -751,7 +751,7 @@ class AdminCmsContentPropertyController extends BackendModelStandartController
         if ($contentId && $treeId && $pk) {
 
             /**
-             * @var $property CmsContentProperty
+             * @var CmsContentProperty $property
              */
             $property = CmsContentProperty::find()->cmsSite()->andWhere(['id' => $pk])->one();
 

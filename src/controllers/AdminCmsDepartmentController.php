@@ -78,7 +78,7 @@ class AdminCmsDepartmentController extends BackendModelStandartController
     public function updateFields($action)
     {
         /**
-         * @var $model CmsDepartment
+         * @var CmsDepartment $model
          */
         $model = $action->model;
         $model_id = null;

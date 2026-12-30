@@ -647,7 +647,7 @@ class CmsContentElement extends RelatedElementModel
         }
 
         /**
-         * @var $cmsContent CmsContent
+         * @var CmsContent $cmsContent
          */
         //return $this->treeType->getCmsTreeTypeProperties();
         if (isset(self::$_contents[$this->content_id])) {
@@ -1039,7 +1039,7 @@ class CmsContentElement extends RelatedElementModel
             if ($newModel->save()) {
 
                 /**
-                 * @var $newModel CmsContentElement
+                 * @var CmsContentElement $newModel
                  */
                 if ($this->image) {
                     $newImage = $this->image->copy();

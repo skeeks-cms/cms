@@ -90,7 +90,7 @@ class AdminCmsThemeController extends BackendController
     {
         $code = trim(\Yii::$app->request->get("code"));
         /**
-         * @var $cmsTheme CmsTheme
+         * @var CmsTheme $cmsTheme
          */
         $cmsTheme = CmsTheme::find()->cmsSite()->andWhere(['code' => $code])->one();
         $cmsTheme->is_active = 1;
@@ -110,7 +110,7 @@ class AdminCmsThemeController extends BackendController
         $code = trim(\Yii::$app->request->get("code"));
 
         /**
-         * @var $cmsTheme CmsTheme
+         * @var CmsTheme $cmsTheme
          */
         $cmsTheme = CmsTheme::find()->cmsSite()->andWhere(['code' => $code])->one();
         if (!$cmsTheme) {

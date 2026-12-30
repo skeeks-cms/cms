@@ -67,8 +67,8 @@ HTML
 
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
 
@@ -129,7 +129,7 @@ HTML
     public function updateFields($action)
     {
         /**
-         * @var $model CmsSiteDomain
+         * @var CmsSiteDomain $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());

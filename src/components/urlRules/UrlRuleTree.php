@@ -313,7 +313,7 @@ class UrlRuleTree
 
                             }
                             /**
-                             * @var $betterNode CmsTree
+                             * @var CmsTree $betterNode
                              */
 
                             if ($betterNode) {

@@ -357,7 +357,7 @@ class CmsLogBehavior extends Behavior
         $attrs = (array) $e->changedAttributes;
 
         /**
-         * @var $relationBehavior RelationalBehavior
+         * @var RelationalBehavior $relationBehavior
          */
         $relationBehavior = $this->getOwnerRelationBehavior();
         $changedRelations = [];

@@ -48,7 +48,7 @@ class PasswordResetRequestForm extends Model
      */
     public function sendEmail()
     {
-        /* @var $user User */
+        /** @var User $user */
         $user = User::findOne([
             'status' => User::STATUS_ACTIVE,
             'email' => $this->email,

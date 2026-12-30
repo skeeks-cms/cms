@@ -11,6 +11,50 @@ use yii\behaviors\BlameableBehavior;
 use yii\helpers\ArrayHelper;
 use yii\helpers\Html;
 
+/**
+ * @property int $id
+ * @property int|null $created_by
+ * @property int|null $updated_by
+ * @property int|null $created_at
+ * @property int|null $updated_at
+ * @property int|null $cms_site_id
+ * @property int|null $submitted_by_id
+ * @property int|null $partner_id
+ * @property int|null $executor_id
+ * @property int|null $cms_company_id
+ * @property int|null $cms_user_id
+ * @property string $source_type
+ * @property string|null $source_ref
+ * @property string|null $source_name
+ * @property string|null $source_url
+ * @property array|string|null $source_data
+ * @property string|null $utm_source
+ * @property string|null $utm_medium
+ * @property string|null $utm_campaign
+ * @property string|null $utm_content
+ * @property string|null $utm_term
+ * @property string $name
+ * @property string|null $description
+ * @property string $status
+ * @property int|null $cms_lead_pipeline_id
+ * @property int|null $cms_lead_stage_id
+ * @property int|null $stage_changed_at
+ * @property int|null $cms_lead_reject_reason_id
+ * @property string|null $reject_reason
+ * @property string|null $result_comment
+ * @property string|null $amount
+ * @property string|null $deal_amount
+ * @property int|null $processed_at
+ * @property int $no_answer_count
+ * @property int|null $cms_lead_referral_id
+ * @property string|null $referral_note
+ * @property int|null $cms_deal_type_id
+ * @property string|null $triage_result
+ * @property int|null $merged_into_id
+ * @property int|null $triaged_by
+ * @property int|null $triaged_at
+ * @property int $lock_version
+ */
 class CmsLead extends Core
 {
     use HasLogTrait;

@@ -40,7 +40,7 @@ class AdminUniversalComponentSettingsController extends AdminController
         }
 
         /**
-         * @var $component \skeeks\cms\relatedProperties\PropertyType;
+         * @var \skeeks\cms\relatedProperties\PropertyType $component
          */
         $component = new $classComponent();
         try {
@@ -78,7 +78,7 @@ class AdminUniversalComponentSettingsController extends AdminController
         $classComponent = \Yii::$app->request->get('component');
 
         /**
-         * @var $component \skeeks\cms\relatedProperties\PropertyType;
+         * @var \skeeks\cms\relatedProperties\PropertyType $component
          */
         $component = new $classComponent();
 

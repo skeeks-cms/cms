@@ -98,7 +98,7 @@ class AdminCmsContentPropertyEnumController extends BackendModelStandartControll
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -120,8 +120,8 @@ class AdminCmsContentPropertyEnumController extends BackendModelStandartControll
                 'grid'    => [
                     'on init' => function (Event $e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         $dataProvider = $e->sender->dataProvider;
@@ -214,7 +214,7 @@ class AdminCmsContentPropertyEnumController extends BackendModelStandartControll
     public function updateFields($action)
     {
         /**
-         * @var $model CmsTreeTypeProperty
+         * @var CmsTreeTypeProperty $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());

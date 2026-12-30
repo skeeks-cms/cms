@@ -95,7 +95,7 @@ class AdminCmsTaskController extends BackendModelStandartController
 
         $this->modelHeader = function () {
             /**
-             * @var $model CmsTask
+             * @var CmsTask $model
              */
             $model = $this->model;
 
@@ -202,7 +202,7 @@ class AdminCmsTaskController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -250,7 +250,7 @@ class AdminCmsTaskController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -354,8 +354,8 @@ class AdminCmsTaskController extends BackendModelStandartController
 
                     'on init' => function ($e) {
                         /**
-                         * @var $dataProvider ActiveDataProvider
-                         * @var $query ActiveQuery
+                         * @var ActiveDataProvider $dataProvider
+                         * @var ActiveQuery $query
                          */
                         //$query = $e->sender->dataProvider->query;
 
@@ -774,7 +774,7 @@ JS
                 },
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -2031,7 +2031,7 @@ JS
     public function updateFields($action)
     {
         /**
-         * @var $model CmsTask
+         * @var CmsTask $model
          */
         $model = $action->model;
 

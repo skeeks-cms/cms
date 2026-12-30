@@ -15,7 +15,7 @@ class m150922_235320_update_data__cms_content_element extends Migration
         if ($models = \skeeks\cms\models\CmsContentElement::find()->all())
         {
             /**
-             * @var $model \skeeks\cms\models\CmsContentElement
+             * @var \skeeks\cms\models\CmsContentElement $model
              */
             foreach ($models as $model)
             {

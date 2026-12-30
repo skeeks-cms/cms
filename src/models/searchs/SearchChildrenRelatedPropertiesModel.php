@@ -33,7 +33,7 @@ class SearchChildrenRelatedPropertiesModel extends SearchRelatedPropertiesModel
         $classSearch = $this->propertyElementClassName;
 
         /**
-         * @var $activeQuery ActiveQuery
+         * @var ActiveQuery $activeQuery
          */
         $activeQuery = $activeDataProvider->query;
         $elementIdsGlobal = [];

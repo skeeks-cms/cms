@@ -382,7 +382,7 @@ class AdminComponentSettingsController extends BackendController
             if (\Yii::$app->request->post('do') == 'all') {
                 if ($settings = \skeeks\cms\models\CmsComponentSettings::findByComponent($component)->all()) {
                     /**
-                     * @var $setting CmsComponentSettings
+                     * @var CmsComponentSettings $setting
                      */
                     foreach ($settings as $setting) {
                         //TODO: добавить отладочную информацию.
@@ -410,7 +410,7 @@ class AdminComponentSettingsController extends BackendController
                             0
                         ])->all()) {
                             /**
-                             * @var $setting CmsComponentSettings
+                             * @var CmsComponentSettings $setting
                              */
                             foreach ($settings as $setting) {
                                 //TODO: добавить отладочную информацию.
@@ -430,7 +430,7 @@ class AdminComponentSettingsController extends BackendController
                                 0
                             ])->all()) {
                                 /**
-                                 * @var $setting CmsComponentSettings
+                                 * @var CmsComponentSettings $setting
                                  */
                                 foreach ($settings as $setting) {
                                     //TODO: добавить отладочную информацию.

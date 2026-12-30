@@ -151,7 +151,7 @@ class CmsTreeWidget extends Widget
 
 
     /**
-     * @return string
+     * @return void
      */
     public function run()
     {
@@ -298,7 +298,7 @@ class CmsTreeWidget extends Widget
     public function getNodeName($model)
     {
         /**
-         * @var $model \skeeks\cms\models\Tree
+         * @var \skeeks\cms\models\Tree $model
          */
 
         $result = $model->name;

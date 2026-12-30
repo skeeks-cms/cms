@@ -6,7 +6,7 @@
  * @author Semenov Alexander <semenov@skeeks.com>
  */
 
-/* @var $this yii\web\View */
+/** @var yii\web\View $this */
 
 namespace skeeks\cms\controllers;
 
@@ -447,7 +447,7 @@ class AjaxController extends Controller
         $q = $propertyClass::find()->cmsSite()->andWhere(['id' => $property_id]);
 
         /**
-         * @var $property CmsContentProperty
+         * @var CmsContentProperty $property
          */
         if (!$property = $q->one()) {
             return $result;
@@ -530,7 +530,7 @@ class AjaxController extends Controller
         }
 
         /**
-         * @var $property CmsContentProperty
+         * @var CmsContentProperty $property
          */
         if (!$property = $propertyClass::find()->cmsSite()->andWhere(['id' => $property_id])->one()) {
             return $result;
@@ -602,7 +602,7 @@ class AjaxController extends Controller
 
 
         /**
-         * @var $property CmsContentProperty
+         * @var CmsContentProperty $property
          */
         if (!$property = CmsTreeTypeProperty::find()->where(['property_id' => $property_id])->one()) {
             return $result;
@@ -698,7 +698,7 @@ class AjaxController extends Controller
         if ($data) {
 
             /**
-             * @var $model CmsCountry
+             * @var CmsCountry $model
              */
             foreach ($data as $model) {
                 $result[] = [
@@ -735,7 +735,7 @@ class AjaxController extends Controller
         if ($data) {
 
             /**
-             * @var $model CmsContentElement
+             * @var CmsContentElement $model
              */
             foreach ($data as $model) {
                 $result[] = [
@@ -925,7 +925,7 @@ class AjaxController extends Controller
         if ($data) {
 
             /**
-             * @var $model CmsContentElement
+             * @var CmsContentElement $model
              */
             foreach ($data as $model) {
                 $result[] = [

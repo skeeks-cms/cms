@@ -95,7 +95,7 @@ class AdminCmsCompanyPhoneController extends BackendModelStandartController
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -153,7 +153,7 @@ class AdminCmsCompanyPhoneController extends BackendModelStandartController
                 ],
                 'on beforeRender' => function (Event $e) {
                     /**
-                     * @var $field Field
+                     * @var Field $field
                      */
                     $field = $e->sender;
                     \skeeks\cms\admin\assets\JqueryMaskInputAsset::register(\Yii::$app->view);

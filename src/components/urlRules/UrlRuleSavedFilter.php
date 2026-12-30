@@ -122,7 +122,7 @@ class UrlRuleSavedFilter
             }
         } else {
             /**
-             * @var $savedFilter CmsSavedFilter
+             * @var CmsSavedFilter $savedFilter
              */
             if (!$savedFilter = ArrayHelper::getValue(self::$models, $id)) {
                 $savedFilter = CmsSavedFilter::findOne(['id' => $id]);

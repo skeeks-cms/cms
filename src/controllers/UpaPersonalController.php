@@ -239,7 +239,7 @@ class UpaPersonalController extends BackendController
                 ],
                 'on beforeRender' => function (Event $e) {
                     /**
-                     * @var $field Field
+                     * @var Field $field
                      */
                     $field = $e->sender;
                     \skeeks\cms\admin\assets\JqueryMaskInputAsset::register(\Yii::$app->view);

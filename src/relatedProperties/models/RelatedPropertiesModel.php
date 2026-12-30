@@ -88,7 +88,7 @@ class RelatedPropertiesModel extends DynamicModel
     {
         //\Yii::info("_defineByProperty: {$this->relatedElementModel->id} {$this->id} {$property->code}", "dev");
         /**
-         * @var $property RelatedPropertyModel
+         * @var RelatedPropertyModel $property
          */
         $this->defineAttribute($property->code, $property->handler->isMultiple ? [] : null);
         
@@ -384,7 +384,7 @@ class RelatedPropertiesModel extends DynamicModel
                     }
                     $className = $element->relatedElementPropertyClassName;
                     /**
-                     * @var $productPropertyValue RelatedElementPropertyModel
+                     * @var RelatedElementPropertyModel $productPropertyValue
                      */
                     $productPropertyValue = new $className([
                         'element_id'   => $element->id,
@@ -887,7 +887,7 @@ class RelatedPropertiesModel extends DynamicModel
     public function getEnumByAttribute($name)
     {
         /**
-         * @var $property RelatedPropertyModel
+         * @var RelatedPropertyModel $property
          */
         $value = $this->getAttribute($name);
         $property = $this->getRelatedProperty($name);

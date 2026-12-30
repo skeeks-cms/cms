@@ -57,7 +57,7 @@ class ContentElementBackendFiltersWidget extends FiltersWidget
 
                 $propertyId = (int) str_replace("property", "", $code);
                 /**
-                 * @var $property CmsContentProperty
+                 * @var CmsContentProperty $property
                  */
                 $property = CmsContentProperty::findOne($propertyId);
 
@@ -75,7 +75,7 @@ class ContentElementBackendFiltersWidget extends FiltersWidget
                         'label'    => $property->name,
                         'on apply' => function (QueryFiltersEvent $e) use ($property) {
                             /**
-                             * @var $query ActiveQuery
+                             * @var ActiveQuery $query
                              */
                             $query = $e->dataProvider->query;
 
@@ -104,7 +104,7 @@ class ContentElementBackendFiltersWidget extends FiltersWidget
                         'label'    => $property->name,
                         'on apply' => function (QueryFiltersEvent $e) use ($property) {
                             /**
-                             * @var $query ActiveQuery
+                             * @var ActiveQuery $query
                              */
                             $query = $e->dataProvider->query;
 
@@ -142,7 +142,7 @@ class ContentElementBackendFiltersWidget extends FiltersWidget
                         ],
                         'on apply' => function (QueryFiltersEvent $e) use ($property) {
                             /**
-                             * @var $query ActiveQuery
+                             * @var ActiveQuery $query
                              */
                             $query = $e->dataProvider->query;
 
@@ -200,7 +200,7 @@ class ContentElementBackendFiltersWidget extends FiltersWidget
 
                         'on apply' => function (QueryFiltersEvent $e) use ($property) {
                             /**
-                             * @var $query ActiveQuery
+                             * @var ActiveQuery $query
                              */
                             $query = $e->dataProvider->query;
 
@@ -249,7 +249,7 @@ class ContentElementBackendFiltersWidget extends FiltersWidget
                         'label'       => $property->name,
                         'on apply'    => function (QueryFiltersEvent $e) use ($property) {
                             /**
-                             * @var $query ActiveQuery
+                             * @var ActiveQuery $query
                              */
                             $query = $e->dataProvider->query;
 

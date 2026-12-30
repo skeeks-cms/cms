@@ -142,7 +142,7 @@ class AdminCmsUserUniversalPropertyController extends BackendModelStandartContro
 
                 'on gridInit' => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -156,7 +156,7 @@ class AdminCmsUserUniversalPropertyController extends BackendModelStandartContro
                 'accessCallback' => function (BackendModelAction $action) {
 
                     /**
-                     * @var $model CmsContentProperty
+                     * @var CmsContentProperty $model
                      */
                     $model = $action->model;
 
@@ -179,7 +179,7 @@ class AdminCmsUserUniversalPropertyController extends BackendModelStandartContro
     public function updateFields($action)
     {
         /**
-         * @var $model CmsTreeTypeProperty
+         * @var CmsTreeTypeProperty $model
          */
         $model = $action->model;
         $model->load(\Yii::$app->request->get());
@@ -243,7 +243,7 @@ class AdminCmsUserUniversalPropertyController extends BackendModelStandartContro
                         'class'           => HtmlBlock::class,
                         'on beforeRender' => function (Event $e) use ($model) {
                             /**
-                             * @var $formElement Element
+                             * @var Element $formElement
                              */
                             $formElement = $e->sender;
                             $formElement->activeForm;

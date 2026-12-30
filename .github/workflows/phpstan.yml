@@ -1,0 +1,28 @@
+name: PHPStan
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  phpstan:
+    runs-on: ubuntu-latest
+    env:
+      # The dev dependencies (cms-shop, cms-job) require skeeks/cms, and in a pull request Composer cannot detect its version
+      COMPOSER_ROOT_VERSION: dev-master
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: gd, intl, mbstring
+          coverage: none
+
+      - run: composer install --no-interaction --no-progress --prefer-dist
+
+      - run: composer phpstan -- --no-progress

@@ -21,8 +21,8 @@ use yii\helpers\Html;
  *
  * @property int         $cms_user_id
  *
- * @property bool        $is_read
- * @property bool        $is_seen     the recipient saw it in the bell (the badge counts the rest)
+ * @property int         $is_read
+ * @property int         $is_seen     the recipient saw it in the bell (the badge counts the rest)
  * @property int|null    $updated_at  the last event of the row (order of the bell)
  *
  * @property string|null $kind        kind of event (notify\Notifications), null — created directly

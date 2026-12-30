@@ -151,7 +151,7 @@ class SavedFilterController extends Controller
     protected function _initStandartMetaData()
     {
         /**
-         * @var $model CmsSavedFilter
+         * @var CmsSavedFilter $model
          */
         $model = $this->model;
 

@@ -67,7 +67,7 @@ class AdminCmsContentController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -126,14 +126,14 @@ class AdminCmsContentController extends BackendModelStandartController
                 'priority'        => 600,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
 
                     //$action->relatedIndexAction->controller->content = $this->model;
                     $action->relatedIndexAction->grid['on init'] = function (Event $e) {
                         /**
-                         * @var $query ActiveQuery
+                         * @var ActiveQuery $query
                          */
                         $query = $e->sender->dataProvider->query;
                         $query->joinWith("cmsContents as cmsContents");
@@ -152,8 +152,8 @@ class AdminCmsContentController extends BackendModelStandartController
                         if ($createAction = ArrayHelper::getValue($controller->actions, 'create')) {
 
                             /**
-                             * @var $controller BackendModelController
-                             * @var $createAction BackendModelCreateAction
+                             * @var BackendModelController $controller
+                             * @var BackendModelCreateAction $createAction
                              */
                             $r = new \ReflectionClass($controller->modelClassName);
 

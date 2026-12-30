@@ -111,7 +111,7 @@ class RelationalBehavior extends Behavior
             $getter = 'get' . $name;
             /** @var ActiveQuery $query */
             $query = $this->owner->$getter();
-            /* @var $modelClass ActiveRecord */
+            /** @var ActiveRecord $modelClass */
             $modelClass = $query->modelClass;
             $value = $modelClass::findAll($value);
         }
@@ -136,7 +136,7 @@ class RelationalBehavior extends Behavior
 
             $activeQuery = $model->getRelation($relationName);
             if (!empty($activeQuery->via)) { // works only for many-to-many relation
-                /* @var $viaQuery ActiveQuery */
+                /** @var ActiveQuery $viaQuery */
                 if ($activeQuery->via instanceof ActiveQuery) {
                     $viaQuery = $activeQuery->via;
                 } elseif (is_array($activeQuery->via)) {

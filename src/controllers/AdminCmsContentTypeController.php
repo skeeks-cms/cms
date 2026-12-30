@@ -63,7 +63,7 @@ class AdminCmsContentTypeController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -131,7 +131,7 @@ class AdminCmsContentTypeController extends BackendModelStandartController
                 'priority'        => 600,
                 'on gridInit'        => function($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;

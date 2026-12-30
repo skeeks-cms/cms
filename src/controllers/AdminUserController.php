@@ -85,7 +85,7 @@ class AdminUserController extends BackendModelStandartController
 
         $this->modelHeader = function () {
             /**
-             * @var $model CmsContentElement
+             * @var CmsContentElement $model
              */
             $model = $this->model;
             return $this->renderPartial("@skeeks/cms/views/admin-user/_model_header", [
@@ -179,7 +179,7 @@ class AdminUserController extends BackendModelStandartController
                                 'items'    => \yii\helpers\ArrayHelper::map(\Yii::$app->authManager->getRoles(), 'name', 'description'),
                                 'on apply' => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
                                     if ($e->field->value) {
@@ -202,7 +202,7 @@ class AdminUserController extends BackendModelStandartController
                                 ],
                                 'on apply' => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
                                     if ($e->field->value) {
@@ -250,7 +250,7 @@ class AdminUserController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query CmsUserQuery
+                                     * @var CmsUserQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -268,7 +268,7 @@ class AdminUserController extends BackendModelStandartController
                     'on init' => function (Event $event) {
 
                         /**
-                         * @var $query CmsUserQuery
+                         * @var CmsUserQuery $query
                          */
                         $query = $event->sender->dataProvider->query;
 
@@ -445,7 +445,7 @@ class AdminUserController extends BackendModelStandartController
 
                             'beforeCreateCallback' => function (GridView $grid) {
                                 /**
-                                 * @var $query ActiveQuery
+                                 * @var ActiveQuery $query
                                  */
                                 $query = $grid->dataProvider->query;
 
@@ -547,7 +547,7 @@ class AdminUserController extends BackendModelStandartController
                 'priority'        => \skeeks\cms\crm\CrmCardTabs::PRIORITY_ORDERS,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -591,7 +591,7 @@ class AdminUserController extends BackendModelStandartController
                 'priority'        => \skeeks\cms\crm\CrmCardTabs::PRIORITY_PAYMENTS,
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     \skeeks\cms\crm\CrmCardTabs::createOver($action, $this->model, 'payment', 'Новый платёж');
@@ -626,7 +626,7 @@ class AdminUserController extends BackendModelStandartController
                 },
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     $action->relatedIndexAction->backendShowings = false;
@@ -657,7 +657,7 @@ class AdminUserController extends BackendModelStandartController
                 },
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     \skeeks\cms\crm\CrmCardTabs::createOver($action, $this->model, 'bill', 'Новый счёт');
@@ -758,7 +758,7 @@ class AdminUserController extends BackendModelStandartController
                 },
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     \skeeks\cms\crm\CrmCardTabs::createOver($action, $this->model, 'bonus', 'Новая операция');
@@ -800,7 +800,7 @@ class AdminUserController extends BackendModelStandartController
                 'relation'        => ['cms_user_id' => 'id'],
                 'on gridInit'     => function ($e) {
                     /**
-                     * @var $action BackendGridModelRelatedAction
+                     * @var BackendGridModelRelatedAction $action
                      */
                     $action = $e->sender;
                     \skeeks\cms\crm\CrmCardTabs::createOver($action, $this->model, 'task', 'Новая задача');
@@ -1097,7 +1097,7 @@ JS
                 ],
                 'on beforeRender' => function (Event $e) {
                     /**
-                     * @var $field Field
+                     * @var Field $field
                      */
                     $field = $e->sender;
                     \skeeks\cms\admin\assets\JqueryMaskInputAsset::register(\Yii::$app->view);
@@ -1203,7 +1203,7 @@ JS
     public function actionChangePassword()
     {
         /**
-         * @var $model CmsUser
+         * @var CmsUser $model
          */
         $model = $this->model;
 
@@ -1271,7 +1271,7 @@ JS
     public function updateEav()
     {
         /**
-         * @var $model CmsUser
+         * @var CmsUser $model
          */
         $model = $this->model;
 
@@ -1463,7 +1463,7 @@ JS
     public function addSite()
     {
         /**
-         * @var $model User
+         * @var User $model
          */
         $model = $this->model;
 
@@ -1491,7 +1491,7 @@ JS
     public function saveSitePermissions()
     {
         /**
-         * @var $model User
+         * @var User $model
          */
         $model = $this->model;
 
@@ -1541,7 +1541,7 @@ JS
 
         try {
             /**
-             * @var $user CmsUser
+             * @var CmsUser $user
              */
             $user = $this->model;
             if ($rr->isRequestAjaxPost()) {
@@ -1606,7 +1606,7 @@ JS
 
         try {
             /**
-             * @var $user CmsUser
+             * @var CmsUser $user
              */
             $user = $this->model;
             if ($rr->isRequestAjaxPost()) {

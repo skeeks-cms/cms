@@ -45,6 +45,14 @@ use yii\validators\EmailValidator;
  * @property string              $description Описание
  * @property string              $phone Телефон
  * @property string              $email Email
+ * @property string|null         $edo_operator
+ * @property string|null         $signer_name
+ * @property string|null         $signer_name_genitive
+ * @property string|null         $signer_position
+ * @property string|null         $signer_position_genitive
+ * @property string|null         $signer_basis
+ * @property string|null         $signer_gender
+ * @property string|null         $doc_emails
  *
  * @property string              $asShortText
  *

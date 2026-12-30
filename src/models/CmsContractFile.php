@@ -20,6 +20,8 @@ use yii\helpers\ArrayHelper;
  * @property int            $storage_file_id
  * @property string         $role
  * @property int            $priority
+ * @property int|null       $stale_at
+ * @property int|null       $template_version_id
  *
  * @property CmsContract    $contract
  * @property CmsStorageFile $storageFile

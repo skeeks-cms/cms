@@ -123,7 +123,7 @@ class AdminCmsContentElementController extends BackendModelStandartController
 
         $this->modelHeader = function () {
             /**
-             * @var $model CmsContentElement
+             * @var CmsContentElement $model
              */
             $model = $this->model;
             return $this->renderPartial("@skeeks/cms/views/admin-cms-content-element/_model_header", [
@@ -152,7 +152,7 @@ class AdminCmsContentElementController extends BackendModelStandartController
                 'on init'        => function ($e) {
                     $action = $e->sender;
                     /**
-                     * @var $action BackendGridModelAction
+                     * @var BackendGridModelAction $action
                      */
                     if ($this->content) {
                         $action->url = ["/".$action->uniqueId, 'content_id' => $this->content->id];
@@ -259,7 +259,7 @@ class AdminCmsContentElementController extends BackendModelStandartController
                                 ],
                                 'on apply'       => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -299,7 +299,7 @@ class AdminCmsContentElementController extends BackendModelStandartController
                                 'label'      => 'Наличие изображения',
                                 'on apply'   => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -323,7 +323,7 @@ class AdminCmsContentElementController extends BackendModelStandartController
                                 'label'      => 'Наличие подробного изображения',
                                 'on apply'   => function (QueryFiltersEvent $e) {
                                     /**
-                                     * @var $query ActiveQuery
+                                     * @var ActiveQuery $query
                                      */
                                     $query = $e->dataProvider->query;
 
@@ -357,8 +357,8 @@ class AdminCmsContentElementController extends BackendModelStandartController
 
                     'on beforeInit'        => function (Event $event) {
                         /**
-                         * @var $query ActiveQuery
-                         * @var $grid GridView
+                         * @var ActiveQuery $query
+                         * @var GridView $grid
                          */
                         $grid = $event->sender;
 
@@ -817,7 +817,7 @@ HTML;
 
                 'on beforeSave' => function (Event $e) {
                     /**
-                     * @var $action BackendModelUpdateAction;
+                     * @var BackendModelUpdateAction $action
                      */
                     $action = $e->sender;
                     $action->isSaveFormModels = false;
@@ -1032,7 +1032,7 @@ HTML;
                     'format' => 'raw',
                     'value'  => function ($model, $key, $index) use ($name, $relatedPropertiesModel) {
                         /**
-                         * @var $model \skeeks\cms\models\CmsContentElement
+                         * @var \skeeks\cms\models\CmsContentElement $model
                          */
                         return $model->relatedPropertiesModel->getAttributeAsHtml($name);
                     },
@@ -1237,7 +1237,7 @@ HTML
         $redirect = "";
 
         /**
-         * @var $model CmsContentElement
+         * @var CmsContentElement $model
          */
         $model = $this->model;
         $relatedModel = $model->relatedPropertiesModel;
@@ -1447,7 +1447,7 @@ HTML
             $relatedProperties = $element->relatedPropertiesModel;
             $relatedProperties->load($formData);
             /**
-             * @var $model CmsContentElement
+             * @var CmsContentElement $model
              */
             $rpForSave = $model->relatedPropertiesModel;
 
@@ -1750,7 +1750,7 @@ HTML
                 $searchRelatedPropertiesModel->search($dataProvider);
             }
             /**
-             * @var $model \skeeks\cms\models\CmsContentElement
+             * @var \skeeks\cms\models\CmsContentElement $model
              */
             if ($model->relatedPropertiesModel) {
                 $autoColumns = ArrayHelper::merge($autoColumns,
