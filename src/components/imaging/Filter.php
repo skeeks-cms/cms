@@ -16,7 +16,6 @@ use skeeks\cms\components\storage\SkeeksSuppliersCluster;
 use skeeks\cms\models\StorageFile;
 use yii\base\Component;
 use yii\helpers\ArrayHelper;
-use yii\helpers\FileHelper;
 
 /**
  * Class Filter
@@ -143,10 +142,22 @@ abstract class Filter extends Component
      */
     protected function _createNewDir()
     {
-        $newFile = new \skeeks\sx\File($this->_newRootFilePath);
+        $dir = dirname($this->_newRootFilePath);
 
-        if (!FileHelper::createDirectory($newFile->getDir()->getPath())) {
-            throw new \ErrorException("Не удалось создать диррикторию для нового файла");
+        // Another request may be making the same folders right now: each attempt can meet it on one of them.
+        for ($try = 0; !is_dir($dir); $try++) {
+            try {
+                $isMade = mkdir($dir, 0777, true);
+            } catch (\ErrorException $e) {
+                if ($try >= 5) {
+                    throw $e;
+                }
+                $isMade = false;
+            }
+            if (!$isMade && $try >= 5) {
+                throw new \ErrorException("Не удалось создать диррикторию для нового файла");
+            }
+            clearstatcache();
         }
 
         return $this;

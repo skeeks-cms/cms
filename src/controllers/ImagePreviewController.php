@@ -143,10 +143,19 @@ class ImagePreviewController extends Controller
                 print_r($filter);die;
             }*/
             //Проверяем а создан ли уже файл, и если да то просто делаем на него ссылку.
-            $filter
-                ->setOriginalRootFilePath($originalFileRoot)
-                ->setNewRootFilePath($newFileRootDefault)
-                ->save();
+            // The first requests for one preview come together. The picture is made aside and put in its place ready, so nobody reads a half of it.
+            $madeFile = dirname($newFileRootDefault) . DIRECTORY_SEPARATOR . Imaging::DEFAULT_THUMBNAIL_FILENAME . "-" . bin2hex(random_bytes(8)) . "." . $newExtension;
+            try {
+                $filter
+                    ->setOriginalRootFilePath($originalFileRoot)
+                    ->setNewRootFilePath($madeFile)
+                    ->save();
+                rename($madeFile, $newFileRootDefault);
+            } finally {
+                if (is_file($madeFile)) {
+                    unlink($madeFile);
+                }
+            }
 
             if (PHP_OS === 'Windows') {
                 if ($newFileRoot != $newFileRootDefault) {
@@ -159,7 +168,15 @@ class ImagePreviewController extends Controller
                         var_dump($newExtension);
                         die;
                     }*/
-                    symlink(Imaging::DEFAULT_THUMBNAIL_FILENAME . "." . $newExtension, $newFileRoot);
+                    try {
+                        symlink(Imaging::DEFAULT_THUMBNAIL_FILENAME . "." . $newExtension, $newFileRoot);
+                    } catch (\ErrorException $e) {
+                        // Another request has made the same link. Any other reason stays an error.
+                        clearstatcache(true, $newFileRoot);
+                        if (!is_file($newFileRoot)) {
+                            throw $e;
+                        }
+                    }
                 }
             }
             
