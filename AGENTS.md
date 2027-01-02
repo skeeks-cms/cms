@@ -445,6 +445,12 @@ controller source path and a JPEG fixture path. It checks real WebP quality,
 site-default equivalence, first-response byte identity and JPEG/PNG output,
 using temporary files without bootstrapping the site or connecting to its DB.
 
+The first requests for one preview come together. The picture is made under a
+temporary name in the same folder and put in its place by `rename()`, so a
+reader never gets a half of it, and a full disk leaves no damaged file behind.
+Making the folders and the link tolerates a neighbour that did it first; any
+other error stays an error. `tests/image-preview-race.php` covers it.
+
 ## Lead tasks
 
 CmsTask.cms_lead_id (migration m261012_230000, FK SET NULL) links a task to a
